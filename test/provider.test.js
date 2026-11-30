@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stopReasonFor } from '../lib/provider.js'
+import { applyOutputSchema, stopReasonFor } from '../lib/provider.js'
 import { extractAssistant } from '../lib/delegate.js'
 
 test('extractAssistant keeps finish and error from v1 and v2 messages', function () {
@@ -36,4 +36,30 @@ test('stopReasonFor maps OpenCode finish reasons onto dsh stop reasons', functio
   // Cancellation wins over any finish reason the remote reported.
   assert.equal(stopReasonFor({ finish: 'length' }, true), 'aborted')
   assert.equal(stopReasonFor(undefined, false), 'completed')
+})
+test('a provider start that never creates a session still lands a failed ledger row', async function () {
+  const { createProvider } = await import('../lib/provider.js')
+  const { createLedger } = await import('../lib/ledger.js')
+  const { normalizeServers } = await import('../lib/config.js')
+  // Nothing listens on port 1: ensureSession rejects before any session exists.
+  const servers = normalizeServers([{ id: 'dead', url: 'http://127.0.0.1:1', password: 'secret', apiVersion: '2' }])
+  const ledger = createLedger()
+  const provider = createProvider(servers[0], { pathMap: [], ledger, activeRuns: new Map() })
+  await assert.rejects(provider.start({ prompt: [{ type: 'text', text: 'never runs' }], label: 'dead-server' }))
+  const rows = ledger.list().rows
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].status, 'failed')
+  assert.equal(rows[0].sessionId, null, 'no session was created, so none is recorded')
+  assert.equal(rows[0].tokens, null, 'no session means no usage to attribute')
+  assert.equal(rows[0].steps, 0)
+  assert.ok(typeof rows[0].error === 'string' && rows[0].error.length > 0, 'the failure keeps its message')
+})
+
+test('applyOutputSchema returns the value, or the failure the parent must see', function () {
+  const schema = { type: 'object', required: ['word'], properties: { word: { type: 'string', enum: ['pong'] } } }
+  assert.deepEqual(applyOutputSchema('{"word":"pong"}', schema), { structured: { word: 'pong' } })
+  assert.deepEqual(applyOutputSchema('```json\n{"word":"pong"}\n```', schema), { structured: { word: 'pong' } })
+  assert.match(applyOutputSchema('pong', schema).error, /did not match the requested schema/)
+  assert.match(applyOutputSchema('{"word":"ping"}', schema).error, /did not match/)
+  assert.match(applyOutputSchema('{"word":7}', schema).error, /did not match/)
 })

@@ -11,14 +11,17 @@
   "remote session failed"，而是透出为错误对象的 `opencodeName` / `code` / `data`；台账行新增
   `errorName` / `errorCode`，`opencode_delegations` 输出 `[Name · code]` 前缀。
 
-- **单次委派的花费**：`session.step.ended` 的 `{tokens, cost}` 由 SSE 累加到 server 计数器
-  （`lib/run-usage.js`），台账按「run 开始到结算的差值」记 `steps` / `tokens`（input/output/reasoning/
-  cacheRead/cacheWrite）/ `cost`；`opencode_delegations` 输出 `$x` 或 `unpriced`，设置页行尾附成本。
-- **父子委派关系**：台账行新增 `parent`（原生 provider 取 `request.parent.sessionId`，
-  工具路径取 `exec.agent.sessionId`），能看出「谁派给谁」。
+- **单次委派的花费**：SSE 只在 `session.step.ended` 上累加 `{tokens, cost}`（`step.first-token` /
+  `step.streamed` 是进度节拍，**不计步**），计数器按 **session** 分桶（`lib/run-usage.js`）——同一台
+  server 上的并发委派/用户自己的会话不会互相串账。台账按「会话在 attach 到 settle 之间的差值」记
+  `steps` / `tokens`（input/output/reasoning/cacheRead/cacheWrite）/ `cost`；建会话就失败的 run 没有
+  会话可归因，保持 `null`。`opencode_delegations` 输出 `$x` 或 `unpriced`，设置页行尾附成本。
+- **父子委派关系**：台账行新增 `parent`（原生 provider 取 `request.parent.id`、工具路径取
+  `exec.agent.id`——dsh `Agent` 的公共身份就是 `id`），能看出「谁派给谁」。
 - **`outputSchema` 能力**：provider 现在广告 `outputSchema: true`——请求带 schema 时把约束追加到
-  任务文本、用 `lib/structured.js` 本地校验，成功返回 `SubagentResult.structured`；不符合则结算为
-  `error` 并带诊断，而不是把散文当结果交回去。
+  任务文本、用 `lib/structured.js` 本地校验，成功返回 `SubagentResult.structured`；不符合则按 seam
+  语义结算为 `stopReason: 'error'` + 诊断（workflow 的 `agent(...,{schema})` 会把它当 run 失败），
+  而不是把散文当结果交回去。
 
 ### Changed
 
@@ -26,7 +29,8 @@
   `type`（含类型数组）/ `required` / `properties` / `items` / `enum`（递归）；未建模的关键字放行，
   避免因 caller 用了新关键字而误杀合法结果。
 - abort 与 `finish=length|content-filter` 在台账里分别记成 `aborted` / `max-tokens` / `refusal`，
-  与原生 provider 的 `stopReason` 口径一致。
+  与原生 provider 的 `stopReason` 口径一致；工具路径这两种异常结束会给台账行补一条原因
+  （`reply hit the token limit` / `blocked by the content filter`），避免出现「失败但没原因」。
 
 ## 1.2.0 (2026-11-28) — [packaging] npm 成为主安装通道
 

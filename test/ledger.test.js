@@ -134,8 +134,9 @@ test('a failed row keeps the error identity, not just the message', () => {
 test('usage is recorded as the delta between a run start and its settle', () => {
   const ledger = createLedger()
   const before = { tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, cost: 0, steps: 0 }
-  const row = ledger.begin({ server: 'a', task: 'costed run', parent: 'ses_parent', usage: before })
+  const row = ledger.begin({ server: 'a', task: 'costed run', parent: 'ses_parent' })
   assert.equal(row.parent, 'ses_parent')
+  ledger.attach(row, 'ses_1', before)
   const after = { tokens: { input: 900, output: 120, reasoning: 30, cacheRead: 400, cacheWrite: 0 }, cost: 0.42, steps: 3 }
   ledger.finish(row, { stopReason: 'completed', usage: after })
   assert.equal(row.steps, 3)
@@ -151,7 +152,8 @@ test('usage is recorded as the delta between a run start and its settle', () => 
 test('a run that reported no steps keeps tokens/cost empty instead of zeroes', () => {
   const ledger = createLedger()
   const zero = { tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 }, cost: 0, steps: 0 }
-  const row = ledger.begin({ server: 'a', usage: zero })
+  const row = ledger.begin({ server: 'a' })
+  ledger.attach(row, 'ses_1', zero)
   ledger.finish(row, { stopReason: 'completed', usage: zero })
   assert.equal(row.tokens, null)
   assert.equal(row.cost, null)

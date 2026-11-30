@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { matchesSchema, parseStructured } from '../lib/run.js'
+import { matchesSchema, parseStructured } from '../lib/structured.js'
 
 const objectSchema = {
   type: 'object',

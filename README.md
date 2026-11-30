@@ -116,7 +116,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>board page · settings section"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>28 × opencode_*"]
+        TOOLS["tools<br/>29 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -152,7 +152,7 @@ More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHI
 
 ## Features
 
-28 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
+29 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
 same tool names. **OpenCode 2 is the only supported generation**: v1 was frozen in 0.7.2 and
 removed in **1.0.0**; a v1 server is rejected at the transport with an actionable error ([policy](COMPATIBILITY.md#v1-policy-removed)).
 
@@ -231,6 +231,12 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `opencode_init` (writes AGENTS.md, requires `confirm=true`; runs the built-in `init` command).
 - **Session search & diagnostics** — `opencode_search` (session search through the list endpoint's
   `search` filter), `opencode_mcp` (MCP server status).
+- **Delegation ledger** — every delegated run (native `opencode-<id>` provider and
+  `opencode_subagent`) leaves one in-process row: server, task, directory, duration, outcome,
+  failure identity (`errorName`/`errorCode`), that session's tokens/cost and the parent session.
+  Read it with `opencode_delegations` or `GET /api/opencode-client/delegations` (`DELETE` clears it);
+  the settings page shows the latest five. A run whose session could not even be created still
+  gets a row, which is usually the failure you want to see first.
 - **Multiple servers** — configured as an array and aggregated by the client (opencode itself has
   no server-side federation).
 
@@ -455,7 +461,7 @@ generic completion. With multiple servers, `opencode-auto` routes each child (se
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：28 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting

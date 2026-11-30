@@ -34,10 +34,13 @@ dsh web 宿主进程
 │   ├── lib/jobs.js              v2 后台任务（`/experimental/job`）：活过回合的工作（脚本还在跑、会话已 idle）
 │   ├── lib/insights.js          看板洞察（7/30 天）+ 30 天活跃度（会话/Token/Steps 按日聚合）
 │   ├── lib/skills.js            技能加载明细：扫消息取 skill 的 input.id（懒加载、缓存）
+│   ├── lib/ledger.js            委派台账：每次委派一行（进程内有界环形缓冲）
+│   ├── lib/run-usage.js         按会话累计 token/成本（来自 `session.step.ended`）
+│   ├── lib/structured.js        JSON Schema 子集校验（type/required/properties/items/enum）
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
 │   ├── lib/routes.js            /api/opencode-client/* 宿主 HTTP 路由
-│   └── lib/tools.js             28 个面向模型的 opencode_* 工具
+│   └── lib/tools.js             29 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
 远端机器
@@ -143,7 +146,7 @@ GET /api/event（Basic），每台 server，重连/退避
 | 传输失败一律抛 `OpenCodeError`，不降级为空数据 | 401、HTML/SPA、非 JSON、非 2xx、超时都是显式错误，避免“0 条结果”掩盖真实故障 |
 | v2 无对应端点的能力：能补则补，不能补才显式失败 | 文本 find / session todo 用 v2 原生能力补回；share、tool ids 没有替代端点，返回明确错误/提示 |
 | 结构化输出用 prompt 约束，而非 `format=` | schema 跨模型可移植，结果在本地校验 |
-| 原生 subagent provider 不声明任何能力 | 远端后端无法兑现 `agentOptions`/`outputSchema`/`maxDepth`；在 start 前就拒绝 |
+| 原生 subagent provider 只声明 `outputSchema` | schema 请求用「prompt 约束 + 本地校验」（`lib/structured.js`）兑现；`agentOptions`/`agentPreset`/`maxDepth` 无法兑现，仍在 start 前拒绝 |
 | 共享同一条 session-run 生命周期 | 委派工具与原生 provider 不能在时序/中止/清理上产生漂移 |
 | 多 server 在客户端聚合 | opencode 没有服务端联邦 |
 | 插件页以只读展示 + 打开 OpenCode 为主 | 深度编辑交互属于 OpenCode UI |

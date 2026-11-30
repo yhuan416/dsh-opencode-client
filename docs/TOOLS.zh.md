@@ -1,6 +1,6 @@
 # 工具总览 — dsh-opencode-client
 
-本插件的 28 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
+本插件的 29 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
 `ctx.tools.register(defineTool(...))` 注册，工具名统一以 `opencode_*` 开头。本文按主题列出每个
 工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；以源码为准，不包含未实现的工具。
 可用性与行为差异；以源码为准，不包含未实现的工具。
@@ -37,6 +37,7 @@
 |---|---|---|---|---|---|
 | `opencode_subagent` | 把任务委派给远端 OpenCode：新建会话或 `session=` 续用，等待本轮结束并返回最终答案 + 会话 id | `task`（必填）、`directory`、`server`、`session`、`agent`、`model`、`schema`、`files` | 可变（会创建会话并驱动远端 agent） | `POST /session`（body 带 `location.directory`、`agent`、`model`）+ `POST /session/{id}/prompt` | 提示词为 `{text, files:[{uri,name}]}`，agent/model 是会话级状态（新建时写入；续聊时发送前写入）；v2 的 `model` 可写 `provider/model#variant` 选择推理档  |
 | `opencode_prompt` | 向已有远端会话发一条消息；默认 fire-and-forget，`wait=true` 阻塞本轮并返回最终文本 | `server`、`session`（必填）、`message`（必填）、`wait`、`agent`、`model`、`directory` | 可变 | `POST /session/{id}/prompt` | `agent`/`model` 在 v2 通过 `POST /session/{id}/agent`、`/session/{id}/model` 写为会话状态（持续影响后续轮次），`wait=true` 依据 `session.execution.*` + `idle` 消息判定完成  |
+| `opencode_delegations` | 回看本进程的委派台账：每次委派一行（server、任务、目录、耗时、状态、失败原因、tokens/成本、父会话） | `limit`、`server`、`status` | 只读 | 无（进程内台账；HTTP 版 `GET /api/opencode-client/delegations`，`DELETE` 清空） | 失败行带 `errorName`/`errorCode`；`finish=length` / `content-filter` 记为 `failed` 并写明原因；未报价模型显示 `unpriced`；进程重启即清空 |
 | `opencode_progress` | 查看运行中远端任务与**后台任务**的实时进度：当前工具/步骤、后台命令与已跑时长、输出 tail | `server`（省略=全部） | 只读 | SSE 进度缓存 + `GET /session/active` + `GET /experimental/job`（后台 job） | 兜底状态端点用 `/session/active`；后台任务来自 `/experimental/job`。  |
 | `opencode_abort` | 中止运行中的远端会话；等待中的委派会以 abort 错误返回而不是挂起 | `server`、`session`（必填） | 可变 | `POST /session/{id}/interrupt`（响应 `{interrupted}`） | 远端以 `interrupted` 结束；等待中的委派返回 abort 错误。  |
 
