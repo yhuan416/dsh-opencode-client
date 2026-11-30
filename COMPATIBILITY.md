@@ -3,10 +3,17 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.2.0`** (2026-11-28, annotated tag `v1.2.0`): npm is the primary install channel
-end to end — `1.1.3` added `publishConfig` and the `prepublishOnly` gate, `1.1.4` moved publishing to
-trusted publishing (OIDC) so tarballs carry provenance, and `1.2.0` aligns the docs with that channel
-and sanitizes the repository; the plugin is otherwise unchanged from `1.1.2` — one card system across the observe page and settings, editable
+**Current release: `1.2.1`** (2026-11-30, annotated tag `v1.2.1`): the SSE health model reports the
+event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
+instead of a permanent lifetime reconnect badge — a 200 that dies young is a failure, transient probe
+failures back off instead of being cached as "v1", connect/heartbeat watchdogs detect black-holed and
+half-open streams, and manual retry is de-duplicated. Delegated sessions are titled from the task
+(`dsh delegate: <excerpt>`; an explicit `title=` is normalized and bounded), and the native provider
+keeps its ` @server` routing suffix when a title has to be clipped. Release channel: `1.2.0` made npm
+the primary install channel end to end — `1.1.3` added `publishConfig` and the `prepublishOnly` gate,
+`1.1.4` moved publishing to trusted publishing (OIDC) so tarballs carry provenance, and `1.2.0`
+aligned the docs with that channel and sanitized the repository. `1.1.2` remains the observe-page
+baseline: one card system across the observe page and settings, editable
 remotes in the manager UI (label / url / password, the stored password is never echoed back), and
 permission-request diagnostics (`/board` `permissions` + board chip). It also fixes the settings
 section blanking out and the `promptFailureMessage` ReferenceError. Folds in `1.1.1` (progressive

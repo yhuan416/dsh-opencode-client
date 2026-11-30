@@ -88,7 +88,8 @@ HTTP 路由调用 ──▶ lib/routes.js ─┘
 
 ```text
 opencode_subagent / 原生 subagent
-  → ensureSession（新建或复用；标题 "dsh delegate" / "dsh subagent: <label>"）
+  → ensureSession（新建或复用；新会话标题 "dsh delegate: <任务摘要>" /
+       "dsh subagent: <label> · <任务摘要>"，或显式 title=）
        新建：body 带 location.directory + agent/model
   → trackRun（activeRuns + 交互桥 + snapshot 失效）
   → prepareTurn（续聊：POST /session/{id}/agent、/session/{id}/model 写入会话状态）
@@ -107,6 +108,8 @@ opencode_subagent / 原生 subagent
 
 ```text
 GET /api/event（Basic），每台 server，重连/退避
+  → 健康：当前状态（connecting|open|reconnecting|failed）+ lastError；终身计数只作诊断
+    （200 后立即断开算失败；连续失败到阈值进 failed 终态，可手动重试）
   → normalizeEvent（lib/events.js）：session.text / reasoning / tool / step / execution.* /
     permission.* / form.* → canonical event
   → completionKind：仅 session.execution.*

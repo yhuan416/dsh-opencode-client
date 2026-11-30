@@ -123,7 +123,8 @@ Debug: `localStorage.setItem("dsh-oc-perf", "1")` + reload exposes `window.__dsh
 
 ```text
 opencode_subagent / native subagent
-  → ensureSession (create or reuse; title "dsh delegate" / "dsh subagent: <label>")
+  → ensureSession (create or reuse; new titles: "dsh delegate: <task excerpt>" /
+       "dsh subagent: <label> · <task excerpt>", or an explicit title=)
        create carries location.directory + agent/model
   → trackRun (activeRuns + interaction bridge + snapshot invalidation)
   → prepareTurn (continuation: POST /session/{id}/agent and /model write session state)
@@ -142,6 +143,8 @@ The native provider (`lib/provider.js`) implements the dsh out-of-process seam
 
 ```text
 GET /api/event (Basic) per server, reconnect/backoff
+  → health: current state (connecting|open|reconnecting|failed) + lastError; lifetime
+    counters are diagnostics only (a 200 that dies young is a failure, failures give up)
   → normalizeEvent (lib/events.js): session.text / reasoning / tool / step / execution.* /
     permission.* / form.* → canonical event
   → completionKind: session.execution.* only

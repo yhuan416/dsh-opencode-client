@@ -115,7 +115,7 @@ test('markSessionViewed reports v1 as unsupported without touching it', async fu
     const result = await markSessionViewed(server, 'ses_1', IDLE)
     assert.equal(result.supported, false)
     assert.equal(result.ok, false)
-    assert.match(result.error, /v1_unsupported|requires OpenCode 2/)
+    assert.match(result.error, /OPENCODE_SERVER_PASSWORD|OpenCode 2/)
     assert.equal(fake.views().length, 0)
   } finally {
     await fake.close()

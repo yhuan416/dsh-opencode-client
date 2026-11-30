@@ -117,26 +117,123 @@ test('auto mode detects v2, prefixes /api and sends Basic auth', async function 
   }
 })
 
-test('a server without /api/info is reported as v1 and rejected', async function () {
+test('a probe answered 404 is a transport failure, not a cached v1 decision', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info' || request.url === '/global/health') {
+      replyJson(response, 404, { _tag: 'NotFoundError' })
+      return
+    }
+    replyJson(response, 404, { _tag: 'NotFoundError' })
+  })
+  try {
+    const server = makeServer({ id: 'no-api', url: fake.url, password: 'secret' })
+    await rejectWith(opencodeRequest(server, '/api/session'), {
+      code: 'opencode.probe_http',
+      status: 404,
+      serverId: 'no-api',
+      messageMatch: /HTTP 404/,
+    })
+    // A gateway 404 (wrong url, proxy, server still starting) must not be
+    // remembered as 'this server is v1': that pinned the whole server until a
+    // restart, and the SSE layer went straight to its terminal state. The v1
+    // health fallback is asked once, then the diagnosis stays transient.
+    assert.equal(server.versionProbe, undefined)
+    assert.equal(server.detectedVersion, undefined)
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/api/info' }).length, 1)
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/global/health' }).length, 1)
+
+    resetApiVersion(server)
+    await assert.rejects(opencodeRequest(server, '/api/session'), function (error) {
+      assert.equal(error.code, 'opencode.probe_http')
+      return true
+    })
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/api/info' }).length, 2, 'a reset forces a fresh probe')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a v1 server is still detected through its /global/health fallback', async function () {
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') {
       replyJson(response, 404, { _tag: 'NotFoundError' })
       return
     }
-    replyJson(response, 200, { healthy: true })
+    if (request.url === '/global/health') {
+      replyJson(response, 200, { healthy: true, version: '1.18.10' })
+      return
+    }
+    replyJson(response, 404, {})
   })
   try {
-    const server = makeServer({ id: 'v1', url: fake.url, password: 'secret' })
-    await rejectWith(opencodeRequest(server, '/global/health'), {
+    const server = makeServer({ id: 'legacy', url: fake.url, password: 'secret' })
+    const info = await ensureApiVersion(server)
+    assert.equal(info.version, '1')
+    assert.equal(info.reason, 'version-1')
+    assert.equal(info.detail, '1.18.10')
+    await rejectWith(opencodeRequest(server, '/api/session'), {
       code: 'opencode.v1_unsupported',
-      serverId: 'v1',
-      messageMatch: /requires OpenCode 2\.x/,
+      messageMatch: /OpenCode v1/,
     })
-    assert.equal(server.versionProbe.version, '1')
-    assert.equal(server.versionProbe.reason, 'http-error')
-    assert.equal(server.versionProbe.status, 404)
-    assert.equal(fake.requests[0].url, '/api/info')
-    assert.equal(fake.requests.some(function (entry) { return entry.url === '/global/health' }), false, 'v1 paths are never requested')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a probe answered 403 is a credentials problem, not a transient outage', async function () {
+  const fake = await startServer(function (request, response) {
+    replyJson(response, 403, { _tag: 'ForbiddenError' })
+  })
+  try {
+    const server = makeServer({ id: 'forbidden', url: fake.url, password: 'wrong' })
+    const info = await ensureApiVersion(server)
+    assert.equal(info.version, '1')
+    assert.equal(info.reason, 'forbidden')
+    await rejectWith(opencodeRequest(server, '/api/session'), {
+      code: 'opencode.v1_unsupported',
+      messageMatch: /HTTP 403/,
+    })
+    assert.equal(fake.requests.length, 1, 'a definitive 403 is not retried')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a transient probe failure is cached briefly, then re-probed', async function () {
+  let probes = 0
+  const fake = await startServer(function (request, response) {
+    probes += 1
+    replyJson(response, 503, { _tag: 'UnavailableError' })
+  })
+  try {
+    const server = makeServer({ id: 'flaky', url: fake.url, password: 'secret' })
+    await assert.rejects(ensureApiVersion(server, { transientTtlMs: 40 }), function (error) {
+      assert.equal(error.code, 'opencode.probe_http')
+      return true
+    })
+    assert.equal(probes, 1)
+    // Cached failure: the burst does not pay the probe again ...
+    await assert.rejects(ensureApiVersion(server), function (error) {
+      assert.equal(error.code, 'opencode.probe_http')
+      return true
+    })
+    assert.equal(probes, 1)
+    // The SSE loop opts out: its own backoff must see a recovery immediately.
+    await assert.rejects(ensureApiVersion(server, { ignoreTransientCache: true, transientTtlMs: 40 }), function (error) {
+      assert.equal(error.code, 'opencode.probe_http')
+      return true
+    })
+    assert.equal(probes, 2)
+    // ... and the TTL expires, so the server is picked up without a reload.
+    await new Promise(function (resolve) { setTimeout(resolve, 60) })
+    await assert.rejects(ensureApiVersion(server, { transientTtlMs: 40 }), function (error) {
+      assert.equal(error.code, 'opencode.probe_http')
+      return true
+    })
+    assert.equal(probes, 3)
+    resetApiVersion(server)
+    await assert.rejects(ensureApiVersion(server), function () { return true })
+    assert.equal(probes, 4, 'manual reset clears the transient cache too')
   } finally {
     await fake.close()
   }
@@ -180,7 +277,7 @@ test('a missing password is rejected without probing', async function () {
 test('apiVersion=1 in config is treated as auto and rejected after the probe', async function () {
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') {
-      replyJson(response, 404, { _tag: 'NotFoundError' })
+      replyJson(response, 200, { version: '1.18.10' })
       return
     }
     replyJson(response, 404, { _tag: 'NotFoundError' })
@@ -189,8 +286,8 @@ test('apiVersion=1 in config is treated as auto and rejected after the probe', a
     const server = makeServer({ id: 'forced-v1', url: fake.url, password: 'secret', apiVersion: '1' })
     const info = await ensureApiVersion(server)
     assert.equal(info.version, '1')
-    assert.equal(info.reason, 'http-error')
-    await rejectWith(opencodeRequest(server, '/session'), { code: 'opencode.v1_unsupported' })
+    assert.equal(info.reason, 'version-1')
+    await rejectWith(opencodeRequest(server, '/session'), { code: 'opencode.v1_unsupported', messageMatch: /OpenCode v1/ })
     assert.equal(fake.requests.some(function (entry) { return entry.url === '/api/info' }), true)
   } finally {
     await fake.close()
@@ -285,29 +382,34 @@ test('non-2xx JSON responses raise opencode.http_error', async function () {
   }
 })
 
-test('an unreachable server is reported as v1 unsupported (probe reason=unreachable)', async function () {
+test('an unreachable server is a transport failure, never cached as a version decision', async function () {
   const fake = await startServer(function (request, response) { replyJson(response, 200, {}) })
   const url = fake.url
   await fake.close()
   const server = makeServer({ id: 'dead', url: url, password: 'secret' })
-  const info = await ensureApiVersion(server)
-  assert.equal(info.version, '1')
-  assert.equal(info.reason, 'unreachable')
-  await assert.rejects(opencodeRequest(server, '/session'), function (error) {
+  await assert.rejects(ensureApiVersion(server), function (error) {
     assert.ok(error instanceof OpenCodeError)
-    assert.equal(error.code, 'opencode.v1_unsupported')
+    assert.equal(error.code, 'opencode.network')
+    return true
+  })
+  // Not cached as v1: the next call probes again and fails on the transport again.
+  assert.equal(server.versionProbe, undefined)
+  await assert.rejects(opencodeRequest(server, '/session'), function (error) {
+    assert.equal(error.code, 'opencode.network')
     return true
   })
 })
 
-test('a timed-out probe falls back to v1 with reason=timeout', async function () {
+test('a timed-out probe is a transient failure, not a v1 decision', async function () {
   const fake = await startServer(function () { /* never respond */ })
   try {
     const server = makeServer({ id: 'slow', url: fake.url, password: 'secret' })
-    const info = await ensureApiVersion(server, { timeoutMs: 120 })
-    assert.equal(info.version, '1')
-    assert.equal(info.reason, 'timeout')
-    assert.equal(info.errorCode, 'opencode.timeout')
+    await assert.rejects(ensureApiVersion(server, { timeoutMs: 120 }), function (error) {
+      assert.ok(error instanceof OpenCodeError)
+      assert.equal(error.code, 'opencode.timeout')
+      return true
+    })
+    assert.equal(server.versionProbe, undefined)
   } finally {
     await fake.close()
   }

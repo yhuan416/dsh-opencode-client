@@ -193,7 +193,9 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Delegation** — tool `opencode_subagent` (new session, or continue with `session=`; optional
   `agent`, `model` and prompt-enforced `schema`); uses `session.prompt` + message polling with a
   blocking wait, and returns the final answer plus the session id. The prompt is `{text, files}`
-  and `agent`/`model` are applied as session state.
+  and `agent`/`model` are applied as session state. A new session is titled from the task
+  (`dsh delegate: <first line>`, capped) or an explicit `title=`, so parallel delegations stay
+  distinguishable in OpenCode's list and on the board.
 - **Turn-by-turn continuation** — `opencode_prompt` sends one message to an existing remote session
   (fire-and-forget by default, `wait=true` to block); read the reply with
   `opencode_messages`/`opencode_progress` and send the next message. This keeps a remote worker
@@ -324,8 +326,10 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   keep the last known version. 更新 hands registry installations (an npm install counts as one) to
   DSH's own update flow; a path-linked checkout opens the release page and shows a copyable
   `git -C <dir> pull --ff-only`; git installs (plugin market) update through the release page / market.
-- **Fleet health (0.8.0)** — the board and settings page show API-version drift, probe failure reasons
-  and SSE reconnect counts.
+- **Fleet health (0.8.0, reworked in 1.2.1)** — the board and settings page show API-version drift
+  and probe failure reasons, plus the event stream's *current* state (reconnecting / stopped, with
+  the last error). Lifetime reconnect counts are diagnostics only: a stream that recovered once is
+  healthy and shows no warning.
 - **Entry points** — the left sidebar `OpenCode` entry opens the board; server rows and board cards
   open the embedded UI. There is no session-header button or right-sidebar tab anymore.
 
@@ -420,7 +424,7 @@ same machine. When more than one server is configured the plugin also registers 
 
 A start that fails before the run is published (unreachable, 5xx, timeout) falls through to the
 next candidate when `failover: true`; the chosen server is appended to the session title
-(`dsh subagent: <label> @server-a`) and logged. Expose it as a tool row:
+(`dsh subagent: <label> · <task excerpt> @server-a`) and logged. Expose it as a tool row:
 
 ```yaml
 - insert:
@@ -445,7 +449,7 @@ mapping, and the applied optimizations (parent-agent attribution, event-driven w
 idempotent dispose). Both `opencode_subagent` and the native provider share one
 session-run lifecycle (`lib/session-run.js`): same session creation, interaction
 tracking, async prompt + SSE completion wait and abort handling. Native subagent sessions are
-titled `dsh subagent: <label>` so they are identifiable in the plugin page (which now
+titled `dsh subagent: <label> · <task excerpt>` so they are identifiable in the plugin page (which now
 also shows session ids and the active tool of running servers). The provider reports
 `stopReason` faithfully — `finish=length` becomes `max-tokens` and `content-filter` becomes
 `refusal`, so dsh's settlement notice says "ran out of room" / "declined the task" instead of a
