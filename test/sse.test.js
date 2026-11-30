@@ -727,3 +727,72 @@ test('health: a frame that never ends stops at the buffer ceiling instead of gro
     await fake.close()
   }
 })
+
+test('v2: session.step.ended accumulates tokens and cost on the server', async function () {
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      openSse(response)
+      stream = response
+      return
+    }
+    replyJson(response, 404, { _tag: 'NotFoundError' })
+  })
+  const events = createStream()
+  const server = makeServer({ id: 'v2-usage', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'open' && stream !== undefined })
+
+    // Progress ticks must never count as steps (each streamed delta used to).
+    writeEvent(stream, { id: 'p1', created: 1, type: 'session.step.started', data: { sessionID: SES } })
+    writeEvent(stream, { id: 'p2', created: 2, type: 'session.step.first-token', data: { sessionID: SES } })
+    writeEvent(stream, { id: 'p3', created: 3, type: 'session.step.streamed', data: { sessionID: SES } })
+    writeEvent(stream, { id: 'p4', created: 4, type: 'session.step.streamed', data: { sessionID: SES } })
+    writeEvent(stream, { id: 'u1', created: 5, type: 'session.step.ended', data: { sessionID: SES, finish: 'stop', tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 30, write: 1 } }, cost: 0.25 } })
+    writeEvent(stream, { id: 'u2', created: 6, type: 'session.step.ended', data: { sessionID: SES, finish: 'stop', tokens: { input: 50, output: 10 }, cost: 0.5 } })
+
+    await waitFor(function () { return server.usageBySession !== undefined && (server.usageBySession.get(SES) || {}).steps === 2 })
+    const usage = server.usageBySession.get(SES)
+    assert.equal(usage.steps, 2, 'first-token / streamed ticks must not count as steps')
+    assert.equal(usage.tokens.input, 150)
+    assert.equal(usage.tokens.output, 30)
+    assert.equal(usage.tokens.reasoning, 5)
+    assert.equal(usage.tokens.cacheRead, 30)
+    assert.equal(usage.tokens.cacheWrite, 1)
+    assert.equal(usage.cost, 0.75)
+    assert.equal(server.usageBySession.has('_unknown'), false, 'no unsessioned bucket was created')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('v2: the idle listener receives the execution.failed payload', async function () {
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      openSse(response)
+      stream = response
+      return
+    }
+    replyJson(response, 404, { _tag: 'NotFoundError' })
+  })
+  const events = createStream()
+  const server = makeServer({ id: 'v2-idle-payload', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'open' && stream !== undefined })
+    const seen = new Promise(function (resolve) { events.subscribeIdle(server, SES, function (kind, data) { resolve({ kind: kind, data: data }) }) })
+    writeEvent(stream, { id: 'f1', created: 1, type: 'session.execution.failed', data: { sessionID: SES, error: { name: 'ProviderAuthError', message: 'invalid api key', data: { code: 'provider_auth' } } } })
+    const outcome = await seen
+    assert.equal(outcome.kind, 'failed')
+    assert.equal(outcome.data.error.name, 'ProviderAuthError')
+    assert.equal(outcome.data.error.data.code, 'provider_auth')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
