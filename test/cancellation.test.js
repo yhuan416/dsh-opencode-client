@@ -17,12 +17,14 @@ function json(response, status, value) {
 }
 
 /** `/api/info` answers immediately; `hangPaths` never answer (the caller aborts). */
-function startServer(hangPaths) {
+function startServer(hangPaths, notFoundPaths) {
+  const missing = notFoundPaths === undefined ? [] : notFoundPaths
   return new Promise(function (resolve) {
     const server = http.createServer(function (request, response) {
       const path = new URL(request.url, 'http://localhost').pathname
       request.resume()
       if (path === '/api/info') return json(response, 200, { version: '2.4.2' })
+      if (missing.indexOf(path) >= 0) return json(response, 404, { message: 'not found' })
       if (hangPaths.indexOf(path) >= 0) return
       return json(response, 200, { data: [] })
     })
@@ -121,6 +123,23 @@ test('an aborted board refresh keeps the pending "needs you" snapshot', async fu
       snapshot.needsMe.some(function (row) { return row.sessionId === 'ses_old' }),
       true,
       'a cancelled refresh must not clear the pending snapshot',
+    )
+  } finally {
+    await fake.close()
+  }
+})
+
+test('collectPending per-session fallback honours the request signal', async function () {
+  // Global pending endpoints are unsupported (404), so the per-session fallback
+  // runs; those requests hang until the caller aborts.
+  const fake = await startServer(['/api/session/ses_1/permission', '/api/session/ses_1/form'], ['/api/form', '/api/permission/request'])
+  try {
+    const server = makeServer(fake)
+    const controller = new AbortController()
+    abortSoon(controller, 50)
+    await assert.rejects(
+      collectPending(server, ['ses_1'], { signal: controller.signal }),
+      function (error) { return /abort|aborted/i.test(String(error !== null && error.message !== undefined ? error.message : error)) },
     )
   } finally {
     await fake.close()

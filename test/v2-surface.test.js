@@ -834,24 +834,21 @@ test('v2 sessions: a failed agent/model switch rejects instead of prompting with
   }
 })
 
-test('v2 completion: an abort mark from before the wait does not abort a new prompt', async function () {
-  const fake = await startServer()
-  try {
-    const server = makeServer(fake)
-    // `opencode_abort` on a session with no local waiter leaves a mark; the next
-    // prompt starts a fresh wait and must not be settled by that older mark.
-    assert.equal(await abortSession(server, 'ses_1'), true)
-    const controller = new AbortController()
-    const pending = asyncPrompt(server, 'ses_1', { text: 'x' }, '/work', controller.signal, function () { return function () {} })
-    pending.catch(function () {})
-    await wait(200)
-    assert.ok(
-      fake.requests.some(function (entry) { return entry.url.indexOf('/ses_1/prompt') >= 0 }),
-      'the prompt is sent: the old mark must not abort before the prompt',
-    )
-    controller.abort()
-    await assert.rejects(pending, function (error) { return String(error !== null && error.message !== undefined ? error.message : error).indexOf('opencode: aborted') === 0 })
-  } finally {
-    await fake.close()
-  }
+test('v2 sessions: abort marks are scoped to the wait that started after them', function () {
+  const now = Date.now()
+  const server = { id: 'mark', abortedSessions: new Set(['ses_old']), abortedAt: new Map([['ses_old', now - 100]]) }
+  // A mark written before this wait belongs to the previous turn: ignored and cleared.
+  assert.equal(isAbortMarked(server, 'ses_old', now), false)
+  assert.equal(server.abortedSessions.has('ses_old'), false)
+
+  // A mark written while this wait runs settles it (`at === since` still counts).
+  server.abortedSessions.add('ses_now')
+  server.abortedAt.set('ses_now', now)
+  assert.equal(isAbortMarked(server, 'ses_now', now), true)
+
+  // Unconsumed marks expire.
+  server.abortedSessions.add('ses_stale')
+  server.abortedAt.set('ses_stale', now - ABORT_MARK_TTL_MS - 1)
+  assert.equal(isAbortMarked(server, 'ses_stale'), false)
+  assert.equal(server.abortedSessions.has('ses_stale'), false)
 })
