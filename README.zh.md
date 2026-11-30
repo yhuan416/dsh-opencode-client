@@ -108,7 +108,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>看板页 · 设置分区"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>28 × opencode_*"]
+        TOOLS["tools<br/>30 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -164,7 +164,7 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-29 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+30 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
@@ -239,6 +239,10 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 - **会话信息** — 工具 `opencode_session_info`（title/summary/todos/diff、model#variant、agent、
   parent/fork 来源与时间；无 model 时显示 `(server default)`；todo 从 `todowrite` 推导）与
   `opencode_share`（share/unshare 链接；OpenCode 2 不可用，工具会明确说明）。
+- **委派台账** — 每次委派（原生 `opencode-<id>` provider 与 `opencode_subagent`）在本进程留一行：
+  server、任务、目录、耗时、结果、失败身份（`errorName`/`errorCode`）、该会话的 tokens/成本与父会话。
+  用 `opencode_delegations` 或 `GET /api/opencode-client/delegations` 读（`DELETE` 清空），设置页显示最近 5 条。
+  **连会话都没建成的失败也会留痕**——那通常是最需要先看的失败。
 - **会话管理** — `opencode_fork`、`opencode_children`、`opencode_summarize`（mutating；映射为
   `compact`，使用会话自身 model，`model` 可省略）、`opencode_init`（写 AGENTS.md，需
   `confirm=true`；执行内置 `init` 命令）。
@@ -434,14 +438,14 @@ server 时，插件额外注册一个路由 provider `opencode-auto`（可用 `r
 session 运行生命周期（`lib/session-run.js`）：同一套建会话、交互跟踪、异步 prompt + SSE 完成
 等待与中止逻辑。原生 subagent 会话标题为 `dsh subagent: <label> · <任务摘要>`，插件页可直接识别（页面现在也
 显示会话 id 和运行中服务器的当前工具）。provider 会如实上报 `stopReason`——`finish=length` 映射为
-`max-tokens`、`content-filter` 映射为 `refusal`，dsh 的结算通知会显示"ran out of room"/
+`max-tokens`、`content-filter` 映射为 `refusal`、`error` 保持 `error`（诊断里带远端错误身份），dsh 的结算通知会显示"ran out of room"/
 "declined the task" 而不是笼统的完成。多台 server 时由 `opencode-auto` 路由（见上）。
 
 ## 文档
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：30 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告

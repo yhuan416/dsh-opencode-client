@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stopReasonFor, sessionOutputBlocks } from '../lib/provider.js'
+import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic } from '../lib/provider.js'
 import { extractAssistant } from '../lib/delegate.js'
 
 test('extractAssistant keeps finish and error from v1 and v2 messages', function () {
@@ -54,4 +54,42 @@ test('sessionOutputBlocks can be disabled and degrades without a url', function 
   assert.equal(sessionOutputBlocks(server, 'ses_abc', '', true).length, 1)
   // No url (test/placeholder server): never emit an empty link block.
   assert.deepEqual(sessionOutputBlocks({ id: 'x' }, 'ses_abc', 'answer', true), [{ type: 'text', text: 'answer' }])
+})
+test('a provider start that never creates a session still lands a failed ledger row', async function () {
+  const { createProvider } = await import('../lib/provider.js')
+  const { createLedger } = await import('../lib/ledger.js')
+  const { normalizeServers } = await import('../lib/config.js')
+  // Nothing listens on port 1: ensureSession rejects before any session exists.
+  const servers = normalizeServers([{ id: 'dead', url: 'http://127.0.0.1:1', password: 'secret', apiVersion: '2' }])
+  const ledger = createLedger()
+  const provider = createProvider(servers[0], { pathMap: [], ledger, activeRuns: new Map() })
+  await assert.rejects(provider.start({ prompt: [{ type: 'text', text: 'never runs' }], label: 'dead-server' }))
+  const rows = ledger.list().rows
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].status, 'failed')
+  assert.equal(rows[0].sessionId, null, 'no session was created, so none is recorded')
+  assert.equal(rows[0].tokens, null, 'no session means no usage to attribute')
+  assert.equal(rows[0].steps, 0)
+  assert.ok(typeof rows[0].error === 'string' && rows[0].error.length > 0, 'the failure keeps its message')
+})
+
+test('applyOutputSchema returns the value, or the failure the parent must see', function () {
+  const schema = { type: 'object', required: ['word'], properties: { word: { type: 'string', enum: ['pong'] } } }
+  assert.deepEqual(applyOutputSchema('{"word":"pong"}', schema), { structured: { word: 'pong' } })
+  assert.deepEqual(applyOutputSchema('```json\n{"word":"pong"}\n```', schema), { structured: { word: 'pong' } })
+  assert.match(applyOutputSchema('pong', schema).error, /did not match the requested schema/)
+  assert.match(applyOutputSchema('{"word":"ping"}', schema).error, /did not match/)
+  assert.match(applyOutputSchema('{"word":7}', schema).error, /did not match/)
+})
+
+test('turnDiagnostic keeps the remote error identity for an errored turn', function () {
+  const errored = { finish: 'error', error: { name: 'ProviderAuthError', message: 'invalid api key', data: { code: 'provider_auth' } } }
+  const diagnostic = turnDiagnostic(errored, 'error')
+  assert.match(diagnostic, /ProviderAuthError/)
+  assert.match(diagnostic, /invalid api key/)
+  assert.match(turnDiagnostic({ finish: 'error' }, 'error'), /finish=error/)
+  assert.match(turnDiagnostic({ finish: 'length' }, 'max-tokens'), /finish=length/)
+  assert.match(turnDiagnostic({ finish: 'content-filter' }, 'refusal'), /finish=content-filter/)
+  assert.equal(turnDiagnostic({ finish: 'stop' }, 'completed'), undefined)
+  assert.equal(turnDiagnostic({ finish: 'error', error: { message: 'x'.repeat(9000) } }, 'error').length <= 4096, true, 'the diagnostic is bounded')
 })

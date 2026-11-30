@@ -3,7 +3,17 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.3.0`** (2026-11-30, annotated tag `v1.3.0`): adds `opencode_delegate`, which
+**Current release: `1.4.0`** (2026-11-30, annotated tag `v1.4.0`): the **delegation ledger** — both
+delegation paths (native `opencode-<id>` provider and `opencode_subagent`) record one bounded in-memory
+row per run (server, task, duration, status, tokens/cost, failure reason, parent), readable through
+`GET /api/opencode-client/delegations`, the read-only `opencode_delegations` tool and the settings
+card; failed remote runs now surface `error.name`/`code`/`data` instead of one generic line, and the
+provider advertises `outputSchema: true` (prompt constraint + local validation → `SubagentResult.structured`).
+`1.3.1` was transport hardening — an `https://`
+server is now reached over TLS instead of being silently downgraded to plaintext port 80, raw HTTP
+requests get an absolute deadline and a response-size ceiling, a response that dies after its headers
+rejects instead of hanging, and SSE framing tolerates CRLF/CR line endings with a 16 MiB parse-buffer
+cap (aligned with the OpenCode client) that drops an oversized frame instead of the stream. `1.3.0` adds `opencode_delegate`, which
 starts a remote OpenCode session as a native dsh subagent through `ctx.subagents.startActivation` —
 per-call `server` selection (one tool for any number of remotes, no routing and no per-server tool
 rows), dsh-owned completion notice / idle wake-up, and one-shot semantics (continue the remote session
@@ -95,7 +105,7 @@ oversized icon, injected syntax error) and fails on all four.
 
 - **OpenCode 2 is the only supported generation.** OpenCode 1.x (1.18.x) was frozen in 0.7.2 and
   is **removed in 1.0.0**: a server that answers as v1 (old server, or no `/api/info`) fails every
-  call with `opencode.v1_unsupported` and an actionable "requires OpenCode 2.x" message. `apiVersion: 1` is treated as `auto` and then rejected.
+  call with `opencode.v1_unsupported` and an actionable "requires OpenCode 2.x" message. An explicit `apiVersion: 1` is ignored (`auto` probing then rejects the server), because v1 support cannot be pinned back on.
 - **The v1 rows below are historical** and kept for migration context; they are not a support
   commitment.
 - **Field verification is v2-only.** `npm run e2e` and the weekly-free maintenance checks run

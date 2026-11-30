@@ -3,13 +3,19 @@
  * caching the board's 2-minute poll depends on (a stats call is a history scan
  * server-side, so a key that moves with `Date.now()` would refetch every poll).
  */
-import { test } from 'node:test'
+import { test, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { collectStats, collectCostByDirectory, summarizeStats, STATS_BUCKET_MS } from '../lib/sessions.js'
 import { createObservation } from '../lib/observation.js'
-import { createRoutes } from '../lib/routes.js'
+import { createRoutes, bucketUsageFrom, USAGE_FROM_BUCKET_MS } from '../lib/routes.js'
+import { swr as swrCache } from '../lib/swr.js'
+
+// The route layer uses one process-wide SWR cache. Bucketed keys are stable on
+// purpose, so two tests sharing a server id + window would read each other's
+// entry; start every test cold.
+beforeEach(function () { swrCache.clear() })
 
 // Shape returned by OpenCode 2.3.0 (`/api/experimental/session/stats`), with the
 // `models` array trimmed: the stats assertions below do not cover attribution.
@@ -498,6 +504,47 @@ test('GET /usage does not pay for a directory pull on an unsupported (v1) server
     assert.deepEqual(grouped.total.byDirectory, [])
     assert.equal(grouped.total.byDirectoryKind, undefined)
     assert.equal(fake.requests.length, 0, 'v1 is known without a probe, so nothing is fetched')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('bucketUsageFrom: stable 10-minute buckets, 0 still means all history', function () {
+  const aligned = Math.floor(1_760_000_000_000 / USAGE_FROM_BUCKET_MS) * USAGE_FROM_BUCKET_MS
+  assert.equal(bucketUsageFrom(0), 0)
+  assert.equal(bucketUsageFrom(-5), 0)
+  assert.equal(bucketUsageFrom(undefined), 0)
+  assert.equal(bucketUsageFrom('123'), 0, 'non-numbers are not windows')
+  assert.equal(bucketUsageFrom(aligned), bucketUsageFrom(aligned + USAGE_FROM_BUCKET_MS - 1), 'millisecond jitter inside one bucket must not change the key')
+  assert.equal(bucketUsageFrom(aligned + USAGE_FROM_BUCKET_MS), bucketUsageFrom(aligned) + USAGE_FROM_BUCKET_MS, 'the next bucket is a new key')
+  assert.ok(bucketUsageFrom(1) > 0, 'a tiny positive `from` must not collapse into all-history')
+})
+
+test('GET /usage: a millisecond-different `from` inside one bucket reuses the SWR entry', async function () {
+  const now = Date.now()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.3.0' } },
+    '/api/experimental/session/stats': function () { return { data: STATS } },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'usage-bucket-test', url: fake.url, password: 'pw' }])
+    const observation = createObservation()
+    const usage = createRoutes({ servers: servers, delegate: {}, observation: observation, board: boardStub(observation) })
+      .find(function (route) { return route.path === '/api/opencode-client/usage' })
+    const urlFor = function (from) { return '/api/opencode-client/usage?from=' + String(from) }
+    const base = now - 7 * 86400000
+    // Align to a bucket start so +1500 ms cannot cross it.
+    const aligned = Math.floor(base / USAGE_FROM_BUCKET_MS) * USAGE_FROM_BUCKET_MS + 1000
+
+    const first = await (await usage.fetch({ url: urlFor(aligned) })).json()
+    assert.equal(first.ok, true)
+    const callsAfterFirst = fake.statsCalls()
+    assert.equal(callsAfterFirst, 1, 'the first poll scans once')
+
+    const second = await (await usage.fetch({ url: urlFor(aligned + 1500) })).json()
+    assert.equal(fake.statsCalls(), callsAfterFirst, 'a poll inside the same bucket must not rescan')
+    assert.equal(second.stale, false, 'the entry is fresh, not a stale background refresh')
+    assert.equal(second.total.steps, first.total.steps)
   } finally {
     await fake.close()
   }

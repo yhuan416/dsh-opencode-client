@@ -1,3 +1,119 @@
+## 1.4.0 (2026-11-30) — [delegate] 委派台账与失败原因
+
+### Added
+
+- **委派台账**（`lib/ledger.js`）：进程内有界环形缓冲（默认 200 行），两条委派路径
+  （原生 `opencode-<id>` provider 与 `opencode_subagent` 工具）各记一行——server、任务、目录、模型
+  （工具路径显式 `model=` 时记为 `provider/model`，provider 路径无显式模型时为空）、开始/结束时间、耗时、
+  状态（ok / failed / aborted / running）与失败原因；**建会话就失败**也留痕。
+  读取入口：`GET /api/opencode-client/delegations`（`?limit=&server=&status=`，`DELETE` 清空）、
+  只读工具 `opencode_delegations`、设置页「委派台账」卡片（汇总 + 最近 5 条）。
+- **失败原因带身份**：`session.execution.failed` 的 `{name,message,data}` 不再被压成一句
+  "remote session failed"，而是透出为错误对象的 `opencodeName` / `code` / `data`；台账行新增
+  `errorName` / `errorCode`，`opencode_delegations` 输出 `[Name · code]` 前缀。
+
+- **单次委派的花费**：SSE 只在 `session.step.ended` 上累加 `{tokens, cost}`（`step.first-token` /
+  `step.streamed` 是进度节拍，**不计步**），计数器按 **session** 分桶（`lib/run-usage.js`）——同一台
+  server 上的并发委派/用户自己的会话不会互相串账。台账按「会话在 attach 到 settle 之间的差值」记
+  `steps` / `tokens`（input/output/reasoning/cacheRead/cacheWrite）/ `cost`；建会话就失败的 run 没有
+  会话可归因，保持 `null`。`opencode_delegations` 输出 `$x` 或 `unpriced`，设置页行尾附成本。
+- **父子委派关系**：台账行新增 `parent`（原生 provider 取 `request.parent.id`、工具路径取
+  `exec.agent.id`——dsh `Agent` 的公共身份就是 `id`），能看出「谁派给谁」。
+- **`outputSchema` 能力**：provider 现在广告 `outputSchema: true`——请求带 schema 时把约束追加到
+  任务文本、用 `lib/structured.js` 本地校验，成功返回 `SubagentResult.structured`；不符合则按 seam
+  语义结算为 `stopReason: 'error'` + 诊断（workflow 的 `agent(...,{schema})` 会把它当 run 失败），
+  而不是把散文当结果交回去。
+
+### Changed
+
+- **结构化输出校验补齐**：`opencode_subagent` 的 `schema` 从「只查 required」扩展；宿主提供
+  `@deepseek-ai/dsh-tools` 时直接用它的 `validateJsonSchemaValue`（覆盖 `const` / `additionalProperties` /
+  `oneOf` 等 dsh 强制子集），否则回落到本地子集（`type`（含数组）/`required`/`properties`/`items`/`enum`，
+  未建模关键字放行）。两条路都只在「schema 明确要求」时生效。
+- abort 与 `finish=length|content-filter|error` 在台账里分别记成 `aborted` / `max-tokens` / `refusal` /
+  `error`，与原生 provider 的 `stopReason` 口径一致；工具路径这些异常结束会给台账行补一条原因
+  （`reply hit the token limit` / `blocked by the content filter` / 远端 `error.name`+`message`），
+  避免出现「失败但没原因」。`finish=error` 不再被当成成功返回部分文本。
+
+### Fixed
+
+- **看板假 idle（P1）**：`collectStatus` 之前把 `/session/active` 的失败吞成 `{}`，于是 `lib/board.js`
+  里「失败保留旧 running」的分支成为死代码——一次瞬时 5xx 会把所有在跑的 run 翻成 idle 并打上
+  `sawFinish`，产生假的「已完成 / 未读」提醒。现在如实 reject；看板保留上一次的 running 状态，
+  `/list`、`/progress` 这类扇出读各自显式降级，不会因为一台 server 失败就整体报错。
+- **`/usage` 缓存键不可命中 + SWR 无界增长（P1）**：客户端用 `Date.now() - 7d` 当 `from`，毫秒级 key 让
+  每次轮询都是全新条目（SWR 永不命中，Map 单调增长）。新增 `bucketUsageFrom` 按 10 分钟桶化
+  （7 天窗口偏移 <0.1%），`createSwrCache` 加上限（默认 200 条，LRU 淘汰）。
+- **阻塞委派超时/取消后远端仍在烧 token（P1）**：`opencode_subagent` 在超时或调用方取消时现在会
+  `abortRemote` 中止远端 run，并在错误里带上 `(remote session <id>[, aborted])`；之前只返回
+  `opencode: timeout`，既没中止远端也拿不回会话 id。
+
+- **发版前评审修复**：合并时丢失的 `opencode_subagent title=` 参数与 `opencode_board`「当前状态 + 原因」
+  健康行已恢复；阻塞委派把 `finish=error` 记成成功的问题已修正（台账/工具口径与 provider 一致）；
+  provider 的 `error` 结束现在带 `diagnostic`；**`/probe` 只对确认可用的 v2 server 报成功**（缺密码 / v1 /
+  HTML / 后续 `/info` 失败都返回 `ok:false` + 原因）；`dsh-tools` 解析失败会 `logger.warn` 列出尝试过的
+  anchor；`usageBySession` 在 `session.deleted` 时清理；台账默认上限统一为 200；工具数文档、seam 版本标注、
+  README 流程图计数同步到 30。
+- **第二轮评审修复**：宿主校验器前加 `assertSupportedJsonSchema` 门禁——dsh 不可表示的 schema（如嵌套
+  `type` 数组）不再被误判成"答案不匹配"（否则远端 token 已花完才失败）；SSE 丢帧后的 skip 状态在重连时
+  复位（新流首帧不再被吞）；provider 非抛错路径把远端错误对象交给台账（`errorName`/`errorCode` 不再丢）；
+  "aborted" 判定收紧到 `signal.aborted` 或 `opencode: aborted` 前缀（远端错误文本里的 aborted 不再算取消）；
+  `opencode_progress` 的 liveness 失败不再同时输出"no active run"；`droppedFrames` 进 `/board` 与
+  `opencode_board` 健康行（丢帧可观测）。
+- **第三轮评审修复**：`ocCall` 把 `AbortSignal.timeout` 归类为 `opencode.timeout`，`run.js` 按错误码
+  分类——20 s prompt 提交 / `prepareTurn` 超时同样会 `abortRemote` 并在错误里带 session id，不再回退
+  成"远端继续烧 token"；台账 `errorCode` 回退读 `error.data.code`（provider 路径不再丢 `provider_auth`
+  这类身份）；`droppedFrames` 健康行改成 10 分钟窗口（不再永久显示）；宿主校验器与
+  `assertSupportedJsonSchema` 绑定注入（只导出 validator 的宿主不再绕过门禁）。
+- **修复 `apply()` 激活期 TDZ**：第三轮的绑定注入把 `validateJsonSchema` 写在 `assertJsonSchema`
+  声明之前，dsh 启动时 `apply()` 抛 `Cannot access 'assertJsonSchema' before initialization`，
+  bundle 激活失败导致**全部 opencode_* 工具与路由消失**（宿主只把该 bundle 标成 failed，不阻止启动）。
+  已调整声明顺序；新增 `test/activate.test.js`：用最小 fake cordis ctx 在 boot 路径上跑 `apply()`，
+  该类接线错误今后会在 CI 失败而不是只在真机重启时才暴露。
+
+### Tests
+
+- 新增 `test/board-status.test.js`（状态读失败保留 running、成功空结果仍权威）、
+  `test/delegate-abort.test.js`（取消后远端收到 interrupt 且错误带 session id）、
+  `test/delegate-outcome.test.js`（finish=error / schema 不匹配按失败结算、错误文本含 "aborted" 不算取消）、
+  `test/probe-route.test.js`（probe 只对可用 v2 报成功）；
+  `test/swr.test.js` 补有界/淘汰、`test/usage.test.js` 补桶化与路由级缓存命中、
+  `test/structured.test.js` 补 dsh 真校验器（`const`/`additionalProperties` 与不可表示 schema 的回落）、
+  `test/sse.test.js` 补 16 MiB 上限丢帧保流 / CR-only / 跨重连 skip 复位、
+  `test/titles.test.js` 补工具级 `title=`、`test/run-usage.test.js` 补 `deleteSessionUsage`。
+
+## 1.3.1 (2026-11-30) — [core] 传输层修复：https 不再降级、断流/超时/体积、SSE 分帧
+
+### Fixed
+
+- **`https://` 远端不再被静默降级为明文 HTTP**（安全问题）：`lib/http.js` / `lib/sse.js` 之前固定用 `node:http`
+  且缺省端口写死 80，于是 `https://host` 会把 Basic 密码以**明文**发往 :80，`https://host:4096` 则明文打 TLS 端口
+  直接失败。现在按 URL scheme 选 `node:https` / `node:http`（缺省端口 443 / 80），其它 scheme 明确报
+  `opencode.invalid_url`（"only http:// and https:// are supported"），不再有静默降级。
+- **响应中途断流不再挂死请求**：`requestRaw` 只监听 `data` / `end`，headers 之后 socket 被 reset 时 promise
+  永不 settle（调用方路由挂起、缓冲泄漏、无诊断）。现在 response 的 `error` / `aborted` 与 request 的错误一起
+  走"只 settle 一次"的收口，统一以 `opencode.network` 拒绝。
+- **raw 通道补绝对超时与响应体积上限**：socket `timeout` 只能发现"没有数据"，慢速滴流可以无限续命。现在每次 raw
+  请求有 120 s 绝对 deadline（`absoluteTimeoutMs` 可覆盖）与 8 MiB 体积上限（`maxBodyBytes` 可覆盖），
+  超限分别报 `opencode.timeout` / `opencode.response_too_large`，不再无限缓冲。
+- **SSE 分帧容忍 CRLF / CR**：原来只 `indexOf('\n\n')`，CRLF 流会"连着但一个事件都收不到"（静默失效）。
+  现在按 SSE 规范识别 CRLF / CR / LF 组成的空行（含跨 chunk 被打断的终止符），并把帧内行尾归一化。
+- **SSE 解析缓冲上限 16 MiB（对齐 OpenCode 客户端）**：永不发空行的流会让 `sse.buffer` 一直增长（而心跳还在
+  重置看门狗，看起来始终健康）。上限取 OpenCode 客户端自己的 `maxSseEventBytes`（16 MiB）——`session.text.ended`
+  与 `session.tool.success` 带完整文本/工具输出，单个合法事件就可能上兆。**超限只丢弃该帧并跳到下一个帧边界**，
+  不再销毁流、也不计入重连预算，其它会话的事件照常接收。
+
+### Tests
+
+- 新增 `test/transport.test.js`（6 项）：scheme → transport/缺省端口、非 http(s) 拒绝、headers 之后断流、
+  响应体积上限、慢滴流的绝对超时、正常路径回归。
+- `test/sse.test.js` 追加 3 项：CRLF 分帧、CR-only 分帧、超限丢帧后流继续（后续事件仍能收到）。
+
+### Docs
+
+- `TODO.md` 新增「§8 修复清单（2026-11-30 master review）」：本轮修掉的归入 CHANGELOG，其余按严重度带验收标准留档。
+- `README.md` / `COMPATIBILITY.md`：明确 `url` 支持 `http://` 与 `https://`（按 scheme 走 TLS）。
+
 ## 1.3.0 (2026-11-30) — [delegate] 远端异步派遣：`opencode_delegate`
 
 ### Added

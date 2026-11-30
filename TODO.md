@@ -6,24 +6,31 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
-> **当前版本 `1.3.0`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-11-30。
+> **当前版本 `1.4.0`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-11-30。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
 
 ## 1. 下一批（按优先级，可直接开工）
 
-### 1.1 `[delegate]` 可编排 —— 候选 v1.4（约 4–6 天）
+### 1.1 `[delegate]` 可编排 —— 目标 v1.4.0（台账与失败原因已落地）
 
 目标：远端 agent 作为 dsh 子代理**可编排、可归因**。
 
-- [ ] **委派台账**：订阅 `subagent/start|end`，记录「谁委派了什么 / 用了哪台 server 与模型 / 耗时 /
-      tokens 与成本 / 成败与失败原因」，插件页可回看；`/board` 增加对应汇总
-- [ ] **错误可见性**：`execution.failed` 透出 `error.name` / `error.data`；结构化输出校验补
-      `enum` / `items` / `properties`
-- [ ] **provider 能力广告**：`outputSchema: true`（prompt 约束 + 本地校验）→ workflow 的
-      `agent(...,{schema})`；`agentOptions: true` + `subagentModelMap` → `agent(...,{provider,model})`；
-      `maxTokens` 明确拒绝
+- [x] **委派台账**：两条委派路径各记一行（server / 任务 / 目录 / 耗时 / 状态 / 失败原因，
+      建会话就失败也留痕）；`GET /api/opencode-client/delegations` + `opencode_delegations` +
+      设置页卡片。进程内 200 行，不落盘（远端会话本身就是持久记录）
+- [x] **失败原因可见**：`execution.failed` 的 `{name,message,data}` → 错误对象的
+      `opencodeName` / `code` / `data`，台账带 `errorName` / `errorCode`；结构化校验补
+      `type` / `required` / `properties` / `items` / `enum`
+- [x] **单次 run 的 tokens / 成本**：SSE 累加 `step.ended` 的 `{tokens, cost}`，台账按 run 差值记账
+      （未报价模型显示 `unpriced` 而不是 `$0`）
+- [x] **父子委派关系**：行上记录 `parent`（provider 取 `request.parent.id`、工具取
+      `exec.agent.id`——dsh `Agent` 的身份就是 `id`）；跨层扇出的完整树聚合仍未做
+- [x] **`outputSchema` 能力**：provider 广告 `outputSchema: true`，schema 走 prompt 约束 + 本地校验，
+      成功返回 `SubagentResult.structured`
+- [ ] **`agentOptions` 能力**：`subagentModelMap` → workflow 的 `agent(...,{provider,model})`；
+      `maxTokens` 明确拒绝（需要先确认模型映射与远端 provider/model 的对应关系）
 - [ ] **workflow 扇出切远端**（配置级，无代码）：`workflow-ptc.provider` 从 `spawn` 改为
       `opencode-<id>` / `opencode-auto`；先量化远端并发、延迟与成本，再决定是否默认开
 
@@ -173,3 +180,42 @@
   `opencode_messages` 的 `include`（由 `type=` 覆盖）、`read_file` 截断提示。
 - **文档重整**：2026-11-28 把原 §0.1–§8、§11 的完成清单从本文件移出（内容已在 CHANGELOG 与 git 历史里），
   本文件只保留未完成项、待裁决策与边界。
+
+## 8. 修复清单（2026-11-30 master review，按严重度）
+
+来源：对 `58f8a51`（v1.3.0）master 的完整 review（4 路并行审查 + 逐条复核）。已修：1.3.1 修掉 `https://` 静默降级、raw 断流不 settle、raw 无绝对超时/体积上限、SSE 只认 LF-LF；
+1.4.0 修掉看板假 idle（`collectStatus` 吞失败）、`/usage` 缓存键与 SWR 无界增长、阻塞委派超时不中止远端；
+**发版前评审**又修掉：SSE 大帧误伤（上限对齐 16 MiB 且只丢帧不拆流）、`title=` / board 健康行合并回退、
+阻塞委派 `finish=error` 记成成功、`outputSchema` 校验改用 dsh `validateJsonSchemaValue`、
+`/probe` 假成功、provider `error` 无 diagnostic、`dsh-tools` 解析失败无告警。
+以下**尚未修**，按严重度排列，每条带验收标准。
+
+### P2
+
+- [ ] **工具层 `server=` 静默回落到第一台**（`lib/tools.js` 15 处 `|| defaultServer`，与 `opencode_delegate`
+  的显式拒绝策略冲突）。验收：多 server 时未知/缺省 `server` 返回明确错误，不执行、不写入任何远端。
+- [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
+  默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
+- [ ] **client 失败态永远 loading**（`lib/client.js` 的 `fetch().catch(function () {})`；`asyncSlot` 的 error
+  文案没有调用方）。验收：`/board` 返回 500 时显示失败文案 + 重试。
+- [ ] **看板内容去重失效**（`lib/client.js` `boardWatch.set` 序列化整包，而 `/board` 每次带新的 `at`）。
+  验收：仅 `at` 变化时不触发 listener 重渲染。
+- [ ] **参数必填性没进 schema**（`lib/tools.js` 无 `required: true`，而 dsh DSL 支持且内置工具在用）。
+  验收：`task`/`session`/`command`/`path` 等在 schema 里 required，缺参在入口被拒。
+- [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。
+  验收：页面关闭/请求断开时 `/usage`、`/board` 的远端请求被中止。
+
+### P3
+
+- [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
+  无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
+- [ ] `opencode_tools`、`opencode_share` 在 OpenCode 2 上永远失败：不再注册（或按版本 gate），同步工具数文档。
+- [ ] client 模块级 `setInterval` / `visibilitychange` / `<style>` 无 disposer（HMR/禁用后旧 bundle 仍在跑）。
+- [ ] `lib/client.js` 两组同名 `insightBarsSkeleton` / `insightActivitySkeleton` 声明，前一份是死代码（会布局跳变）。
+- [ ] skills 扫描 abort 后旧链仍置 `setSkillsLoading(false)`（切窗口后假空态）。
+- [ ] README 两版 UI 描述与实现不符（overlay /「全屏」vs 面板内视图 + 返回/↗）。
+- [ ] 续聊 turn 完成判定：`captureTurnBaseline` 失败返回 `''`，同 session 并发 prompt 会互配（`lib/delegate.js`）。
+- [ ] `abortedSessions` 标记粘性（无等待者时无人清理 → 下一次 prompt 假报 aborted，`lib/sessions.js`）。
+- [ ] `prepareTurn` 失败被吞（`lib/session-run.js` `.catch(function () {})` → agent/model 切换失败仍报成功）。
+- [ ] `readJsonBody` 吞非法 JSON（`lib/http.js`）→ 各路由 `invalid body` 分支不可达；改为 400。
+- [ ] 插件内更新检查停在 GitHub Releases（1.2.1/1.3.0 未发 Release → 最新仍报 1.2.0）；见 issue #92。

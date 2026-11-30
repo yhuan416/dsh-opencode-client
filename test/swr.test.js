@@ -88,3 +88,25 @@ test('a failed background refresh keeps the stale value and retries next time', 
   const fresh = await swr.serve('k', 100, function () { return Promise.resolve('v3') })
   assert.deepEqual(fresh, { value: 'v3', at: c.now(), stale: false })
 })
+
+test('the cache keeps at most `max` entries and evicts the oldest key', async function () {
+  const swr = createSwrCache({ max: 2 })
+  await swr.serve('a', 60000, function () { return Promise.resolve('A') })
+  await swr.serve('b', 60000, function () { return Promise.resolve('B') })
+  assert.equal(swr.size(), 2)
+  await swr.serve('c', 60000, function () { return Promise.resolve('C') })
+  assert.equal(swr.size(), 2, 'the cache never grows past its bound')
+
+  // 'a' was evicted: it must load again; the newest key 'c' is still a hit.
+  let loads = 0
+  const reloaded = await swr.serve('a', 60000, function () { loads += 1; return Promise.resolve('A2') })
+  assert.equal(loads, 1)
+  assert.equal(reloaded.value, 'A2')
+  const hit = await swr.serve('c', 60000, function () { throw new Error('must not reload a fresh entry') })
+  assert.equal(hit.value, 'C')
+  assert.equal(swr.size(), 2)
+
+  // Reading a stale entry re-inserts it, so it survives the next eviction.
+  await swr.serve('b', 60000, function () { return Promise.resolve('B') })
+  assert.equal(swr.size(), 2)
+})

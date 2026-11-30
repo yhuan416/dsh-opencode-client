@@ -39,12 +39,15 @@ dsh web host process
 │   ├── lib/jobs.js              v2 background jobs (`/experimental/job`): work that outlives the turn
 │   ├── lib/insights.js          windowed fleet insights + 30-day daily activity (sessions/tokens/steps)
 │   ├── lib/skills.js            per-skill counts: walks messages for `skill` input.id (lazy, cached)
+│   ├── lib/ledger.js            delegation ledger: one bounded row per delegated run (in-process ring)
+│   ├── lib/run-usage.js         per-session token/cost counters fed by `session.step.ended`
+│   ├── lib/structured.js        JSON-schema subset (type/required/properties/items/enum) for structured output
 │   ├── lib/version.js          "is a newer OpenCode out?" via the official update service (1 h cache)
 │   ├── lib/about.js             own version/repository + GitHub release check (About block, 24 h cache)
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
 │   ├── lib/routes.js            /api/opencode-client/* host HTTP routes
-│   └── lib/tools.js             29 model-facing opencode_* tools
+│   └── lib/tools.js             30 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
 remote machines
@@ -193,7 +196,7 @@ assembled per field `key` into `{key: value}`, and dismissal (reject / user clos
 | Transport failures raise `OpenCodeError`, never degrade to empty data | 401, HTML/SPA, non-JSON, non-2xx and timeouts are explicit errors, so "0 results" cannot mask a real failure |
 | Capabilities without a v2 endpoint fail explicitly | share, tool ids, text find and session todos have no replacement endpoint; return a clear error/hint |
 | Structured output is prompt-enforced, not `format=` | schemas stay portable across models; result is validated locally |
-| Native subagent provider advertises no capabilities | the remote backend cannot honor `agentOptions`/`outputSchema`/`maxDepth`; refused before start |
+| Native subagent provider advertises `outputSchema` only | schema requests are honored by prompt constraint + local validation (`lib/structured.js`); `agentOptions`/`agentPreset`/`maxDepth` cannot be honored and are refused before start |
 | One shared session-run lifecycle | delegate tool and native provider must not drift in timing/abort/cleanup |
 | Multi-server aggregation in the client | opencode has no server-side federation |
 | Plugin page is read-mostly + open-in-OpenCode | deep interactive editing belongs to the OpenCode UI |
