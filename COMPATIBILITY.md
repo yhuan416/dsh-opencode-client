@@ -3,12 +3,22 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.4.0`** (2026-11-30, annotated tag `v1.4.0`): the **delegation ledger** — both
-delegation paths (native `opencode-<id>` provider and `opencode_subagent`) record one bounded in-memory
-row per run (server, task, duration, status, tokens/cost, failure reason, parent), readable through
-`GET /api/opencode-client/delegations`, the read-only `opencode_delegations` tool and the settings
-card; failed remote runs now surface `error.name`/`code`/`data` instead of one generic line, and the
-provider advertises `outputSchema: true` (prompt constraint + local validation → `SubagentResult.structured`).
+**Current release: `1.4.1`** (2026-12-01, annotated tag `v1.4.1`): **async delegation parity and the
+start of the blocking entry points' sunset.** `opencode_delegate` now accepts `schema=` / `agent=` /
+`model=` / `title=` — an object-root JSON schema is prechecked before a session is created, the validated
+result arrives as `Structured result:` in the dsh completion notice, and the explicit remote selection
+rides the activation spec as `opencodeSelection` (older hosts fall back to the server default instead of
+failing). The blocking `opencode_subagent` tool and `POST /api/opencode-client/delegate` are
+**deprecated**: responses carry RFC 9745 `Deprecation` and RFC 8594 `Sunset` headers, and they are
+removed in 2.0.0. Client robustness: board/settings requests now render failure + retry instead of an
+endless skeleton, board dedupe ignores the per-poll clock fields, and ledger rows show the recorded
+model. The update check reads npm `dist-tags.latest` (GitHub Releases were missed for 1.2.1/1.3.0) and
+the tag-driven publish workflow creates the matching GitHub Release. `1.4.0` introduced the
+**delegation ledger** — both delegation paths (native `opencode-<id>` provider and `opencode_subagent`)
+record one bounded in-memory row per run (server, task, duration, status, tokens/cost, failure reason,
+parent), readable through `GET /api/opencode-client/delegations`, the read-only `opencode_delegations`
+tool and the settings card; failed remote runs surface `error.name`/`code`/`data` instead of one
+generic line, and the provider advertises `outputSchema: true`.
 `1.3.1` was transport hardening — an `https://`
 server is now reached over TLS instead of being silently downgraded to plaintext port 80, raw HTTP
 requests get an absolute deadline and a response-size ceiling, a response that dies after its headers
