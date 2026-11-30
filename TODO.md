@@ -196,10 +196,6 @@
   的显式拒绝策略冲突）。验收：多 server 时未知/缺省 `server` 返回明确错误，不执行、不写入任何远端。
 - [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
   默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
-- [ ] **client 失败态永远 loading**（`lib/client.js` 的 `fetch().catch(function () {})`；`asyncSlot` 的 error
-  文案没有调用方）。验收：`/board` 返回 500 时显示失败文案 + 重试。
-- [ ] **看板内容去重失效**（`lib/client.js` `boardWatch.set` 序列化整包，而 `/board` 每次带新的 `at`）。
-  验收：仅 `at` 变化时不触发 listener 重渲染。
 - [ ] **参数必填性没进 schema**（`lib/tools.js` 无 `required: true`，而 dsh DSL 支持且内置工具在用）。
   验收：`task`/`session`/`command`/`path` 等在 schema 里 required，缺参在入口被拒。
 - [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。
@@ -209,6 +205,9 @@
 
 - [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
   无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
+- [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、
+  `/insights/activity`、`/upgrade` 仍用 `.catch(function () {})`，失败时用量/服务卡与洞察面板停在骨架或空态。
+  本批只修了 `/board` 与设置页的四个块（#96）；验收：任一请求失败时对应面板显示失败态 + 重试。
 - [ ] `opencode_tools`、`opencode_share` 在 OpenCode 2 上永远失败：不再注册（或按版本 gate），同步工具数文档。
 - [ ] client 模块级 `setInterval` / `visibilitychange` / `<style>` 无 disposer（HMR/禁用后旧 bundle 仍在跑）。
 - [ ] `lib/client.js` 两组同名 `insightBarsSkeleton` / `insightActivitySkeleton` 声明，前一份是死代码（会布局跳变）。

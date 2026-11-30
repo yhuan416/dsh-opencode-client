@@ -88,7 +88,7 @@ function loadClient() {
     effect: (fn) => { fn() },
     get: () => undefined,
   })
-  return { registered, React }
+  return { registered, React, exports }
 }
 
 function renderTree(React, node, depth = 0) {
@@ -143,4 +143,69 @@ test('the board page renders its first-frame skeleton before /board lands', () =
   assert.match(flat, /OpenCode 会话/)
   assert.match(flat, /洞察/)
   assert.doesNotMatch(flat, /正在采集会话状态/)
+})
+
+test('the board dedupe key ignores server clocks but keeps content changes', () => {
+  const { exports } = loadClient()
+  const key = exports.__test.boardSerializationKey
+  const base = { ok: true, at: 100, servers: [{ id: 'n100', probe: { version: '2.4.2', at: 1 }, sessions: 2 }], needsMe: [] }
+  const later = JSON.parse(JSON.stringify(base))
+  later.at = 999
+  later.servers[0].probe.at = 999
+  assert.equal(key(later), key(base), 'a clock-only poll must not re-render the board')
+  const changed = JSON.parse(JSON.stringify(base))
+  changed.servers[0].sessions = 3
+  assert.notEqual(key(changed), key(base), 'a real content change must re-render')
+})
+
+function findNodeWithChild(node, child) {
+  if (node === null || typeof node !== 'object') return null
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findNodeWithChild(item, child)
+      if (hit !== null) return hit
+    }
+    return null
+  }
+  if (node.props !== undefined && node.props !== null && node.props.children === child) return node
+  return findNodeWithChild(node.props === undefined ? null : node.props.children, child)
+}
+
+test('a failed first /board renders a failure state whose retry re-polls', () => {
+  const { registered, React, exports } = loadClient()
+  const boardWatch = exports.__test.boardWatch
+  const originalRefresh = boardWatch.refresh
+  let refreshes = 0
+  boardWatch.refresh = function () { refreshes += 1 }
+  try {
+    // Exercise the real failure entry point (message truncation/dedupe included),
+    // not a hand-written state publish.
+    boardWatch.fail(new Error('HTTP 500 读取看板失败'))
+    React.reset()
+    const tree = renderTree(React, registered.main({ subject: SUBJECT }))
+    const flat = JSON.stringify(tree)
+    assert.match(flat, /看板读取失败/)
+    assert.match(flat, /HTTP 500 读取看板失败/, 'the host reason must surface, not a generic line')
+    const retry = findNodeWithChild(tree, '重试')
+    assert.ok(retry !== null, 'the failure state renders a retry button')
+    retry.props.onClick()
+    assert.equal(refreshes, 1, 'retry actually re-polls')
+  } finally {
+    boardWatch.refresh = originalRefresh
+    boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('a failed poll keeps the last board value and re-notifies only on a new reason', () => {
+  const { exports } = loadClient()
+  const boardWatch = exports.__test.boardWatch
+  const value = { ok: true, at: 1, servers: [], needsMe: [] }
+  boardWatch.publish({ value: value, error: null, lastPollAt: 1 })
+  boardWatch.fail(new Error('boom'))
+  assert.equal(boardWatch.state.error, 'boom')
+  assert.equal(boardWatch.state.value, value, 'the board keeps showing the last good payload')
+  const first = boardWatch.state
+  boardWatch.fail(new Error('boom'))
+  assert.equal(boardWatch.state, first, 'the same failure must not re-notify subscribers')
+  boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
 })

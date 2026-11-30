@@ -132,8 +132,11 @@ assert.doesNotMatch(clientSource, /insights === null \? null : insightSection/)
 // a late payload cannot grow the page (board first frame, settings list / usage /
 // attribution, About version chip, server strips).
 assert.match(clientSource, /function asyncSlot\(props\)/)
-assert.match(clientSource, /asyncSlot\(\{\s*state: usage === null \? "loading" : "ready"/)
-assert.match(clientSource, /asyncSlot\(\{\s*state: attribution === null \? "loading" : "ready"/)
+assert.match(clientSource, /asyncSlot\(\{\s*state: usage === null \? \(usageError !== null \? "error" : "loading"\) : "ready"/)
+assert.match(clientSource, /asyncSlot\(\{\s*state: attribution === null \? \(attributionError !== null \? "error" : "loading"\) : "ready"/)
+// A rejected fetch must move the slot to its error state (with a retry), never
+// leave it on the skeleton forever.
+assert.match(clientSource, /state === "error" && typeof props\.onRetry === "function"/)
 assert.match(clientSource, /function readBoardShape\(\)/)
 assert.match(clientSource, /function boardSkeletonSection\(title, count\)/)
 assert.match(clientSource, /function serverOverviewSkeleton\(count\)/)
@@ -146,9 +149,18 @@ assert.match(clientSource, /"top: " \+ stats\.models\[0\]\.model/)
 // remotes, the rest read the host snapshot; identical payloads skip notifying.
 assert.match(clientSource, /boardWatch\.tick % 3 === 1/)
 assert.match(clientSource, /\?idleLimit=60" \+ \(full \? "&refresh=1" : "&refresh=0"\)/)
-assert.match(clientSource, /if \(next !== "" && next === boardWatch\.serialized\) return;/)
+// Dedupe on a stable projection: /board stamps `at`/`probe.at` on every poll, so
+// serializing the whole payload re-rendered every idle card every 5s.
+assert.match(clientSource, /function boardSerializationKey\(value\)/)
+assert.match(clientSource, /delete probe\.at/)
+// A failing /board must surface a failure + retry instead of an endless skeleton.
+assert.match(clientSource, /boardWatch\.fail\(error\)/)
+assert.match(clientSource, /看板读取失败/)
+// A block that already has data still shows a failed refresh (with retry).
+assert.match(clientSource, /function staleBadge\(error, onRetry\)/)
+assert.match(clientSource, /刷新失败/)
 assert.match(clientSource, /function BoardFreshness\(props\)/)
-assert.match(clientSource, /"更新于 " \+ new Date\(at\)\.toLocaleTimeString\(\)/)
+assert.match(clientSource, /"更新于 " \+ new Date\(shown\)\.toLocaleTimeString\(\)/)
 // Opt-in instrumentation for the "page still feels janky" question.
 assert.match(clientSource, /function perfMark\(name\)/)
 assert.match(clientSource, /__dshOcPerf/)
