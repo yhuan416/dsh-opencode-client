@@ -183,19 +183,9 @@
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 
-来源：对 `58f8a51`（v1.3.0）master 的完整 review（4 路并行审查 + 逐条复核）。本轮已修并进 CHANGELOG 1.3.1：
-`https://` 被静默降级为明文、raw 响应断流不 settle、raw 无绝对超时/体积上限、SSE 只认 LF-LF 且缓冲无上限。
+来源：对 `58f8a51`（v1.3.0）master 的完整 review（4 路并行审查 + 逐条复核）。已修：1.3.1 修掉 `https://` 静默降级、raw 断流不 settle、raw 无绝对超时/体积上限、SSE 只认 LF-LF 且缓冲无上限；
+1.4.0 修掉看板假 idle（`collectStatus` 吞失败）、`/usage` 缓存键与 SWR 无界增长、阻塞委派超时不中止远端。
 以下**尚未修**，按严重度排列，每条带验收标准。
-
-### P1
-
-- [ ] **`collectStatus` 吞失败 → 看板假 idle**（`lib/sessions.js` 失败分支返回 `{}`，令 `lib/board.js`
-  里"失败保留旧 running"的 `ok:false` 分支成为死代码）。验收：注入 `/session/active` 5xx 时运行中的行保持
-  running，且不产生 `sawFinish` / 未读提醒。
-- [ ] **`/usage` 缓存键含毫秒 `from` + SWR 无淘汰**（`lib/swr.js` 没有 LRU/invalidate；client 每 120–240 s 用
-  `Date.now() - 7d` 当 key）。验收：连续两次轮询命中同一缓存；`createSwrCache` 有最大条目数，长跑后 size 有界。
-- [ ] **阻塞委托超时/取消不中止远端、且丢 session id**（`lib/run.js` 的 catch 没有 `abortRemote`，错误文本也没有
-  session id；异步 provider 路径有）。验收：超时/取消后 fake server 收到中断调用，报错带 `session <id>`。
 
 ### P2
 

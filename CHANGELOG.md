@@ -32,6 +32,25 @@
   与原生 provider 的 `stopReason` 口径一致；工具路径这两种异常结束会给台账行补一条原因
   （`reply hit the token limit` / `blocked by the content filter`），避免出现「失败但没原因」。
 
+### Fixed
+
+- **看板假 idle（P1）**：`collectStatus` 之前把 `/session/active` 的失败吞成 `{}`，于是 `lib/board.js`
+  里「失败保留旧 running」的分支成为死代码——一次瞬时 5xx 会把所有在跑的 run 翻成 idle 并打上
+  `sawFinish`，产生假的「已完成 / 未读」提醒。现在如实 reject；看板保留上一次的 running 状态，
+  `/list`、`/progress` 这类扇出读各自显式降级，不会因为一台 server 失败就整体报错。
+- **`/usage` 缓存键不可命中 + SWR 无界增长（P1）**：客户端用 `Date.now() - 7d` 当 `from`，毫秒级 key 让
+  每次轮询都是全新条目（SWR 永不命中，Map 单调增长）。新增 `bucketUsageFrom` 按 10 分钟桶化
+  （7 天窗口偏移 <0.1%），`createSwrCache` 加上限（默认 200 条，LRU 淘汰）。
+- **阻塞委派超时/取消后远端仍在烧 token（P1）**：`opencode_subagent` 在超时或调用方取消时现在会
+  `abortRemote` 中止远端 run，并在错误里带上 `(remote session <id>[, aborted])`；之前只返回
+  `opencode: timeout`，既没中止远端也拿不回会话 id。
+
+### Tests
+
+- 新增 `test/board-status.test.js`（状态读失败保留 running、成功空结果仍权威）、
+  `test/delegate-abort.test.js`（取消后远端收到 interrupt 且错误带 session id）；
+  `test/swr.test.js` 补有界/淘汰、`test/usage.test.js` 补桶化与路由级缓存命中。
+
 ## 1.3.1 (2026-11-30) — [core] 传输层修复：https 不再降级、断流/超时/体积、SSE 分帧
 
 ### Fixed
