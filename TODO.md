@@ -199,6 +199,12 @@
 
 ### P3
 
+- [ ] **HTTP 路由的 `findServer` 仍静默回落第一台**（`lib/routes.js:78`；handler 依赖该行为）。
+  验收：要么与工具层统一为显式拒绝，要么在文档里写明 HTTP 面的回落契约。
+- [ ] **`opencode_board` 过滤后计数仍是全局值**（unseenCount/idleCount/live/health）：行按 server 过滤、
+  标题计数不跟随。验收：过滤后计数只统计选中 server（或标题标注「全局」）。
+- [ ] **`opencode_delegate` 自带 `pickServer`**，与 `lib/server-select.js` 语义相同但文案不同
+  （空列表时 `configured: ` vs `configured: (none)`）。验收：复用 selectServer，避免后续漂移。
 - [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
   无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
 - [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、

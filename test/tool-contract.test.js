@@ -22,6 +22,7 @@ function makeHarness(options) {
   const calls = []
   const definitions = []
   const raws = []
+  const compiled = []
   const servers = opts.servers === undefined ? [{ id: 'n100', directory: '/srv/n100' }, { id: 'e5', directory: '/srv/e5' }] : opts.servers
   function spy(name, value) {
     return function () {
@@ -75,9 +76,9 @@ function makeHarness(options) {
   }
   passthrough.dshTools = opts.dshTools !== undefined ? opts.dshTools : (realTools === undefined
     ? { defineTool: function (definition) { raws.push(definition); return definition } }
-    : { defineTool: function (definition) { raws.push(definition); realTools.defineTool(definition); return definition } })
+    : { defineTool: function (definition) { raws.push(definition); compiled.push(realTools.defineTool(definition)); return definition } })
   registerTools(passthrough)
-  return { definitions: definitions, raws: raws, calls: calls, servers: servers }
+  return { definitions: definitions, raws: raws, compiled: compiled, calls: calls, servers: servers }
 }
 
 function definitionOf(harness, name) {
@@ -109,6 +110,16 @@ test('every tool definition compiles under the real dsh DSL (required params inc
   if (realTools === undefined) return t.skip('dsh-tools is not resolvable on this host')
   const harness = makeHarness()
   assert.equal(harness.raws.length, 30, 'all 30 tool definitions must compile')
+  // The authoring annotation must survive compilation: dsh turns
+  // `required: true` on a property into the wire-level `parameters.required`.
+  for (const name of Object.keys(REQUIRED)) {
+    const tool = harness.compiled.find(function (candidate) { return candidate.name === name })
+    assert.ok(tool !== undefined, name + ' must compile')
+    const wire = Array.isArray(tool.parameters.required) ? tool.parameters.required : []
+    for (const key of REQUIRED[name]) {
+      assert.ok(wire.indexOf(key) !== -1, name + ': compiled schema must require ' + key)
+    }
+  }
 })
 
 test('mandatory params are declared required in the model-facing schema', function () {

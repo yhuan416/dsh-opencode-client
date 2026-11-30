@@ -4,7 +4,7 @@
 
 - **`server=` 不再静默回落到第一台**（#97）：16 个单目标工具（messages / session_info / command /
   shell / git_status / git_diff / read_file / find / fork / summarize / init / children / abort /
-  prompt / subagent）原先用 `servers.find(...) || defaultServer`，多机配置下 typo 会打到错误机器。
+  prompt / share / subagent）原先用 `servers.find(...) || defaultServer`，多机配置下 typo 会打到错误机器。
   现在统一走共享 resolver（`lib/server-select.js`，与 `opencode_delegate` 同策略）：显式未知 id 报错并
   列出已配置 server；多机时省略 `server=` 报 `server is required …`；只有单机时才默认该台。
 - **聚合型工具的未知 server 也报错**：`opencode_board` / `opencode_usage` / `opencode_sessions` /
