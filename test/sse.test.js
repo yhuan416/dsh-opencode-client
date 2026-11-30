@@ -837,3 +837,40 @@ test('v2: the idle listener receives the execution.failed payload', async functi
     await fake.close()
   }
 })
+
+test('health: a skip in progress is reset on reconnect (first new frame survives)', async function () {
+  let connections = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      connections += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      if (connections === 1) {
+        response.write(': heartbeat\n\n')
+        // Oversized frame, then the connection dies before its blank line: the
+        // parser is left in skip mode when the stream reconnects.
+        response.write('data: ' + 'x'.repeat(64 * 1024))
+        setTimeout(function () { response.destroy() }, 20)
+        return
+      }
+      response.write(': heartbeat\n\n')
+      stream = response
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, maxAttempts: 3, connectTimeoutMs: 500, maxBufferBytes: 32 * 1024 })
+  const server = makeServer({ id: 'skip-reconnect', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return connections >= 2 && server.sse.state === 'open' && stream !== undefined }, 4000)
+    assert.equal(server.sse.skipping, false, 'skip state must not survive a reconnect')
+    const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
+    writeEvent(stream, { id: 'evt_reconnect', created: 3, type: 'session.execution.succeeded', data: { sessionID: SES } })
+    assert.equal(await idle, 'succeeded', 'the first frame of the new stream must not be swallowed')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})

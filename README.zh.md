@@ -438,7 +438,7 @@ server 时，插件额外注册一个路由 provider `opencode-auto`（可用 `r
 session 运行生命周期（`lib/session-run.js`）：同一套建会话、交互跟踪、异步 prompt + SSE 完成
 等待与中止逻辑。原生 subagent 会话标题为 `dsh subagent: <label> · <任务摘要>`，插件页可直接识别（页面现在也
 显示会话 id 和运行中服务器的当前工具）。provider 会如实上报 `stopReason`——`finish=length` 映射为
-`max-tokens`、`content-filter` 映射为 `refusal`，dsh 的结算通知会显示"ran out of room"/
+`max-tokens`、`content-filter` 映射为 `refusal`、`error` 保持 `error`（诊断里带远端错误身份），dsh 的结算通知会显示"ran out of room"/
 "declined the task" 而不是笼统的完成。多台 server 时由 `opencode-auto` 路由（见上）。
 
 ## 文档

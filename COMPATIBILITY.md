@@ -12,8 +12,8 @@ provider advertises `outputSchema: true` (prompt constraint + local validation �
 `1.3.1` was transport hardening — an `https://`
 server is now reached over TLS instead of being silently downgraded to plaintext port 80, raw HTTP
 requests get an absolute deadline and a response-size ceiling, a response that dies after its headers
-rejects instead of hanging, and SSE framing tolerates CRLF/CR line endings with a 1 MiB parse-buffer
-cap. `1.3.0` adds `opencode_delegate`, which
+rejects instead of hanging, and SSE framing tolerates CRLF/CR line endings with a 16 MiB parse-buffer
+cap (aligned with the OpenCode client) that drops an oversized frame instead of the stream. `1.3.0` adds `opencode_delegate`, which
 starts a remote OpenCode session as a native dsh subagent through `ctx.subagents.startActivation` —
 per-call `server` selection (one tool for any number of remotes, no routing and no per-server tool
 rows), dsh-owned completion notice / idle wake-up, and one-shot semantics (continue the remote session

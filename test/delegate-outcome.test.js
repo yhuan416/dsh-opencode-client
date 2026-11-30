@@ -143,3 +143,23 @@ test('the host JSON-schema validator is used when available (const / additionalP
     await fake.close()
   }
 })
+
+test('a remote failure whose text mentions "aborted" is still a failure, not a cancel', async function () {
+  const assistant = {
+    type: 'assistant',
+    finish: 'error',
+    error: { name: 'PolicyViolation', message: 'request aborted by policy' },
+    content: [],
+  }
+  const fake = await startSession(assistant)
+  const servers = normalizeServers([{ id: 'out', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const ledger = createLedger()
+  try {
+    await assert.rejects(makeDelegate(ledger)(servers[0], '/tmp', 'do it', undefined, {}), /remote session failed/)
+    const row = ledger.list().rows[0]
+    assert.equal(row.status, 'failed', 'the word "aborted" inside a remote error must not mark it cancelled')
+    assert.equal(row.stopReason, 'error')
+  } finally {
+    await fake.close()
+  }
+})

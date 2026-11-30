@@ -2,6 +2,11 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { matchesSchema, parseStructured } from '../lib/structured.js'
+import { loadDshTools } from '../lib/dsh-tools.js'
+
+// The real dsh-tools validator is only resolvable on a host that has dsh
+// installed; CI does not, so those assertions skip there instead of faking it.
+const realTools = await loadDshTools()
 
 const objectSchema = {
   type: 'object',
@@ -77,4 +82,47 @@ test('an injected validator (dsh validateJsonSchemaValue) is authoritative', fun
   // A throwing validator (schema the host cannot represent) falls back to the
   // local subset instead of failing the turn.
   assert.deepEqual(parseStructured(value, schema, function () { throw new Error('boom') }), JSON.parse(value))
+})
+
+test('an unsupported schema falls back to the local subset (nested type array)', function () {
+  const schema = { type: 'object', properties: { nickname: { type: ['string', 'null'] } } }
+  const text = '{"nickname":null}'
+  // The host validator reports a bogus *value* error for a schema it cannot
+  // represent; the assertSupported gate must catch that first.
+  const assertSupported = function () { throw new Error('unsupported JSON schema') }
+  const validate = function () { return ['"value" must be a lossless JSON value'] }
+  assert.deepEqual(parseStructured(text, schema, validate, assertSupported), { nickname: null })
+  assert.equal(parseStructured('{"nickname":7}', schema, validate, assertSupported), undefined)
+})
+
+test('real dsh validator: a schema it cannot represent still accepts a matching answer', { skip: realTools === undefined ? 'dsh-tools unavailable' : false }, function () {
+  const schema = {
+    type: 'object',
+    required: ['name'],
+    properties: { name: { type: 'string' }, nickname: { type: ['string', 'null'] } },
+  }
+  const text = '{"name":"ada","nickname":null}'
+  assert.deepEqual(
+    parseStructured(text, schema, realTools.validateJsonSchemaValue, realTools.assertSupportedJsonSchema),
+    { name: 'ada', nickname: null },
+  )
+})
+
+test('real dsh validator: const / additionalProperties are enforced for supported schemas', { skip: realTools === undefined ? 'dsh-tools unavailable' : false }, function () {
+  const schema = {
+    type: 'object',
+    properties: { word: { type: 'string', const: 'pong' } },
+    additionalProperties: false,
+  }
+  assert.equal(parseStructured('{"word":"ping"}', schema, realTools.validateJsonSchemaValue, realTools.assertSupportedJsonSchema), undefined)
+  assert.equal(parseStructured('{"word":"pong","junk":true}', schema, realTools.validateJsonSchemaValue, realTools.assertSupportedJsonSchema), undefined)
+  assert.deepEqual(parseStructured('{"word":"pong"}', schema, realTools.validateJsonSchemaValue, realTools.assertSupportedJsonSchema), { word: 'pong' })
+})
+
+test('real dsh validator: a keyword the host cannot represent falls back to the local subset', { skip: realTools === undefined ? 'dsh-tools unavailable' : false }, function () {
+  // `const` without a sibling `type` (or `oneOf`) is outside dsh's tool-schema
+  // subset; the host validator would report a bogus value error, so the gate
+  // hands the value to the local subset instead of rejecting a matching answer.
+  const schema = { type: 'object', properties: { word: { const: 'pong' } } }
+  assert.deepEqual(parseStructured('{"word":"pong"}', schema, realTools.validateJsonSchemaValue, realTools.assertSupportedJsonSchema), { word: 'pong' })
 })

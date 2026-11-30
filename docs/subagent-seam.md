@@ -86,7 +86,7 @@
 
 seam 允许外部后端自行用"prompt 约束 + 本地校验"满足 schema：请求带 `outputSchema` 时在 prompt 追加"只返回 JSON"，解析后用本地 JSON Schema 子集校验，成功则 `result.structured = value`；失败返回 `stopReason: 'error'` + diagnostic（seam 明确允许"请求了 schema 也不保证 structured"）。
 
-实现：provider 广告 `outputSchema: true`；校验器在 `lib/structured.js`（`type`（含类型数组）/ `required` / `properties` / `items` / `enum` 递归；未建模关键字放行），`lib/run.js` 的 `parseStructured` 复用同一实现。
+实现：provider 广告 `outputSchema: true`；校验器在 `lib/structured.js`——宿主有 `@deepseek-ai/dsh-tools` 时优先用它的 `validateJsonSchemaValue`（覆盖 `const` / `additionalProperties` / `oneOf` 等），并用 `assertSupportedJsonSchema` 做门禁：schema 超出 dsh 可表示子集（如嵌套 `type` 数组）时整段回落本地子集（`type` 含数组 / `required` / `properties` / `items` / `enum`）；`lib/run.js` 与 provider 共用同一实现。
 
 收益：
 - 原生子代理工具（`opencode_subagent_n100`）本身**没有** `outputSchema` 参数（工具层不传），所以这条路主要服务**编程调用方**；

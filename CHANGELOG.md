@@ -54,12 +54,23 @@
   HTML / 后续 `/info` 失败都返回 `ok:false` + 原因）；`dsh-tools` 解析失败会 `logger.warn` 列出尝试过的
   anchor；`usageBySession` 在 `session.deleted` 时清理；台账默认上限统一为 200；工具数文档、seam 版本标注、
   README 流程图计数同步到 30。
+- **第二轮评审修复**：宿主校验器前加 `assertSupportedJsonSchema` 门禁——dsh 不可表示的 schema（如嵌套
+  `type` 数组）不再被误判成"答案不匹配"（否则远端 token 已花完才失败）；SSE 丢帧后的 skip 状态在重连时
+  复位（新流首帧不再被吞）；provider 非抛错路径把远端错误对象交给台账（`errorName`/`errorCode` 不再丢）；
+  "aborted" 判定收紧到 `signal.aborted` 或 `opencode: aborted` 前缀（远端错误文本里的 aborted 不再算取消）；
+  `opencode_progress` 的 liveness 失败不再同时输出"no active run"；`droppedFrames` 进 `/board` 与
+  `opencode_board` 健康行（丢帧可观测）。
 
 ### Tests
 
 - 新增 `test/board-status.test.js`（状态读失败保留 running、成功空结果仍权威）、
-  `test/delegate-abort.test.js`（取消后远端收到 interrupt 且错误带 session id）；
-  `test/swr.test.js` 补有界/淘汰、`test/usage.test.js` 补桶化与路由级缓存命中。
+  `test/delegate-abort.test.js`（取消后远端收到 interrupt 且错误带 session id）、
+  `test/delegate-outcome.test.js`（finish=error / schema 不匹配按失败结算、错误文本含 "aborted" 不算取消）、
+  `test/probe-route.test.js`（probe 只对可用 v2 报成功）；
+  `test/swr.test.js` 补有界/淘汰、`test/usage.test.js` 补桶化与路由级缓存命中、
+  `test/structured.test.js` 补 dsh 真校验器（`const`/`additionalProperties` 与不可表示 schema 的回落）、
+  `test/sse.test.js` 补 16 MiB 上限丢帧保流 / CR-only / 跨重连 skip 复位、
+  `test/titles.test.js` 补工具级 `title=`、`test/run-usage.test.js` 补 `deleteSessionUsage`。
 
 ## 1.3.1 (2026-11-30) — [core] 传输层修复：https 不再降级、断流/超时/体积、SSE 分帧
 
