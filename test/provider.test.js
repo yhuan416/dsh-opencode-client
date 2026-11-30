@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stopReasonFor } from '../lib/provider.js'
+import { stopReasonFor, sessionOutputBlocks } from '../lib/provider.js'
 import { extractAssistant } from '../lib/delegate.js'
 
 test('extractAssistant keeps finish and error from v1 and v2 messages', function () {
@@ -36,4 +36,22 @@ test('stopReasonFor maps OpenCode finish reasons onto dsh stop reasons', functio
   // Cancellation wins over any finish reason the remote reported.
   assert.equal(stopReasonFor({ finish: 'length' }, true), 'aborted')
   assert.equal(stopReasonFor(undefined, false), 'completed')
+})
+
+test('sessionOutputBlocks appends one provenance line with the web link', function () {
+  const server = { id: 'n100', url: 'http://192.168.4.50:4096' }
+  const blocks = sessionOutputBlocks(server, 'ses_abc', 'the answer', true)
+  assert.equal(blocks.length, 2)
+  assert.deepEqual(blocks[0], { type: 'text', text: 'the answer' })
+  assert.match(blocks[1].text, /^\[opencode\] n100 · session ses_abc — \[Open in OpenCode\]\(<http:\/\/192\.168\.4\.50:4096\/server\//)
+  assert.ok(blocks[1].text.indexOf('/session/ses_abc>') > 0)
+})
+
+test('sessionOutputBlocks can be disabled and degrades without a url', function () {
+  const server = { id: 'n100', url: 'http://192.168.4.50:4096' }
+  assert.deepEqual(sessionOutputBlocks(server, 'ses_abc', 'answer', false), [{ type: 'text', text: 'answer' }])
+  // An empty answer with the link still yields the provenance line on its own.
+  assert.equal(sessionOutputBlocks(server, 'ses_abc', '', true).length, 1)
+  // No url (test/placeholder server): never emit an empty link block.
+  assert.deepEqual(sessionOutputBlocks({ id: 'x' }, 'ses_abc', 'answer', true), [{ type: 'text', text: 'answer' }])
 })

@@ -28,6 +28,7 @@ dsh web host process
 │   ├── lib/session-run.js       shared lifecycle: ensureSession, prepareTurn, trackRun, sendSessionMessage, abortRemote
 │   ├── lib/run.js               opencode_subagent delegation (session= continuation, schema)
 │   ├── lib/activation.js       opencode_delegate: per-call provider + native dsh subagent activation
+│   ├── lib/links.js            OpenCode web-UI deep links (/server/<base64url>/session/<id>) for tool results and notices
 │   ├── lib/provider.js          native dsh subagent provider (external backend)
 │   ├── lib/interactions.js      remote permission/form → dsh approval / userQuestions
 │   ├── lib/sse.js               per-server SSE (/api/event); progress, idle listeners, events ring

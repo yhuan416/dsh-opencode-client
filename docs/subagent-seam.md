@@ -199,5 +199,10 @@ delivery: 'parent' })`，因此 provider 可以**按调用选择**（`server` �
   `opencode_subagent`；之后可用 `opencode_prompt(session=)` 继续远端会话；
 - 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
   超过声明能力的请求会被运行时以 `UNSUPPORTED_CAPABILITY` 拒绝。
+- **外部子代理在 dsh 子智能体列表里不可点击**：catalog 条目 `mode: 'external'`、没有本地 dsh 会话，
+  `dsh-client-ui-subagent` 对这类行直接 `if (external) return` 且 `aria-disabled`。因此 `opencode_delegate`
+  的立即返回和（默认开启的）完成通知里都带 OpenCode Web UI 深链
+  `/server/<base64url(base)>/session/<id>`（v1 形状 `/session/<id>` 会 "Unrecognised route!"），
+  用插件配置 `sessionLink: false` 可关掉通知里那行 provenance；插件看板卡片仍是可点击的保底入口。
 
 [![](https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

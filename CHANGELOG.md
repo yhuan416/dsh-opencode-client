@@ -14,6 +14,13 @@
   - 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
     超出声明能力的请求由运行时以 `UNSUPPORTED_CAPABILITY` 拒绝；宿主缺少 `ctx.subagents` 时工具返回
     明确报错而不是假装开始。
+- **远端会话深链**：`opencode_delegate` 的立即返回与（默认开启的）完成通知里带 OpenCode Web UI 深链
+  `/server/<base64url(base)>/session/<id>`，并提供 `sessionLink: false` 关闭通知里那行 provenance。
+  背景：dsh 子智能体列表把 `mode: 'external'` 的行渲染为**不可点击**（外部子任务没有本地 dsh 会话，
+  上游 `dsh-client-ui-subagent` 里 `if (external) return` + `aria-disabled`），所以链接与插件看板卡片
+  才是打开远端会话的入口。新增 `lib/links.js`（`webSessionUrl`/`sessionLinkLine`）；顺带修正
+  `POST /api/opencode-client/session` 返回的 `sessionUrl`——它原来是 v1 形状 `/session/<id>`，在
+  OpenCode 2 Web UI 会报 "Unrecognised route!"。
 
 ### Docs
 

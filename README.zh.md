@@ -208,7 +208,9 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   在后台跑，完成时 dsh 投递完成通知（空闲会话会被唤醒），同一条消息里的多个调用并发执行。
   `server=` 每次显式选机——一个工具服务任意多台远端，不自动路由、不需要每台一行工具行。它是一次性
   的，不接受 `agent`/`model`/`schema`/附件（这些用 `opencode_subagent`）；之后可用
-  `opencode_prompt(session=)` 继续那个远端会话。
+  `opencode_prompt(session=)` 继续那个远端会话。工具结果与完成通知里带 OpenCode Web UI 深链
+  （`/server/<base64url>/session/<id>`）——dsh 子智能体列表对 `mode: external` 条目是禁用点击的，
+  深链和插件看板卡片才是打开远端会话的入口；`sessionLink: false` 可关掉通知里那行 provenance。
 - **回合制续聊** — `opencode_prompt` 向已有远端会话发一条消息（默认 fire-and-forget，
   `wait=true` 则阻塞等本轮结束）；用 `opencode_messages`/`opencode_progress` 读回复，再发下一条。
   远端会话可跨 dsh 回合长期存活。
@@ -371,6 +373,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
     question: ignore             # ignore（默认：挂起 + 看板「需要你」+ 通知）| reject（无人值守时直接 dismiss）
     pathMap:                     # 本地/远端路径布局不同时
       - { from: /home/user, to: /home/user }
+    sessionLink: true            # 完成通知里带「server + 远端会话 id + Web UI 深链」的 provenance 行（默认开）
     routing:                     # 多 server 的子代理派发（servers > 1 时默认开启）
       providerName: opencode-auto
       policy: [directory, sticky, least-busy, round-robin]

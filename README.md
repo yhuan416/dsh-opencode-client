@@ -202,6 +202,10 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   machine per call with `server=` — one tool, any number of remotes, no auto-routing and no
   per-server tool rows. It is one-shot and takes no `agent`/`model`/`schema`/attachments (use
   `opencode_subagent` for those); `opencode_prompt(session=...)` continues the remote session later.
+  The tool result and the completion notice carry an OpenCode web-UI deep link
+  (`/server/<base64url>/session/<id>`) — the dsh subagent list renders `mode: external` rows as
+  unclickable (no local dsh session), so the link and the plugin board are the ways to open the
+  remote session; `sessionLink: false` removes the provenance line from notices.
 - **Turn-by-turn continuation** — `opencode_prompt` sends one message to an existing remote session
   (fire-and-forget by default, `wait=true` to block); read the reply with
   `opencode_messages`/`opencode_progress` and send the next message. This keeps a remote worker
@@ -389,6 +393,7 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
     question: ignore             # ignore (default: keep pending on the board + notify) | reject (dismiss, unattended)
     pathMap:                     # only when local and remote path layouts differ
       - { from: /home/user, to: /home/user }
+    sessionLink: true            # provenance line (server + remote session + web link) in completion notices (default on)
     routing:                     # multi-server subagent dispatch (default: on when servers > 1)
       providerName: opencode-auto
       policy: [directory, sticky, least-busy, round-robin]

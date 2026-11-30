@@ -27,6 +27,7 @@ dsh web 宿主进程
 │   ├── lib/session-run.js       共享生命周期：ensureSession、prepareTurn、trackRun、sendSessionMessage、abortRemote
 │   ├── lib/run.js               opencode_subagent 委派（session= 续用、schema）
 │   ├── lib/activation.js       opencode_delegate：按调用选 provider + 原生 dsh 子代理 activation
+│   ├── lib/links.js            OpenCode Web UI 深链（/server/<base64url>/session/<id>），用于工具返回与完成通知
 │   ├── lib/provider.js          原生 dsh subagent provider（外部后端）
 │   ├── lib/interactions.js      远端 permission/form → dsh approval / userQuestions
 │   ├── lib/sse.js               每台 server 的 SSE（/api/event）；progress、idle 监听、events 环形缓冲

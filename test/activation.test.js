@@ -61,6 +61,13 @@ test('starts a native activation on the provider picked by server', async functi
   assert.match(text, /opencode_prompt\(session="ses_remote_1"\)/)
 })
 
+test('returns a web-UI deep link for the remote session', async function () {
+  const subagents = makeSubagents({ childId: 'ses_remote_9' })
+  const start = makeStart([{ id: 'n100', url: 'http://192.168.4.50:4096' }], subagents)
+  const text = await start({ task: 'inspect the diff' }, makeExec())
+  assert.match(text, /\[opencode\] n100 · session ses_remote_9 — \[Open in OpenCode\]\(<http:\/\/192\.168\.4\.50:4096\/server\/aHR0cDovLzE5Mi4xNjguNC41MDo0MDk2\/session\/ses_remote_9>\)/)
+})
+
 test('honours an explicit label, name and directory', async function () {
   const servers = [{ id: 'n100' }]
   const subagents = makeSubagents()
