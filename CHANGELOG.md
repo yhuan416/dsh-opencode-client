@@ -1,3 +1,33 @@
+## 1.4.1 (unreleased) — [delegate] 异步链路补齐，同步入口进入废弃期
+
+### Added
+
+- **异步委派补齐能力**：`opencode_delegate` 新增 `schema=` / `agent=` / `model=`（`provider/model#variant`）/
+  `title=`。`schema` 走 activation 的 `outputSchema`（seam 在建会话前用 `assertObjectJsonSchema` 拒绝不可表示
+  的 schema，不烧 token），provider 返回 `structured`，dsh 完成通知自带 `Structured result: …`，不匹配按
+  `stopReason: error` 结算。远端选择以 `remoteSelection` 字段随 activation spec 透传——dsh 的外部 provider
+  链路会把 spec 的未知字段原样交给 `provider.start()`——provider 侧对字段缺失做降级守卫（旧宿主只回落
+  server 默认，不报错）。
+- `opencode_delegate` 的 `files=` 会返回明确错误（异步路径暂不支持附件：dsh `ContentBlock` 需要 attachment
+  ref，而不是工具收到的 JSON/base64）。
+
+### Changed
+
+- `opencode_delegate` 工具描述更新：不再声明「不支持 agent/model/schema」，改为说明异步已支持
+  schema/agent/model/title，附件仍走 legacy 工具。
+
+### Deprecated
+
+- **`opencode_subagent` 与 `POST /api/opencode-client/delegate` 弃用**：目标 2.0.0 删除（#101）。在此之前
+  保留附件与「同回合拿结果」能力；`/delegate` 的每个响应带 `Deprecation: true` + `Link: rel="deprecation"`。
+  新代码请统一走 `opencode_delegate`（异步）或 dsh 原生 provider（workflow/`opencode_subagent_<server>`）。
+
+### Tests
+
+- `test/activation.test.js` 补 schema / `remoteSelection` 透传、附件拒绝、非法 schema 拒绝；
+  `test/provider.test.js` 补远端会话创建 body 的 agent/model/title 与台账 `model` 记录；
+  新增 `test/delegate-deprecation.test.js` 覆盖 `/delegate` 的 Deprecation 头与兼容行为。
+
 ## 1.4.0 (2026-11-30) — [delegate] 委派台账与失败原因
 
 ### Added

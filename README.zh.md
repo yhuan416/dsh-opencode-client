@@ -199,16 +199,18 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 
 - **原生子代理** — provider `opencode-<serverId>`，配合 `@deepseek-ai/dsh-tool-subagent` 可暴露
   一次性执行的 `opencode_subagent_<server>` 工具。
-- **委派** — 工具 `opencode_subagent`（新建会话，或 `session=` 续用；可选 `agent`、`model` 与
+- **委派（deprecated）** — 工具 `opencode_subagent`（新建会话，或 `session=` 续用；可选 `agent`、`model` 与
   prompt 级 `schema`）；走 `session.prompt` + 消息轮询（阻塞等待兜底），返回最终答案和
   会话 id。prompt 为 `{text, files}`，`agent`/`model` 作为会话状态应用。新建会话的标题从任务派生
   （`dsh delegate: <首行摘要>`，有长度上限），也可用 `title=` 显式指定，并行派遣的会话在
   OpenCode 会话列表与看板上可区分。
-- **异步委派** — 工具 `opencode_delegate` 把远端 agent 作为 dsh 原生子代理发起，立即返回：子代理
-  在后台跑，完成时 dsh 投递完成通知（空闲会话会被唤醒），同一条消息里的多个调用并发执行。
-  `server=` 每次显式选机——一个工具服务任意多台远端，不自动路由、不需要每台一行工具行。它是一次性
-  的，不接受 `agent`/`model`/`schema`/附件（这些用 `opencode_subagent`）；之后可用
-  `opencode_prompt(session=)` 继续那个远端会话。工具结果与完成通知里带 OpenCode Web UI 深链
+- **异步委派（推荐）** — 工具 `opencode_delegate` 把远端 agent 作为 dsh 原生子代理发起，立即返回：
+  子代理在后台跑，完成时 dsh 投递完成通知（空闲会话会被唤醒），同一条消息里的多个调用并发执行。
+  `server=` 每次显式选机——一个工具服务任意多台远端，不自动路由、不需要每台一行工具行。支持
+  `schema=`（结果校验后以 `Structured result:` 出现在完成通知里）与远端 `agent=`/`model=`/`title=`
+  选择；附件暂不支持。它是一次性的，之后可用 `opencode_prompt(session=)` 继续那个远端会话。
+  **阻塞版 `opencode_subagent` 与 `POST /delegate` 已标 deprecated，将在 2.0 移除**
+  （在此之前仍保留，用于附件和同回合等待）。工具结果与完成通知里带 OpenCode Web UI 深链
   （`/server/<base64url>/session/<id>`）——dsh 子智能体列表对 `mode: external` 条目是禁用点击的，
   深链和插件看板卡片才是打开远端会话的入口；`sessionLink: false` 可关掉通知里那行 provenance。
 - **回合制续聊** — `opencode_prompt` 向已有远端会话发一条消息（默认 fire-and-forget，
@@ -220,8 +222,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   委派完成由 SSE 完成事件触发。
 - **中止** — `opencode_abort` 停止远端运行中的会话（`session.interrupt`）；等待中的
   委派会返回 abort 错误而不是继续挂起。注意：同一轮次内 dsh 会串行执行工具调用，因此 abort
-  需从**另一个会话/agent** 发起，无法抢占同轮次里阻塞中的 `opencode_subagent`。
-- **附件** — `opencode_subagent` 支持 `files` JSON 数组（text/base64 → data URL；以
+  需从**另一个会话/agent** 发起，无法抢占同轮次里阻塞中的 `opencode_subagent`（deprecated）。
+- **附件** — `opencode_subagent`（deprecated）支持 `files` JSON 数组（text/base64 → data URL；以
   `{uri, name}` 附件发送）。
 
 ### 会话与消息

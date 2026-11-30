@@ -7,6 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic } from '../lib/provider.js'
 import { extractAssistant } from '../lib/delegate.js'
+import http from 'node:http'
 
 test('extractAssistant keeps finish and error from v1 and v2 messages', function () {
   const v2 = extractAssistant({ type: 'assistant', finish: 'length', content: [{ type: 'text', text: 'partial' }] })
@@ -92,4 +93,91 @@ test('turnDiagnostic keeps the remote error identity for an errored turn', funct
   assert.match(turnDiagnostic({ finish: 'content-filter' }, 'refusal'), /finish=content-filter/)
   assert.equal(turnDiagnostic({ finish: 'stop' }, 'completed'), undefined)
   assert.equal(turnDiagnostic({ finish: 'error', error: { message: 'x'.repeat(9000) } }, 'error').length <= 4096, true, 'the diagnostic is bounded')
+})
+
+function startFakeServer(handler) {
+  return new Promise(function (resolve) {
+    const requests = []
+    const server = http.createServer(function (request, response) {
+      const chunks = []
+      request.on('data', function (chunk) { chunks.push(chunk) })
+      request.on('end', function () {
+        const url = request.url.split('?')[0]
+        const entry = { method: request.method, path: url, body: Buffer.concat(chunks).toString('utf8') }
+        requests.push(entry)
+        handler(entry, response)
+      })
+    })
+    server.listen(0, '127.0.0.1', function () {
+      resolve({
+        url: 'http://127.0.0.1:' + server.address().port,
+        requests: requests,
+        close: function () {
+          return new Promise(function (done) { server.closeAllConnections(); server.close(function () { done() }) })
+        },
+      })
+    })
+  })
+}
+
+function waitForRequest(fake, predicate) {
+  const deadline = Date.now() + 2000
+  return new Promise(function (resolve) {
+    const tick = function () {
+      const found = fake.requests.find(predicate)
+      if (found !== undefined) return resolve(found)
+      if (Date.now() > deadline) return resolve(undefined)
+      setTimeout(tick, 20)
+    }
+    tick()
+  })
+}
+
+function jsonReply(response, value, status) {
+  response.writeHead(status === undefined ? 200 : status, { 'content-type': 'application/json' })
+  response.end(JSON.stringify(value))
+}
+
+test('provider applies remoteSelection agent/model/title to the remote session', async function () {
+  const { createProvider } = await import('../lib/provider.js')
+  const { createLedger } = await import('../lib/ledger.js')
+  const { normalizeServers } = await import('../lib/config.js')
+  const fake = await startFakeServer(function (request, response) {
+    if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
+    if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+    if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: 'ses_prov_1', title: 'x', location: { directory: '/tmp' } } })
+    if (request.path === '/api/session/ses_prov_1/prompt') return jsonReply(response, { data: {} })
+    return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+  })
+  const servers = normalizeServers([{ id: 'sel', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const ledger = createLedger()
+  const provider = createProvider(servers[0], {
+    pathMap: [],
+    ledger: ledger,
+    activeRuns: new Map(),
+    subscribeIdle: function () { return function () {} },
+  })
+  const schema = { type: 'object', required: ['text'], properties: { text: { type: 'string' } } }
+  const run = await provider.start({
+    prompt: [{ type: 'text', text: 'do it' }],
+    label: 'sel',
+    outputSchema: schema,
+    remoteSelection: { agent: 'build', model: 'openai/gpt-5#high', title: '  Explicit title  ' },
+  })
+  try {
+    assert.equal(run.id, 'ses_prov_1')
+    const create = fake.requests.find(function (entry) { return entry.method === 'POST' && entry.path === '/api/session' })
+    assert.ok(create !== undefined)
+    const body = JSON.parse(create.body)
+    assert.equal(body.title, 'Explicit title', 'an explicit title overrides the label/task derivation')
+    assert.equal(body.agent, 'build', 'the remote agent reaches session creation')
+    assert.deepEqual(body.model, { id: 'gpt-5', providerID: 'openai', variant: 'high' })
+    const prompt = await waitForRequest(fake, function (entry) { return entry.path === '/api/session/ses_prov_1/prompt' })
+    assert.ok(prompt !== undefined)
+    assert.match(prompt.body, /JSON schema/, 'the requested schema is appended to the task')
+    assert.equal(ledger.list().rows[0].model, 'openai/gpt-5#high')
+  } finally {
+    await run.dispose()
+    await fake.close()
+  }
 })

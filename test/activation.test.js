@@ -191,7 +191,40 @@ test('the tool layer registers opencode_delegate as a concurrency-safe tool', as
   const tool = definitions.find(function (definition) { return definition.name === 'opencode_delegate' })
   assert.ok(tool !== undefined, 'opencode_delegate must be registered')
   assert.equal(tool.isConcurrencySafe({}), true, 'parallel fan-out must be allowed')
-  assert.deepEqual(Object.keys(tool.parameters).sort(), ['directory', 'label', 'name', 'server', 'task'])
+  assert.deepEqual(Object.keys(tool.parameters).sort(), ['agent', 'directory', 'files', 'label', 'model', 'name', 'schema', 'server', 'task', 'title'])
   const text = await tool.execute({ task: 'hello', server: 'n100' }, { agent: { id: 'ses_parent' } })
   assert.match(text, /started dsh subagent agent-1 on opencode server n100/)
+})
+
+test('forwards schema and the remote agent/model/title selection on the spec', async function () {
+  const subagents = makeSubagents()
+  const start = makeStart([{ id: 'n100' }], subagents)
+  const schema = { type: 'object', required: ['text'], properties: { text: { type: 'string' } } }
+  const text = await start({
+    task: 'Summarise the diff',
+    schema: JSON.stringify(schema),
+    agent: 'build',
+    model: 'openai/gpt-5#high',
+    title: '  Explicit title  ',
+  }, makeExec())
+
+  const spec = subagents.started[0]
+  assert.deepEqual(spec.outputSchema, schema, 'schema rides as the seam outputSchema')
+  assert.deepEqual(spec.remoteSelection, { agent: 'build', model: 'openai/gpt-5#high', title: 'Explicit title' })
+  assert.match(text, /Structured result/)
+})
+
+test('rejects attachments with a clear error instead of dropping them', async function () {
+  const subagents = makeSubagents()
+  const text = await makeStart([{ id: 'n100' }], subagents)({ task: 'read it', files: '[{"filename":"a.txt","content":"x"}]' }, makeExec())
+  assert.equal(subagents.started.length, 0, 'nothing is started when the request is rejected')
+  assert.match(text, /attachments are not supported/)
+  assert.match(text, /opencode_subagent/)
+})
+
+test('rejects a schema that is not a JSON object', async function () {
+  const subagents = makeSubagents()
+  const text = await makeStart([{ id: 'n100' }], subagents)({ task: 'x', schema: 'not json' }, makeExec())
+  assert.equal(subagents.started.length, 0)
+  assert.match(text, /schema must be a JSON object string/)
 })
