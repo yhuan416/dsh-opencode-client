@@ -158,16 +158,54 @@ test('the board dedupe key ignores server clocks but keeps content changes', () 
   assert.notEqual(key(changed), key(base), 'a real content change must re-render')
 })
 
-test('a failed first /board renders a failure state with retry, not an endless skeleton', () => {
+function findNodeWithChild(node, child) {
+  if (node === null || typeof node !== 'object') return null
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      const hit = findNodeWithChild(item, child)
+      if (hit !== null) return hit
+    }
+    return null
+  }
+  if (node.props !== undefined && node.props !== null && node.props.children === child) return node
+  return findNodeWithChild(node.props === undefined ? null : node.props.children, child)
+}
+
+test('a failed first /board renders a failure state whose retry re-polls', () => {
   const { registered, React, exports } = loadClient()
-  exports.__test.boardWatch.publish({ value: null, error: 'HTTP 500 读取看板失败', lastPollAt: 0 })
+  const boardWatch = exports.__test.boardWatch
+  const originalRefresh = boardWatch.refresh
+  let refreshes = 0
+  boardWatch.refresh = function () { refreshes += 1 }
   try {
+    // Exercise the real failure entry point (message truncation/dedupe included),
+    // not a hand-written state publish.
+    boardWatch.fail(new Error('HTTP 500 读取看板失败'))
     React.reset()
     const tree = renderTree(React, registered.main({ subject: SUBJECT }))
     const flat = JSON.stringify(tree)
     assert.match(flat, /看板读取失败/)
-    assert.match(flat, /重试/)
+    assert.match(flat, /HTTP 500 读取看板失败/, 'the host reason must surface, not a generic line')
+    const retry = findNodeWithChild(tree, '重试')
+    assert.ok(retry !== null, 'the failure state renders a retry button')
+    retry.props.onClick()
+    assert.equal(refreshes, 1, 'retry actually re-polls')
   } finally {
-    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+    boardWatch.refresh = originalRefresh
+    boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
   }
+})
+
+test('a failed poll keeps the last board value and re-notifies only on a new reason', () => {
+  const { exports } = loadClient()
+  const boardWatch = exports.__test.boardWatch
+  const value = { ok: true, at: 1, servers: [], needsMe: [] }
+  boardWatch.publish({ value: value, error: null, lastPollAt: 1 })
+  boardWatch.fail(new Error('boom'))
+  assert.equal(boardWatch.state.error, 'boom')
+  assert.equal(boardWatch.state.value, value, 'the board keeps showing the last good payload')
+  const first = boardWatch.state
+  boardWatch.fail(new Error('boom'))
+  assert.equal(boardWatch.state, first, 'the same failure must not re-notify subscribers')
+  boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
 })

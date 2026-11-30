@@ -138,7 +138,7 @@ seam 的 `agentOptions = {provider, model, reasoningEffort, maxTokens}`，来源
 
 ### 3.7 生命周期事件：**已用委派台账替代（1.4.0）**
 
-`subagent/start` / `subagent/end` 带 `runId/provider/parentSessionId/id/local/stopReason/lastAssistantMessage`。插件没有订阅它，而是在两条委派路径（原生 provider、`opencode_subagent`）直接记账到 `lib/ledger.js`：每次 run 一行（含结算后的历史、失败身份、tokens/成本、父会话），读取入口为 `opencode_delegations` / `GET /api/opencode-client/delegations` / 设置页卡片。跨层「子代理树」聚合仍未做——台账只记直接的父会话 id。
+`subagent/start` / `subagent/end` 带 `runId/provider/parentSessionId/id/local/stopReason/lastAssistantMessage`。插件没有订阅它，而是在两条委派路径（原生 provider、`opencode_subagent`）直接记账到 `lib/ledger.js`：每次 run 一行（含结算后的历史、模型、失败身份、tokens/成本、父会话），读取入口为 `opencode_delegations` / `GET /api/opencode-client/delegations` / 设置页卡片。跨层「子代理树」聚合仍未做——台账只记直接的父会话 id。
 
 ### 3.8 命名 / 树：**dsh 侧自动，插件只需配合**
 

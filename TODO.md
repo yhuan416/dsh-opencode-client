@@ -205,6 +205,9 @@
 
 - [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
   无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
+- [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、
+  `/insights/activity`、`/upgrade` 仍用 `.catch(function () {})`，失败时用量/服务卡与洞察面板停在骨架或空态。
+  本批只修了 `/board` 与设置页的四个块（#96）；验收：任一请求失败时对应面板显示失败态 + 重试。
 - [ ] `opencode_tools`、`opencode_share` 在 OpenCode 2 上永远失败：不再注册（或按版本 gate），同步工具数文档。
 - [ ] client 模块级 `setInterval` / `visibilitychange` / `<style>` 无 disposer（HMR/禁用后旧 bundle 仍在跑）。
 - [ ] `lib/client.js` 两组同名 `insightBarsSkeleton` / `insightActivitySkeleton` 声明，前一份是死代码（会布局跳变）。

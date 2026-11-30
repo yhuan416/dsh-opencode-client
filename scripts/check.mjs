@@ -152,13 +152,15 @@ assert.match(clientSource, /\?idleLimit=60" \+ \(full \? "&refresh=1" : "&refres
 // Dedupe on a stable projection: /board stamps `at`/`probe.at` on every poll, so
 // serializing the whole payload re-rendered every idle card every 5s.
 assert.match(clientSource, /function boardSerializationKey\(value\)/)
-assert.match(clientSource, /delete copy\.at/)
-assert.match(clientSource, /delete server\.probe\.at/)
+assert.match(clientSource, /delete probe\.at/)
 // A failing /board must surface a failure + retry instead of an endless skeleton.
 assert.match(clientSource, /boardWatch\.fail\(error\)/)
 assert.match(clientSource, /看板读取失败/)
+// A block that already has data still shows a failed refresh (with retry).
+assert.match(clientSource, /function staleBadge\(error, onRetry\)/)
+assert.match(clientSource, /刷新失败/)
 assert.match(clientSource, /function BoardFreshness\(props\)/)
-assert.match(clientSource, /"更新于 " \+ new Date\(at\)\.toLocaleTimeString\(\)/)
+assert.match(clientSource, /"更新于 " \+ new Date\(shown\)\.toLocaleTimeString\(\)/)
 // Opt-in instrumentation for the "page still feels janky" question.
 assert.match(clientSource, /function perfMark\(name\)/)
 assert.match(clientSource, /__dshOcPerf/)
