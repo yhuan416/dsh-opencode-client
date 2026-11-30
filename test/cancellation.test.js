@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 
 import { normalizeServers } from '../lib/config.js'
-import { collectStats, collectPending } from '../lib/sessions.js'
+import { collectStats, collectPending, collectCostByDirectory } from '../lib/sessions.js'
 import { createObservation } from '../lib/observation.js'
 import { createBoard } from '../lib/board.js'
 
@@ -17,13 +17,17 @@ function json(response, status, value) {
 }
 
 /** `/api/info` answers immediately; `hangPaths` never answer (the caller aborts). */
-function startServer(hangPaths, notFoundPaths) {
+function startServer(hangPaths, notFoundPaths, routes) {
   const missing = notFoundPaths === undefined ? [] : notFoundPaths
+  const fixed = routes === undefined || routes === null ? {} : routes
+  const requests = []
   return new Promise(function (resolve) {
     const server = http.createServer(function (request, response) {
       const path = new URL(request.url, 'http://localhost').pathname
+      requests.push(path)
       request.resume()
       if (path === '/api/info') return json(response, 200, { version: '2.4.2' })
+      if (Object.prototype.hasOwnProperty.call(fixed, path)) return json(response, 200, fixed[path])
       if (missing.indexOf(path) >= 0) return json(response, 404, { message: 'not found' })
       if (hangPaths.indexOf(path) >= 0) return
       return json(response, 200, { data: [] })
@@ -31,6 +35,7 @@ function startServer(hangPaths, notFoundPaths) {
     server.listen(0, '127.0.0.1', function () {
       resolve({
         url: 'http://127.0.0.1:' + server.address().port,
+        requests: requests,
         close: function () {
           return new Promise(function (done) {
             server.closeAllConnections()
@@ -141,6 +146,28 @@ test('collectPending per-session fallback honours the request signal', async fun
       collectPending(server, ['ses_1'], { signal: controller.signal }),
       function (error) { return /abort|aborted/i.test(String(error !== null && error.message !== undefined ? error.message : error)) },
     )
+  } finally {
+    await fake.close()
+  }
+})
+
+test('directory attribution does not retry a read after the request was aborted', async function () {
+  const now = Date.now()
+  const fake = await startServer(['/api/session/ses_1/message'], [], {
+    '/api/project': [{ id: 'p1', canonical: '/work' }],
+    '/api/session': {
+      data: [{ id: 'ses_1', projectID: 'p1', title: 'demo', cost: 5, time: { busy: now, updated: now }, location: { directory: '/work' } }],
+      cursor: { next: null },
+    },
+  })
+  try {
+    const server = makeServer(fake)
+    const controller = new AbortController()
+    abortSoon(controller, 50)
+    const result = await collectCostByDirectory(server, { from: now - 86400000, signal: controller.signal })
+    assert.equal(result.total.partial, true)
+    const reads = fake.requests.filter(function (path) { return path === '/api/session/ses_1/message' })
+    assert.equal(reads.length, 1, 'the aborted read is not retried')
   } finally {
     await fake.close()
   }
