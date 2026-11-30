@@ -114,8 +114,10 @@ opencode_subagent / 原生 subagent
 工具在 activation 发布后立即返回，子代理树、catalog、完成通知与空闲会话唤醒都交给 dsh 运行时。
 provider 按调用选择（`server` → `opencode-<id>`），一个工具服务任意多台远端：不需要每台一行
 工具行，也不做自动路由。外部 provider 一次性（无 `send_message`），返回的 `childId` 就是远端会话
-id，之后可用 `opencode_prompt(session=)` 续聊；`agent`/`model`/`schema`/附件仍走阻塞版
-`opencode_subagent`。
+id，之后可用 `opencode_prompt(session=)` 续聊。自 1.4.1 起异步路径已支持 `schema`（结果校验后以
+`Structured result:` 出现在完成通知）与远端 `agent`/`model`/`title` 选择（以插件私有的
+`opencodeSelection` 字段随 activation spec 透传）；附件仍走阻塞版 `opencode_subagent`——该工具自 1.4.1
+起 deprecated，2.0.0 移除。
 
 ### SSE 管道
 

@@ -190,18 +190,21 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 
 - **Native subagent** — provider `opencode-<serverId>`; pair with `@deepseek-ai/dsh-tool-subagent`
   to expose one-shot `opencode_subagent_<server>` tools.
-- **Delegation** — tool `opencode_subagent` (new session, or continue with `session=`; optional
+- **Delegation (deprecated)** — tool `opencode_subagent` (new session, or continue with `session=`; optional
   `agent`, `model` and prompt-enforced `schema`); uses `session.prompt` + message polling with a
   blocking wait, and returns the final answer plus the session id. The prompt is `{text, files}`
   and `agent`/`model` are applied as session state. A new session is titled from the task
   (`dsh delegate: <first line>`, capped) or an explicit `title=`, so parallel delegations stay
   distinguishable in OpenCode's list and on the board.
-- **Async delegation** — tool `opencode_delegate` starts the remote agent as a native dsh
-  subagent and returns immediately: the child runs in the background, dsh delivers the completion
+- **Async delegation (recommended)** — tool `opencode_delegate` starts the remote agent as a native
+  dsh subagent and returns immediately: the child runs in the background, dsh delivers the completion
   notice (waking an idle session), and several calls in one message run concurrently. Pick the
   machine per call with `server=` — one tool, any number of remotes, no auto-routing and no
-  per-server tool rows. It is one-shot and takes no `agent`/`model`/`schema`/attachments (use
-  `opencode_subagent` for those); `opencode_prompt(session=...)` continues the remote session later.
+  per-server tool rows. It takes `schema=` (validated result `Structured result:` in the completion
+  notice) and the remote `agent=`/`model=`/`title=` selection; attachments are not supported yet.
+  It is one-shot; `opencode_prompt(session=...)` continues the remote session later.
+  **The blocking `opencode_subagent` and `POST /delegate` are deprecated and will be removed in 2.0**
+  (they remain until then for attachments and same-turn waiting).
   The tool result and the completion notice carry an OpenCode web-UI deep link
   (`/server/<base64url>/session/<id>`) — the dsh subagent list renders `mode: external` rows as
   unclickable (no local dsh session), so the link and the plugin board are the ways to open the
@@ -218,8 +221,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Abort** — `opencode_abort` stops a running remote session (`session.interrupt`); a
   waiting delegation returns an abort error instead of hanging. Call it from another dsh
   session/agent: tool calls inside one turn are serialized, so it cannot preempt a blocking
-  `opencode_subagent` in the same turn.
-- **Attachments** — `opencode_subagent` accepts a `files` JSON array (text/base64 → data URL);
+  `opencode_subagent` in the same turn (deprecated).
+- **Attachments** — `opencode_subagent` (deprecated) accepts a `files` JSON array (text/base64 → data URL);
   attachments are sent as `{uri, name}`.
 
 ### Sessions & messages

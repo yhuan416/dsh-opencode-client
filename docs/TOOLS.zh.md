@@ -35,8 +35,8 @@
 
 | 工具 | 用途 | 关键参数 | 类型 | 远端 API（OpenCode 2） | 备注 |
 |---|---|---|---|---|---|
-| `opencode_subagent` | 把任务委派给远端 OpenCode：新建会话或 `session=` 续用，等待本轮结束并返回最终答案 + 会话 id | `task`（必填）、`directory`、`server`、`session`、`title`、`agent`、`model`、`schema`、`files` | 可变（会创建会话并驱动远端 agent） | `POST /session`（body 带 `location.directory`、`agent`、`model`）+ `POST /session/{id}/prompt` | 提示词为 `{text, files:[{uri,name}]}`，agent/model 是会话级状态（新建时写入；续聊时发送前写入）；v2 的 `model` 可写 `provider/model#variant` 选择推理档。新建会话标题默认从任务首行派生（`dsh delegate: <摘要>`，去 Markdown、48 字符上限），`title=` 可显式覆盖，让并行派遣的会话在列表/看板可区分  |
-| `opencode_delegate` | **异步委派**：把任务作为 dsh 原生子代理发起，立即返回、不阻塞本回合；完成时 dsh 投递完成通知（空闲会话被唤醒），同一消息内多个调用并行执行。`server=` 每次显式选机，一个工具服务任意多台远端 | `task`（必填）、`server`、`directory`、`label`、`name` | 可变（创建远端会话并驱动 agent） | 走 `ctx.subagents.startActivation`（provider `opencode-<server>`）→ `POST /session` + `/prompt`；完成后远端会话可在看板 / `opencode_sessions` 查看 | 一次性、不支持 `agent`/`model`/`schema`/附件与 `send_message`（这些用阻塞版 `opencode_subagent`）；返回远端会话 id（= 激活的 childId），可用 `opencode_prompt(session=)` 续聊；需要宿主加载 `dsh-subagent`（web profile 默认有）。返回与完成通知带 OpenCode Web UI 深链（v2 形状 `/server/<base64url>/session/<id>`，可用 `sessionLink: false` 关掉通知那行）；dsh 子智能体列表的 external 条目不可点，用链接或插件看板打开 |
+| `opencode_subagent`（**deprecated**，2.0 移除） | 把任务委派给远端 OpenCode：新建会话或 `session=` 续用，等待本轮结束并返回最终答案 + 会话 id；新代码请用 `opencode_delegate`（异步且已支持 schema/agent/model/title） | `task`（必填）、`directory`、`server`、`session`、`title`、`agent`、`model`、`schema`、`files` | 可变（会创建会话并驱动远端 agent） | `POST /session`（body 带 `location.directory`、`agent`、`model`）+ `POST /session/{id}/prompt` | 提示词为 `{text, files:[{uri,name}]}`，agent/model 是会话级状态（新建时写入；续聊时发送前写入）；v2 的 `model` 可写 `provider/model#variant` 选择推理档。新建会话标题默认从任务首行派生（`dsh delegate: <摘要>`，去 Markdown、48 字符上限），`title=` 可显式覆盖，让并行派遣的会话在列表/看板可区分  |
+| `opencode_delegate` | **异步委派**：把任务作为 dsh 原生子代理发起，立即返回、不阻塞本回合；完成时 dsh 投递完成通知（空闲会话被唤醒），同一消息内多个调用并行执行。`server=` 每次显式选机，一个工具服务任意多台远端 | `task`（必填）、`server`、`directory`、`label`、`name`、`title`、`agent`、`model`、`schema`（根须为 `type: "object"`）、`files`（不支持，传了会明确报错） | 可变（创建远端会话并驱动 agent） | 走 `ctx.subagents.startActivation`（provider `opencode-<server>`）→ `POST /session` + `/prompt`；完成后远端会话可在看板 / `opencode_sessions` 查看 | 支持 `schema`（结果以 `Structured result:` 出现在完成通知）、`agent`/`model`（远端选择，经 activation spec 的 `opencodeSelection` 透传给 provider）、`title`（显式会话标题）；附件暂不支持（`files=` 会明确报错）；一次性，不支持 `send_message`；返回远端会话 id（= 激活的 childId），可用 `opencode_prompt(session=)` 续聊；需要宿主加载 `dsh-subagent`（web profile 默认有）。返回与完成通知带 OpenCode Web UI 深链（v2 形状 `/server/<base64url>/session/<id>`，可用 `sessionLink: false` 关掉通知那行）；dsh 子智能体列表的 external 条目不可点，用链接或插件看板打开 |
 | `opencode_prompt` | 向已有远端会话发一条消息；默认 fire-and-forget，`wait=true` 阻塞本轮并返回最终文本 | `server`、`session`（必填）、`message`（必填）、`wait`、`agent`、`model`、`directory` | 可变 | `POST /session/{id}/prompt` | `agent`/`model` 在 v2 通过 `POST /session/{id}/agent`、`/session/{id}/model` 写为会话状态（持续影响后续轮次），`wait=true` 依据 `session.execution.*` + `idle` 消息判定完成  |
 | `opencode_delegations` | 回看本进程的委派台账：每次委派一行（server、任务、目录、耗时、状态、失败原因、tokens/成本、父会话） | `limit`、`server`、`status` | 只读 | 无（进程内台账；HTTP 版 `GET /api/opencode-client/delegations`，`DELETE` 清空） | 失败行带 `errorName`/`errorCode`；`finish=length` / `content-filter` / `error` 记为 `failed` 并写明原因（`error` 带远端错误身份）；未报价模型显示 `unpriced`；进程重启即清空 |
 | `opencode_progress` | 查看运行中远端任务与**后台任务**的实时进度：当前工具/步骤、后台命令与已跑时长、输出 tail | `server`（省略=全部） | 只读 | SSE 进度缓存 + `GET /session/active` + `GET /experimental/job`（后台 job） | 兜底状态端点用 `/session/active`；后台任务来自 `/experimental/job`。  |
@@ -93,9 +93,9 @@
 
 1. **发现**：`opencode_sessions` 找到目标会话；`opencode_agents` / `opencode_models` 选定
    agent 与模型（v2 上 agent 以 `id` 为准，工具会自动把 `name` 解析成 `id`）。
-2. **委派**：`opencode_subagent` 带 `task`（可加 `agent`/`model`/`schema`/`files`）执行并等结果，
-   或 `opencode_delegate` 以 dsh 原生子代理异步发起（`server=` 选机、完成通知自动回来），记下返回
-   的 `session` id。
+2. **委派（推荐异步）**：`opencode_delegate` 以 dsh 原生子代理异步发起（`server=` 选机、完成通知
+   自动回来；可加 `schema`/`agent`/`model`/`title`），记下返回的 `session` id。需要同回合拿结果或附件时
+   才用阻塞版 `opencode_subagent`（**deprecated**，2.0 移除）。
 3. **观察**：任务运行期间用 `opencode_progress` 看当前工具与 tail；需要停止时从另一个会话调用
    `opencode_abort`（v2 走 `/interrupt`）。
 4. **验收**：`opencode_git_status` / `opencode_git_diff` 看改动，`opencode_read_file` 读关键文件，
