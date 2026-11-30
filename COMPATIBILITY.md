@@ -17,9 +17,7 @@ cap (aligned with the OpenCode client) that drops an oversized frame instead of 
 starts a remote OpenCode session as a native dsh subagent through `ctx.subagents.startActivation` —
 per-call `server` selection (one tool for any number of remotes, no routing and no per-server tool
 rows), dsh-owned completion notice / idle wake-up, and one-shot semantics (continue the remote session
-later with `opencode_prompt(session=)`). **Next (1.4.1, unreleased):** the async path also takes
-`schema`/`agent`/`model`/`title`; the blocking `opencode_subagent` and `POST /delegate` are
-**deprecated and will be removed in 2.0.0** (attachments keep using the deprecated tool until then). `1.2.1` reworked the SSE health model: the event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
+later with `opencode_prompt(session=)`). `1.2.1` reworked the SSE health model: the event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
 instead of a permanent lifetime reconnect badge — a 200 that dies young is a failure, transient probe
 failures back off instead of being cached as "v1", connect/heartbeat watchdogs detect black-holed and
 half-open streams, and manual retry is de-duplicated. Delegated sessions are titled from the task
@@ -40,6 +38,11 @@ completed v2 end to end ([PR #5](https://github.com/yhuan416/dsh-opencode-client
 the plugin's own version/update check and the question/board fixes; `1.1.1` is the observe-page
 performance pass (progressive fill, one scheduler, placeholders, SWR + warm-up); `1.1.2` unifies the
 card surfaces, makes remotes editable and adds permission-request diagnostics.
+
+**Next (1.4.1, unreleased):** the async delegation path also takes `schema` / `agent` / `model` /
+`title` (remote selection); the blocking `opencode_subagent` and `POST /api/opencode-client/delegate`
+are **deprecated since 1.4.1 and will be removed in 2.0.0** — attachments keep using the deprecated
+tool until then, and the `/delegate` responses carry `Deprecation` / `Sunset` headers.
 
 ## dsh compatibility
 

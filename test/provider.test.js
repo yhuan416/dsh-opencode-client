@@ -105,7 +105,7 @@ function startFakeServer(handler) {
       request.on('data', function (chunk) { chunks.push(chunk) })
       request.on('end', function () {
         const url = request.url.split('?')[0]
-        const entry = { method: request.method, path: url, body: Buffer.concat(chunks).toString('utf8') }
+        const entry = { method: request.method, path: url, url: request.url, body: Buffer.concat(chunks).toString('utf8') }
         requests.push(entry)
         handler(entry, response)
       })
@@ -168,6 +168,61 @@ test('provider applies opencodeSelection agent/model/title to the remote session
     assert.ok(prompt !== undefined)
     assert.match(prompt.body, /JSON schema/, 'the requested schema is appended to the task')
     assert.equal(ledger.list().rows[0].model, 'openai/gpt-5#high')
+  } finally {
+    await run.dispose()
+    await fake.close()
+  }
+})
+
+test('provider settles a structured-output mismatch as error with diagnostic + ledger reason', async function () {
+  const state = { promptSeen: false }
+  let idleListener
+  const fake = await startFakeServer(function (request, response) {
+    if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
+    if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+    if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: 'ses_mis', title: 'x', location: { directory: '/tmp' } } })
+    if (request.path === '/api/session/ses_mis/prompt') { state.promptSeen = true; return jsonReply(response, { data: {} }) }
+    if (request.path === '/api/session/ses_mis/message') {
+      if (String(request.url).indexOf('type=idle') !== -1) {
+        return jsonReply(response, { data: state.promptSeen ? [{ id: 'idle_1', type: 'idle', outcome: 'succeeded', created: 1 }] : [] })
+      }
+      return jsonReply(response, { data: [{ type: 'assistant', finish: 'stop', content: [{ type: 'text', text: '{"name":"bob"}' }] }] })
+    }
+    return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+  })
+  const servers = normalizeServers([{ id: 'mis', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const ledger = createLedger()
+  const provider = createProvider(servers[0], {
+    pathMap: [],
+    ledger: ledger,
+    activeRuns: new Map(),
+    subscribeIdle: function (server, sessionId, listener) {
+      idleListener = listener
+      return function () {}
+    },
+  })
+  // The remote answer lacks `nickname`: the local subset check must settle the
+  // child as `stopReason: error` (not hand the prose back as a result), with the
+  // diagnostic in the result and the ledger.
+  const schema = { type: 'object', required: ['name', 'nickname'], properties: { name: { type: 'string' }, nickname: { type: 'string' } } }
+  const run = await provider.start({ prompt: [{ type: 'text', text: 'return json' }], label: 'mis', outputSchema: schema })
+  try {
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline && !(state.promptSeen && typeof idleListener === 'function')) {
+      await new Promise(function (resolve) { setTimeout(resolve, 20) })
+    }
+    assert.ok(state.promptSeen, 'the prompt was sent')
+    assert.equal(typeof idleListener, 'function', 'the provider subscribed to completion')
+    idleListener('succeeded', { sessionID: run.id })
+    const result = await Promise.race([
+      run.result,
+      new Promise(function (_, reject) { const timer = setTimeout(function () { reject(new Error('provider result timed out')) }, 5000); timer.unref() }),
+    ])
+    assert.equal(result.stopReason, 'error')
+    assert.match(String(result.diagnostic), /did not match the requested schema/)
+    const row = ledger.list().rows[0]
+    assert.equal(row.status, 'failed')
+    assert.match(String(row.error), /did not match the requested schema/)
   } finally {
     await run.dispose()
     await fake.close()

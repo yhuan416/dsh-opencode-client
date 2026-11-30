@@ -150,15 +150,15 @@ await step('async provider: schema', async function () {
     sessionLink: false,
   })
   const schema = { type: 'object', required: ['name'], properties: { name: { type: 'string' } } }
+  let run
   try {
-    const run = await provider.start({
+    run = await provider.start({
       prompt: [{ type: 'text', text: 'Return ONLY this JSON object, nothing else: {"name":"ada"}' }],
       label: 'e2e async schema',
       outputSchema: schema,
       opencodeSelection: { title: 'e2e async schema' },
     })
     const result = await run.result
-    await run.dispose()
     if (result.stopReason !== 'completed') throw new Error('successful schema run ended ' + result.stopReason)
     if (result.structured === undefined || result.structured.name !== 'ada') {
       throw new Error('structured result missing or wrong: ' + JSON.stringify(result.structured))
@@ -171,6 +171,7 @@ await step('async provider: schema', async function () {
     // test/structured.test.js instead.
     return 'structured=' + JSON.stringify(result.structured)
   } finally {
+    if (run !== undefined) await run.dispose().catch(function () {})
     disposeEvents()
   }
 })
