@@ -71,8 +71,8 @@
 |---|---|---|---|---|---|
 | `opencode_fork` | 把会话分叉成一个新的分支会话，返回新会话 id | `server`、`session`（必填）、`message`（可选分叉点消息 id） | 可变（仅新建会话） | `POST /session/{id}/fork`（`{before?}`，响应 `{data}`） | 分叉点字段为 `before`。  |
 | `opencode_children` | 列出某会话派生的子会话（例如远端 subagent 创建的） | `server`、`session`（必填） | 只读 | `GET /session?parentID=&limit=200` | 无 `/children`，改用列表过滤。  |
-| `opencode_summarize` | 压缩/总结会话历史（更新会话 summary） | `session`、`model`（可选，`provider/model`）、`server` | 可变 | `POST /session/{id}/compact`（无 body） | 映射为 `compact`，使用会话自身的 agent/model，`model` 可省略。  |
-| `opencode_init` | 运行远端 `/init` 流程（写/更新 AGENTS.md） | `session`、`model`（可选）、`confirm=true`（必填）、`server` | 可变（写文件） | `POST /session/{id}/command {name:"init",text:""}` 并等待本轮 | 通过内置 `init` 命令异步执行并等待该轮结束；`confirm=true` 强制。  |
+| `opencode_summarize` | 压缩/总结会话历史（更新会话 summary） | `session`（必填）、`model`（可选，`provider/model`）、`server` | 可变 | `POST /session/{id}/compact`（无 body） | 映射为 `compact`，使用会话自身的 agent/model，`model` 可省略。  |
+| `opencode_init` | 运行远端 `/init` 流程（写/更新 AGENTS.md） | `session`（必填）、`model`（可选）、`confirm=true`（必填）、`server` | 可变（写文件） | `POST /session/{id}/command {name:"init",text:""}` 并等待本轮 | 通过内置 `init` 命令异步执行并等待该轮结束；`confirm=true` 强制。  |
 
 ## 4. 目录与工具发现
 

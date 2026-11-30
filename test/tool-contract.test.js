@@ -62,7 +62,7 @@ function makeHarness(options) {
     collectSessionSearch: spy('collectSessionSearch'),
     collectMcpStatus: spy('collectMcpStatus'),
     getSubagents: function () { return undefined },
-    delegations: { list: function () { return { rows: [], summary: { total: 0, ok: 0, failed: 0, aborted: 0, running: 0, steps: 0, cost: 0, byServer: [] } } } },
+    delegations: opts.delegations !== undefined ? opts.delegations : { list: function () { return { rows: [], summary: { total: 0, ok: 0, failed: 0, aborted: 0, running: 0, steps: 0, cost: 0, byServer: [] } } } },
     toolsService: {
       register: function (definition) {
         definitions.push(definition)
@@ -177,4 +177,28 @@ test('catalog tools reject an unknown server= too', async function () {
   const text = await definitionOf(harness, 'opencode_models').execute({ server: 'nope' })
   assert.match(text, /opencode_models: unknown server nope \(configured: n100, e5\)/)
   assert.equal(harness.calls.filter(function (call) { return call.name === 'collectModels' }).length, 0)
+})
+
+test('an explicit server= on a multi-server setup targets exactly that server', async function () {
+  const harness = makeHarness()
+  const text = await definitionOf(harness, 'opencode_git_status').execute({ server: 'e5' })
+  const calls = harness.calls.filter(function (call) { return call.name === 'gitStatus' })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].args[0].id, 'e5', 'the explicit id is used, not the first configured server')
+  assert.match(text, /server e5/)
+})
+
+test('opencode_delegations passes an unknown server= to the ledger instead of rejecting it', async function () {
+  const calls = []
+  const ledger = {
+    list: function (query) {
+      calls.push(query)
+      return { rows: [], summary: { total: 0, ok: 0, failed: 0, aborted: 0, running: 0, steps: 0, cost: 0, byServer: [] } }
+    },
+  }
+  const harness = makeHarness({ delegations: ledger })
+  const text = await definitionOf(harness, 'opencode_delegations').execute({ server: 'removed-machine' })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].server, 'removed-machine', 'the ledger filter keeps the recorded value (local history)')
+  assert.doesNotMatch(text, /unknown server/)
 })
