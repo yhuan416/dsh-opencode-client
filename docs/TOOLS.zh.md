@@ -16,10 +16,18 @@
   探测；v1 应答以 `opencode.v1_unsupported` 拒绝。原因记录在 server 上（启动日志可见）。
 - **备注列**：说明该工具在 OpenCode 2 上的行为与限制；`无端点` 表示 OpenCode 2 缺少对应
   端点，调用会返回明确错误，而不是空数据。
-- **server 参数**：省略时使用配置里的第一台 server（默认 server）；`opencode_sessions`、
-  `opencode_search`、`opencode_agents`、`opencode_models`、`opencode_commands`、
-  `opencode_skills`、`opencode_tools`、`opencode_references`、`opencode_mcp`、
-  `opencode_progress`、`opencode_board`、`opencode_usage` 省略时会聚合所有已配置 server。
+- **server 参数（单目标工具）**：`opencode_messages` / `opencode_session_info` / `opencode_command` /
+  `opencode_shell` / `opencode_git_status` / `opencode_git_diff` / `opencode_read_file` /
+  `opencode_find` / `opencode_fork` / `opencode_summarize` / `opencode_init` / `opencode_children` /
+  `opencode_abort` / `opencode_prompt` / `opencode_subagent` 只操作一台 server：只配置一台时可以省略
+  `server=`；配置了多台时**必须显式给出**。**未知 id 一律报错并列出已配置的 server**，不再静默回落到
+  第一台（与 `opencode_delegate` 的显式选机策略一致）。
+- **server 参数（聚合工具）**：`opencode_sessions` / `opencode_search` / `opencode_agents` /
+  `opencode_models` / `opencode_commands` / `opencode_skills` / `opencode_tools` /
+  `opencode_references` / `opencode_mcp` / `opencode_progress` / `opencode_board` /
+  `opencode_usage` 省略 `server=` 时聚合所有已配置 server；显式给出未知 id 同样报错。
+- **必填参数**：`task` / `session` / `command` / `path` / `query` / `confirm` 等已写进工具 schema 的
+  `required`，缺参由 dsh 在调用入口直接拒绝，不再进入工具内部后才返回 "… is required"。
 - **directory 参数**：省略时使用该 server 配置里的 `directory`；两者都没有时由远端 OpenCode
   使用它自己的默认目录。注意会话作用域的操作在 v2 上以会话自身的 `location.directory` 为准：
   `opencode_prompt` / `opencode_command` 的 `directory` 参数在 v2 不生效；`opencode_shell` 例外，

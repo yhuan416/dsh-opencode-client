@@ -192,12 +192,8 @@
 
 ### P2
 
-- [ ] **工具层 `server=` 静默回落到第一台**（`lib/tools.js` 15 处 `|| defaultServer`，与 `opencode_delegate`
-  的显式拒绝策略冲突）。验收：多 server 时未知/缺省 `server` 返回明确错误，不执行、不写入任何远端。
 - [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
   默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
-- [ ] **参数必填性没进 schema**（`lib/tools.js` 无 `required: true`，而 dsh DSL 支持且内置工具在用）。
-  验收：`task`/`session`/`command`/`path` 等在 schema 里 required，缺参在入口被拒。
 - [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。
   验收：页面关闭/请求断开时 `/usage`、`/board` 的远端请求被中止。
 

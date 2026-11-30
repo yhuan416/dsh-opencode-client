@@ -1,0 +1,169 @@
+/**
+ * Tool-layer contract (#97): one shared `server=` policy and required params
+ * declared in the model-facing schema.
+ *
+ * The regression this guards: 16 tools used to resolve `server=` with
+ * `servers.find(...) || defaultServer`, so a typo (or an omitted id with two
+ * remotes configured) silently ran against the first machine. The delegation
+ * tool never did that; now every tool behaves the same way.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { registerTools } from '../lib/tools.js'
+import { loadDshTools } from '../lib/dsh-tools.js'
+
+// The real dsh-tools DSL is only resolvable on a host that has dsh installed;
+// CI does not, so the compile assertion skips there instead of faking it.
+const realTools = await loadDshTools()
+
+function makeHarness(options) {
+  const opts = options === undefined || options === null ? {} : options
+  const calls = []
+  const definitions = []
+  const raws = []
+  const servers = opts.servers === undefined ? [{ id: 'n100', directory: '/srv/n100' }, { id: 'e5', directory: '/srv/e5' }] : opts.servers
+  function spy(name, value) {
+    return function () {
+      calls.push({ name: name, args: Array.prototype.slice.call(arguments) })
+      return Promise.resolve(value === undefined ? { count: 0, text: '' } : value)
+    }
+  }
+  const passthrough = {
+    servers: servers,
+    delegate: spy('delegate', { text: 'ok', sessionId: 'ses_test' }),
+    board: {
+      refreshAll: spy('refreshAll', undefined),
+      snapshot: function () { return { needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 } },
+    },
+    collectStats: spy('collectStats', { supported: true, sessions: 0, steps: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 }, cost: 0, tools: { succeeded: 0, calls: 0 }, models: [] }),
+    collectSessionRows: spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
+    readMessages: spy('readMessages', []),
+    collectAgents: spy('collectAgents'),
+    collectSessionInfo: spy('collectSessionInfo', { session: {}, todos: [], diffs: [] }),
+    shareSession: spy('shareSession', { ok: true, url: null }),
+    collectModels: spy('collectModels'),
+    collectCommands: spy('collectCommands'),
+    collectSkills: spy('collectSkills'),
+    collectToolIds: spy('collectToolIds'),
+    collectReferences: spy('collectReferences'),
+    runCommand: spy('runCommand', { sessionId: 'ses_test', text: '' }),
+    runShell: spy('runShell', { sessionId: 'ses_test', text: '' }),
+    gitStatus: spy('gitStatus', { files: [], text: '' }),
+    gitDiff: spy('gitDiff', { text: '' }),
+    readRemoteFile: spy('readRemoteFile', { text: '', binary: false }),
+    findFiles: spy('findFiles', { count: 0, text: '' }),
+    findText: spy('findText', { count: 0, text: '' }),
+    forkSession: spy('forkSession', { id: 'ses_fork', title: 'fork' }),
+    summarize: spy('summarize', true),
+    initSession: spy('initSession', true),
+    sessionChildren: spy('sessionChildren', { count: 0, text: '' }),
+    collectSessionSearch: spy('collectSessionSearch'),
+    collectMcpStatus: spy('collectMcpStatus'),
+    getSubagents: function () { return undefined },
+    delegations: { list: function () { return { rows: [], summary: { total: 0, ok: 0, failed: 0, aborted: 0, running: 0, steps: 0, cost: 0, byServer: [] } } } },
+    toolsService: {
+      register: function (definition) {
+        definitions.push(definition)
+        return function () {}
+      },
+    },
+    effect: function (fn) {
+      const dispose = fn()
+      return function () { try { if (typeof dispose === 'function') dispose() } catch (error) {} }
+    },
+  }
+  passthrough.dshTools = opts.dshTools !== undefined ? opts.dshTools : (realTools === undefined
+    ? { defineTool: function (definition) { raws.push(definition); return definition } }
+    : { defineTool: function (definition) { raws.push(definition); realTools.defineTool(definition); return definition } })
+  registerTools(passthrough)
+  return { definitions: definitions, raws: raws, calls: calls, servers: servers }
+}
+
+function definitionOf(harness, name) {
+  const found = harness.definitions.find(function (definition) { return definition.name === name })
+  assert.ok(found !== undefined, 'tool ' + name + ' must be registered')
+  return found
+}
+
+const REQUIRED = {
+  opencode_subagent: ['task'],
+  opencode_delegate: ['task'],
+  opencode_messages: ['session'],
+  opencode_session_info: ['session'],
+  opencode_share: ['session'],
+  opencode_command: ['session', 'command'],
+  opencode_shell: ['session', 'command'],
+  opencode_read_file: ['path'],
+  opencode_find: ['query'],
+  opencode_fork: ['session'],
+  opencode_summarize: ['session'],
+  opencode_init: ['session', 'confirm'],
+  opencode_children: ['session'],
+  opencode_search: ['query'],
+  opencode_abort: ['session'],
+  opencode_prompt: ['session', 'message'],
+}
+
+test('every tool definition compiles under the real dsh DSL (required params included)', function (t) {
+  if (realTools === undefined) return t.skip('dsh-tools is not resolvable on this host')
+  const harness = makeHarness()
+  assert.equal(harness.raws.length, 30, 'all 30 tool definitions must compile')
+})
+
+test('mandatory params are declared required in the model-facing schema', function () {
+  const harness = makeHarness()
+  for (const name of Object.keys(REQUIRED)) {
+    const definition = definitionOf(harness, name)
+    for (const key of REQUIRED[name]) {
+      const property = definition.parameters[key]
+      assert.ok(property !== undefined, name + '.' + key + ' must exist')
+      assert.equal(property.required, true, name + '.' + key + ' must be required')
+    }
+  }
+})
+
+test('an unknown server= on a single-target tool is rejected without touching any remote', async function () {
+  const harness = makeHarness()
+  const text = await definitionOf(harness, 'opencode_git_status').execute({ server: 'nope', directory: '/srv/x' })
+  assert.match(text, /opencode_git_status: unknown server nope \(configured: n100, e5\)/)
+  assert.equal(harness.calls.filter(function (call) { return call.name === 'gitStatus' }).length, 0)
+})
+
+test('an omitted server= with several remotes is rejected instead of falling back to the first', async function () {
+  const harness = makeHarness()
+  const text = await definitionOf(harness, 'opencode_git_status').execute({})
+  assert.match(text, /opencode_git_status: server is required when several servers are configured \(configured: n100, e5\)/)
+  assert.equal(harness.calls.filter(function (call) { return call.name === 'gitStatus' }).length, 0)
+})
+
+test('a single configured server is still the default when server= is omitted', async function () {
+  const harness = makeHarness({ servers: [{ id: 'only', directory: '/srv/only' }] })
+  const text = await definitionOf(harness, 'opencode_git_status').execute({})
+  const calls = harness.calls.filter(function (call) { return call.name === 'gitStatus' })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].args[0].id, 'only')
+  assert.match(text, /server only/)
+})
+
+test('fan-out tools reject an unknown server= but keep "omitted = every server"', async function () {
+  const harness = makeHarness()
+  const agents = definitionOf(harness, 'opencode_agents')
+  const rejected = await agents.execute({ server: 'nope' })
+  assert.match(rejected, /opencode_agents: unknown server nope \(configured: n100, e5\)/)
+  assert.equal(harness.calls.filter(function (call) { return call.name === 'collectAgents' }).length, 0)
+
+  const all = await agents.execute({})
+  assert.match(all, /0 agent\(s\)/)
+  const calls = harness.calls.filter(function (call) { return call.name === 'collectAgents' })
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].args[0].length, 2, 'omitted server= passes every configured server')
+  assert.equal(calls[0].args[1], undefined)
+})
+
+test('catalog tools reject an unknown server= too', async function () {
+  const harness = makeHarness()
+  const text = await definitionOf(harness, 'opencode_models').execute({ server: 'nope' })
+  assert.match(text, /opencode_models: unknown server nope \(configured: n100, e5\)/)
+  assert.equal(harness.calls.filter(function (call) { return call.name === 'collectModels' }).length, 0)
+})
