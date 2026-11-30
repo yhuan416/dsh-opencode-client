@@ -853,7 +853,8 @@ test('health: a skip in progress is reset on reconnect (first new frame survives
         setTimeout(function () { response.destroy() }, 20)
         return
       }
-      response.write(': heartbeat\n\n')
+      // Deliberately no heartbeat: the first bytes of the new stream are the
+      // event itself, which is exactly the frame the stale skip state ate.
       stream = response
       return
     }
@@ -864,11 +865,18 @@ test('health: a skip in progress is reset on reconnect (first new frame survives
   let dispose
   try {
     dispose = events.subscribeEvents(server)
-    await waitFor(function () { return connections >= 2 && server.sse.state === 'open' && stream !== undefined }, 4000)
+    await waitFor(function () { return connections >= 2 && stream !== undefined }, 4000)
     assert.equal(server.sse.skipping, false, 'skip state must not survive a reconnect')
     const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
     writeEvent(stream, { id: 'evt_reconnect', created: 3, type: 'session.execution.succeeded', data: { sessionID: SES } })
-    assert.equal(await idle, 'succeeded', 'the first frame of the new stream must not be swallowed')
+    const received = await Promise.race([
+      idle,
+      new Promise(function (_, reject) {
+        const timer = setTimeout(function () { reject(new Error('the first frame of the new stream was swallowed')) }, 3000)
+        timer.unref()
+      }),
+    ])
+    assert.equal(received, 'succeeded', 'the first frame of the new stream must not be swallowed')
   } finally {
     if (dispose !== undefined) dispose()
     await fake.close()

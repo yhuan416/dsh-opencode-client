@@ -158,3 +158,14 @@ test('a run that reported no steps keeps tokens/cost empty instead of zeroes', (
   assert.equal(row.tokens, null)
   assert.equal(row.cost, null)
 })
+
+test('a remote error object keeps its code when it lives in data.code', function () {
+  const ledger = createLedger()
+  const row = ledger.begin({ kind: 'delegate', server: 's', task: 't' })
+  // The native provider settles with the raw remote error shape, not remoteFailure.
+  ledger.finish(row, { stopReason: 'error', error: { name: 'ProviderAuthError', message: 'invalid api key', data: { code: 'provider_auth' } } })
+  const entry = ledger.list().rows[0]
+  assert.equal(entry.status, 'failed')
+  assert.equal(entry.errorName, 'ProviderAuthError')
+  assert.equal(entry.errorCode, 'provider_auth')
+})

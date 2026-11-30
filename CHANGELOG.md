@@ -60,6 +60,11 @@
   "aborted" 判定收紧到 `signal.aborted` 或 `opencode: aborted` 前缀（远端错误文本里的 aborted 不再算取消）；
   `opencode_progress` 的 liveness 失败不再同时输出"no active run"；`droppedFrames` 进 `/board` 与
   `opencode_board` 健康行（丢帧可观测）。
+- **第三轮评审修复**：`ocCall` 把 `AbortSignal.timeout` 归类为 `opencode.timeout`，`run.js` 按错误码
+  分类——20 s prompt 提交 / `prepareTurn` 超时同样会 `abortRemote` 并在错误里带 session id，不再回退
+  成"远端继续烧 token"；台账 `errorCode` 回退读 `error.data.code`（provider 路径不再丢 `provider_auth`
+  这类身份）；`droppedFrames` 健康行改成 10 分钟窗口（不再永久显示）；宿主校验器与
+  `assertSupportedJsonSchema` 绑定注入（只导出 validator 的宿主不再绕过门禁）。
 
 ### Tests
 

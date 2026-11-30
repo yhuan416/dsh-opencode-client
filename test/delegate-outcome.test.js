@@ -8,7 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
-import { createDelegate } from '../lib/run.js'
+import { classifyFailure, createDelegate } from '../lib/run.js'
 import { createLedger } from '../lib/ledger.js'
 
 const IDLE = { id: 'idle_1', type: 'idle', outcome: 'succeeded', created: 1 }
@@ -162,4 +162,23 @@ test('a remote failure whose text mentions "aborted" is still a failure, not a c
   } finally {
     await fake.close()
   }
+})
+
+test('classifyFailure: ocCall transport timeouts still abort the remote', function () {
+  // The generated client reports `AbortSignal.timeout` as a transport abort; the
+  // message does not start with "opencode: timeout", so it needs the code.
+  const timeout = Object.assign(new Error('opencode: tm request failed: Transport: The operation was aborted due to timeout · Transport'), { name: 'OpenCodeError', code: 'opencode.timeout' })
+  assert.deepEqual(classifyFailure(timeout, undefined).gaveUp, true)
+  assert.deepEqual(classifyFailure(new Error('opencode: timeout'), undefined).gaveUp, true)
+  assert.deepEqual(classifyFailure(new Error('opencode: slow request failed: timed out'), undefined).gaveUp, true)
+
+  // A remote failure that merely mentions aborted/timeout must stay a failure.
+  const remote = Object.assign(new Error('opencode: remote session failed (PolicyViolation): request aborted by policy'), { name: 'OpenCodeError', code: 'provider_auth' })
+  const remoteClass = classifyFailure(remote, undefined)
+  assert.equal(remoteClass.gaveUp, false)
+  assert.equal(remoteClass.aborted, false)
+
+  // Caller cancel and SSE's aborted marker are cancels.
+  assert.equal(classifyFailure(new Error('opencode: aborted'), undefined).aborted, true)
+  assert.equal(classifyFailure(new Error('opencode: whatever'), { aborted: true }).gaveUp, true)
 })
