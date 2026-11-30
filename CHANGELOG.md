@@ -36,14 +36,25 @@
   设置页三个 loader 保留宿主错误原因（不再「读取失败：读取失败」），且单次浅拷贝 + 一次 `JSON.stringify`
   生成去重键；台账卡片与文档补上 `model`。
 
+- **插件更新检查改走 npm registry**（issue #92）：`lib/about.js` 之前只查 GitHub
+  `/releases/latest`，而 GitHub Release 靠手工补，1.2.1/1.3.0 都漏建过，导致已安装用户被告知
+  "已是最新"。现在读 **npm `dist-tags.latest`**（安装通道即事实源），仍沿用 24h/1h 缓存、
+  in-flight 合并与"失败保留上次已知版本"的降级；发布页链接仍指向 GitHub Release（无 GitHub 仓库时
+  回落到 npm 版本页），`published_at` 不再上报（dist-tags 没有发布时间）。
+- **publish workflow 自动创建 GitHub Release**：tag 触发发布并成功后，用 `github.token` 按
+  CHANGELOG 对应小节建 Release（已存在则跳过），避免再次出现"npm 已发、Release 还停在旧版"。
+- 客户端「更新」按钮的 tooltip 从「打开 GitHub 发布页」改为「打开发布页」（链接可能指向 npm）。
+
 ### Deprecated
 
 - **`opencode_subagent` 与 `POST /api/opencode-client/delegate` 弃用**：目标 2.0.0 删除（#101）。在此之前
-  保留附件与「同回合拿结果」能力；`/delegate` 的每个响应带 `Deprecation: true` + `Link: rel="deprecation"`。
+  保留附件与「同回合拿结果」能力；`/delegate` 的每个响应带 RFC 9745 `Deprecation: @<unix 秒>` + RFC 8594 `Sunset` + `Link: rel="deprecation"`。
   新代码请统一走 `opencode_delegate`（异步）或 dsh 原生 provider（workflow/`opencode_subagent_<server>`）。
 
 ### Tests
 
+- `test/about.test.js` 改为 npm registry：`dist-tags` 解析/归一化、GitHub 与 npm 发布页链接、
+  404/429/网络失败/无 latest 的降级、缓存与并发合并、`createAbout` 传递 `name`。
 - `test/activation.test.js` 补 schema / `opencodeSelection` 透传、附件拒绝、非法 schema 拒绝；
   `test/provider.test.js` 补远端会话创建 body 的 agent/model/title 与台账 `model` 记录；
   新增 `test/delegate-deprecation.test.js` 覆盖 `/delegate` 的 Deprecation 头与兼容行为。

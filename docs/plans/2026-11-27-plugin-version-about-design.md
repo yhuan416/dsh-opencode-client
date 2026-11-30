@@ -3,6 +3,12 @@
 > 需求：OpenCode 看板页和插件设置页直接展示**插件自己的版本号 + GitHub 仓库链接 + 版本更新检查**，
 > 交互参考 dsh-context 在 DSH 插件详情页里的「版本」区（已是最新版本 / 可更新 / 重新检查）。
 > 结论：DSH 内置版本区不适用于本插件，必须插件自己实现；本文是实现依据。
+>
+> **修订（1.4.1，issue #92）**：版本查询已从 GitHub Releases 改为 **npm registry
+> `dist-tags.latest`**——npm 是安装通道，GitHub Release 可能漏建/滞后，导致 1.2.1/1.3.0
+> 已发布却仍提示"已是最新"。旧的 GitHub `/releases/latest` + `/tags` 回退逻辑已移除；
+> `published_at` 不再上报（`dist-tags` 不含发布时间），发布页仍链接到 GitHub Release
+> （publish workflow 现在会自动创建它），非 GitHub 仓库回落到 npm 版本页。
 
 ## 1. 根因（为什么不能复用 DSH 内置能力）
 
@@ -41,8 +47,8 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
 |---|---|
 | 插件版本 | [package.json](../../package.json) `version: 1.0.0`（唯一事实源） |
 | 仓库 | `https://github.com/yhuan416/dsh-opencode-client`（公开） |
-| 发布方式 | GitHub Releases（最新 `v1.0.0`，`published_at: 2026-11-27T11:18:37Z`） |
-| 版本接口 | GitHub REST `/repos/{owner}/{repo}/releases/latest`，匿名 60 次/小时/IP，实测可达 |
+| 发布方式 | npm（主通道，`dist-tags.latest`）+ 同 tag 的 GitHub Release（1.4.1 起由 publish workflow 自动创建） |
+| 版本接口 | npm registry `GET /-/package/dsh-opencode-client/dist-tags`（1.4.1 起；此前为 GitHub `/releases/latest`） |
 | 安装源 | `file:/…/dsh-opencode-client`（path 安装，DSH 侧无 update 能力） |
 
 复用：
@@ -71,7 +77,6 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
     "status": "latest",            // latest | update-available | unavailable
     "version": "1.0.1",
     "url": "https://github.com/yhuan416/dsh-opencode-client/releases/tag/v1.0.1",
-    "publishedAt": "2026-11-27T13:11:04Z",
     "checkedAt": 1764260000000,
     "error": "…"                   // 仅 status=unavailable
   }
@@ -84,9 +89,10 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
   兼容 pnpm 软链到工作区真实路径）；仓库 URL 归一化 `git+https://…git` / `git@github.com:…` → https。
 - **安装信息**：`ctx.get('pluginManager')?.listBundles()` 找自己 → `{ source, update }`；
   服务不存在时省略 `install`，不阻塞其余字段。
-- **最新版本**：`GET …/releases/latest`（`accept: application/vnd.github+json`、
-  `user-agent: dsh-opencode-client`）；无 release（404）回退 `/tags?per_page=100` 并取最高 semver；
+- **最新版本**：`GET https://registry.npmjs.org/-/package/dsh-opencode-client/dist-tags`
+  （`accept: application/json`、`user-agent: dsh-opencode-client`），取 `latest` 并归一化版本；
   用 `compareVersions(latest, current)` 判定 `update-available`；成功缓存 24h、失败 1h。
+  404 / 429 / 网络失败都降级为 `unavailable` 并可回退上次已知版本。
   并发冷查询共享同一个 in-flight 请求，`refresh=1` 跳过缓存但仍并入在途请求；
   build metadata（`+sha`）在比较前剥掉（compareVersions 无法排序它）。
 - **降级**：网络/解析/限流失败 → `status: 'unavailable'` + 中文 `error`，HTTP 仍 200（前端好渲染）；
@@ -139,7 +145,8 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
   `refresh=1` 跳过缓存但并入在途请求。
 - 版本：build metadata（`+sha`）在比较前剥掉，避免 compareVersions 判等导致漏更新。
 - 仓库 URL 解析失败：隐藏仓库行，其余正常。
-- pre-release：`releases/latest` 天然排除预发布；当前版本是预发布时用 `compareVersions` 正确排序（预发布 < 正式）。
+- pre-release：`dist-tags.latest` 是 npm 上的实际值，不再天然排除预发布；publish workflow 对含 `-` 的版本
+  强制 `--tag next`（不移动 `latest`），当前版本是预发布时仍用 `compareVersions` 正确排序（预发布 < 正式）。
 - 宿主无 `pluginManager` 服务（无 profile 启动）：省略 `install`，「更新」退化为发布页链接。
 - 插件停用/卸载：无持久化写入，无副作用。
 
@@ -147,7 +154,7 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
 
 | 文件 | 改动 |
 |---|---|
-| `lib/about.js`（新） | 读包信息、URL 归一化、GitHub release 探测、缓存 |
+| `lib/about.js`（新） | 读包信息、URL 归一化、npm registry 版本探测、缓存 |
 | `lib/routes.js` | 新增 `GET /api/opencode-client/about`（约 25 行） |
 | `lib/index.js` | 组装 about 依赖并传入 `createRoutes` |
 | `lib/client.js` | About store + `useAbout()` + 看板 chip + 「关于」块 + badge（约 220 行） |
@@ -181,7 +188,7 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
 
 已实现，分支/工作区：`feat/plugin-about`（`git worktree` 于 `.worktrees/plugin-about`，从 `master` 迁出并 rebase 到 449e7f4，含 PR #50）。
 
-- [lib/about.js](../../lib/about.js)：包信息、仓库 URL 归一化、GitHub Releases 检查（tags 回退）、24h/1h 缓存
+- [lib/about.js](../../lib/about.js)：包信息、仓库 URL 归一化、版本检查（读 npm `dist-tags.latest`；1.4.1 之前为 GitHub Releases/tags）、24h/1h 缓存
 - [lib/routes.js](../../lib/routes.js)：`GET /api/opencode-client/about`（`refresh=1` 绕过缓存）
 - [lib/index.js](../../lib/index.js)：组装 `createAbout`（`pluginManager.listBundles` 取安装来源）
 - [lib/client.js](../../lib/client.js)：`useAbout()`、看板 header chip、设置区「关于」块、`plugins.detail.badge`

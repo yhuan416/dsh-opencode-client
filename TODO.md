@@ -217,4 +217,3 @@
 - [ ] `abortedSessions` 标记粘性（无等待者时无人清理 → 下一次 prompt 假报 aborted，`lib/sessions.js`）。
 - [ ] `prepareTurn` 失败被吞（`lib/session-run.js` `.catch(function () {})` → agent/model 切换失败仍报成功）。
 - [ ] `readJsonBody` 吞非法 JSON（`lib/http.js`）→ 各路由 `invalid body` 分支不可达；改为 400。
-- [ ] 插件内更新检查停在 GitHub Releases（1.2.1/1.3.0 未发 Release → 最新仍报 1.2.0）；见 issue #92。

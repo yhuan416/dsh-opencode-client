@@ -1,23 +1,16 @@
 /**
  * Offline tests for the About block's data path: package identity, repository
- * URL normalization, the GitHub release lookup with its tag fallback and cache,
- * the status wording, and the route payload. No network: every lookup takes a
- * fake `fetch`.
+ * URL normalization, the npm-registry version lookup and cache, the status
+ * wording, and the route payload. No network: every lookup takes a fake `fetch`.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  readPackageInfo, repositoryWebUrl, githubSlug, parseRelease, parseTags,
+  readPackageInfo, repositoryWebUrl, githubSlug, parseDistTags, releaseUrlFor,
   fetchLatestRelease, latestRelease, resetLatestReleaseCache, latestState, createAbout,
 } from '../lib/about.js'
 
-const RELEASE = {
-  tag_name: 'v1.2.0',
-  html_url: 'https://github.com/yhuan416/dsh-opencode-client/releases/tag/v1.2.0',
-  published_at: '2026-11-27T11:18:37Z',
-  prerelease: false,
-  draft: false,
-}
+const DIST_TAGS = { latest: '1.2.0', beta: '1.3.0-rc.1', old: '0.9.0' }
 
 /** A fetch that answers per URL suffix and counts its calls. */
 function fakeFetch(routes) {
@@ -71,81 +64,78 @@ test('githubSlug only resolves github.com URLs', function () {
   assert.equal(githubSlug(undefined), undefined)
 })
 
-test('parseRelease normalizes the tag and keeps the release facts', function () {
-  assert.deepEqual(parseRelease(RELEASE), {
-    version: '1.2.0',
-    url: 'https://github.com/yhuan416/dsh-opencode-client/releases/tag/v1.2.0',
-    publishedAt: '2026-11-27T11:18:37Z',
-  })
-  assert.equal(parseRelease({ tag_name: 'v1.2.0-rc.1' }).version, '1.2.0-rc.1')
+test('parseDistTags reads and normalizes the latest dist-tag', function () {
+  assert.equal(parseDistTags(DIST_TAGS), '1.2.0')
+  assert.equal(parseDistTags({ latest: 'v1.2.0-rc.1' }), '1.2.0-rc.1')
   // Build metadata never affects precedence; compareVersions() cannot order it.
-  assert.equal(parseRelease({ tag_name: 'v1.2.4+build.5' }).version, '1.2.4')
-  assert.equal(parseRelease({ name: '1.2.0' }).version, '1.2.0')
-  assert.equal(parseRelease({ tag_name: 'nightly' }), undefined)
-  assert.equal(parseRelease(null), undefined)
-  assert.equal(parseRelease([]), undefined)
+  assert.equal(parseDistTags({ latest: '1.2.4+build.5' }), '1.2.4')
+  assert.equal(parseDistTags({ latest: 'nightly' }), undefined)
+  assert.equal(parseDistTags({}), undefined)
+  assert.equal(parseDistTags(null), undefined)
+  assert.equal(parseDistTags([]), undefined)
 })
 
-test('parseTags picks the highest semver tag and ignores the rest', function () {
-  const value = parseTags([{ name: 'v1.0.0' }, { name: 'v0.9.9' }, { name: 'latest' }, { name: 'v1.1.0' }])
-  assert.deepEqual(value, { version: '1.1.0', tag: 'v1.1.0' })
-  assert.equal(parseTags([]), undefined)
-  assert.equal(parseTags('nope'), undefined)
+test('releaseUrlFor prefers the GitHub release page and falls back to npm', function () {
+  assert.equal(
+    releaseUrlFor('https://github.com/yhuan416/dsh-opencode-client', 'dsh-opencode-client', '1.2.0'),
+    'https://github.com/yhuan416/dsh-opencode-client/releases/tag/v1.2.0',
+  )
+  assert.equal(
+    releaseUrlFor('https://gitlab.com/owner/repo', 'dsh-opencode-client', '1.2.0'),
+    'https://www.npmjs.com/package/dsh-opencode-client/v/1.2.0',
+  )
+  assert.equal(
+    releaseUrlFor(undefined, 'dsh-opencode-client', '1.2.0'),
+    'https://www.npmjs.com/package/dsh-opencode-client/v/1.2.0',
+  )
 })
 
-test('fetchLatestRelease reads releases/latest', async function () {
-  const fetchImpl = fakeFetch({ '/releases/latest': jsonResponse(200, RELEASE) })
-  const value = await fetchLatestRelease({ repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl, timeoutMs: 1000 })
+test('fetchLatestRelease reads npm dist-tags.latest', async function () {
+  const fetchImpl = fakeFetch({ '/dist-tags': jsonResponse(200, DIST_TAGS) })
+  const value = await fetchLatestRelease({ name: 'dsh-opencode-client', repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl, timeoutMs: 1000 })
   assert.equal(value.ok, true)
   assert.equal(value.version, '1.2.0')
-  assert.equal(value.url, RELEASE.html_url)
+  assert.equal(value.url, 'https://github.com/yhuan416/dsh-opencode-client/releases/tag/v1.2.0')
   assert.equal(typeof value.checkedAt, 'number')
   assert.equal(fetchImpl.calls.length, 1)
+  assert.match(String(fetchImpl.calls[0]), /registry\.npmjs\.org\/-\/package\/dsh-opencode-client\/dist-tags/)
 })
 
-test('fetchLatestRelease falls back to tags when there is no release', async function () {
-  const fetchImpl = fakeFetch({
-    '/releases/latest': jsonResponse(404, {}),
-    '/tags?per_page=100': jsonResponse(200, [{ name: 'v1.0.0' }, { name: 'v1.3.1' }]),
-  })
-  const value = await fetchLatestRelease({ repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl })
+test('fetchLatestRelease links the npm page for a non-GitHub repository', async function () {
+  const fetchImpl = fakeFetch({ '/dist-tags': jsonResponse(200, DIST_TAGS) })
+  const value = await fetchLatestRelease({ name: 'dsh-opencode-client', repository: 'https://gitlab.com/owner/repo', fetchImpl: fetchImpl })
   assert.equal(value.ok, true)
-  assert.equal(value.version, '1.3.1')
-  assert.equal(value.url, 'https://github.com/yhuan416/dsh-opencode-client/releases/tag/v1.3.1')
+  assert.equal(value.url, 'https://www.npmjs.com/package/dsh-opencode-client/v/1.2.0')
 })
 
 test('fetchLatestRelease degrades instead of throwing', async function () {
-  const failed = await fetchLatestRelease({
-    repository: 'https://github.com/yhuan416/dsh-opencode-client',
-    fetchImpl: fakeFetch({ '/releases/latest': jsonResponse(500, {}) }),
-  })
+  const base = { name: 'dsh-opencode-client', repository: 'https://github.com/yhuan416/dsh-opencode-client' }
+  const failed = await fetchLatestRelease(Object.assign({}, base, { fetchImpl: fakeFetch({ '/dist-tags': jsonResponse(500, {}) }) }))
   assert.equal(failed.ok, false)
   assert.match(failed.error, /500/)
 
-  const offline = await fetchLatestRelease({
-    repository: 'https://github.com/yhuan416/dsh-opencode-client',
-    fetchImpl: fakeFetch({ '/releases/latest': new Error('getaddrinfo ENOTFOUND api.github.com') }),
-  })
+  const offline = await fetchLatestRelease(Object.assign({}, base, { fetchImpl: fakeFetch({ '/dist-tags': new Error('getaddrinfo ENOTFOUND registry.npmjs.org') }) }))
   assert.equal(offline.ok, false)
-  assert.match(offline.error, /无法连接/)
+  assert.match(offline.error, /无法连接 npm registry/)
 
-  const limited = await fetchLatestRelease({
-    repository: 'https://github.com/yhuan416/dsh-opencode-client',
-    fetchImpl: fakeFetch({ '/releases/latest': jsonResponse(403, {}) }),
-  })
+  const limited = await fetchLatestRelease(Object.assign({}, base, { fetchImpl: fakeFetch({ '/dist-tags': jsonResponse(429, {}) }) }))
   assert.equal(limited.ok, false)
   assert.match(limited.error, /限流/)
 
-  const noGithub = await fetchLatestRelease({ repository: 'https://gitlab.com/owner/repo', fetchImpl: function () { throw new Error('must not run') } })
-  assert.equal(noGithub.ok, false)
-  assert.match(noGithub.error, /GitHub/)
+  const missing = await fetchLatestRelease(Object.assign({}, base, { fetchImpl: fakeFetch({ '/dist-tags': jsonResponse(404, {}) }) }))
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /找不到这个包/)
+
+  const unreadable = await fetchLatestRelease(Object.assign({}, base, { fetchImpl: fakeFetch({ '/dist-tags': jsonResponse(200, {}) }) }))
+  assert.equal(unreadable.ok, false)
+  assert.match(unreadable.error, /latest 版本/)
 })
 
 test('latestRelease caches success for 24 h and failure for 1 h', async function () {
   resetLatestReleaseCache()
-  const fetchImpl = fakeFetch({ '/releases/latest': jsonResponse(200, RELEASE) })
+  const fetchImpl = fakeFetch({ '/dist-tags': jsonResponse(200, DIST_TAGS) })
   let now = 1_700_000_000_000
-  const options = { repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl, now: function () { return now } }
+  const options = { name: 'dsh-opencode-client', repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl, now: function () { return now } }
   assert.equal((await latestRelease(options)).ok, true)
   now += 3600_000
   await latestRelease(options)
@@ -155,8 +145,8 @@ test('latestRelease caches success for 24 h and failure for 1 h', async function
   assert.equal(fetchImpl.calls.length, 2, 'an expired cache must re-check')
 
   resetLatestReleaseCache()
-  const failing = fakeFetch({ '/releases/latest': jsonResponse(502, {}) })
-  const failOptions = { repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: failing, now: function () { return now } }
+  const failing = fakeFetch({ '/dist-tags': jsonResponse(502, {}) })
+  const failOptions = { name: 'dsh-opencode-client', repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: failing, now: function () { return now } }
   assert.equal((await latestRelease(failOptions)).ok, false)
   now += 1800_000
   await latestRelease(failOptions)
@@ -203,13 +193,13 @@ test('createAbout combines package, install and release facts', async function (
 test('createAbout survives a missing plugin manager and a failing lookup', async function () {
   const about = createAbout({
     packageInfo: { name: 'dsh-opencode-client', version: '1.0.1', repository: 'https://github.com/yhuan416/dsh-opencode-client' },
-    releaseSource: function () { return Promise.resolve({ ok: false, error: '无法连接 GitHub', checkedAt: 7 }) },
+    releaseSource: function () { return Promise.resolve({ ok: false, error: '无法连接 npm registry', checkedAt: 7 }) },
   })
   const payload = await about()
   assert.equal(payload.ok, true)
   assert.equal(payload.install, undefined)
   assert.equal(payload.latest.status, 'unavailable')
-  assert.equal(payload.latest.error, '无法连接 GitHub')
+  assert.equal(payload.latest.error, '无法连接 npm registry')
 })
 
 test('GET /api/opencode-client/about forwards refresh and returns the payload', async function () {
@@ -252,8 +242,8 @@ test('the about route reports its absence instead of failing the profile', async
 
 test('latestRelease joins concurrent cold lookups into one request', async function () {
   resetLatestReleaseCache()
-  const fetchImpl = fakeFetch({ '/releases/latest': jsonResponse(200, RELEASE) })
-  const options = { repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl }
+  const fetchImpl = fakeFetch({ '/dist-tags': jsonResponse(200, DIST_TAGS) })
+  const options = { name: 'dsh-opencode-client', repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl }
   const values = await Promise.all([latestRelease(options), latestRelease(options)])
   assert.equal(fetchImpl.calls.length, 1, 'two concurrent callers must share one GitHub request')
   assert.equal(values[0].ok, true)
@@ -265,9 +255,9 @@ test('latestRelease force bypasses the cache and keeps the last known version on
   resetLatestReleaseCache()
   let fail = false
   const fetchImpl = function () {
-    return Promise.resolve(fail ? jsonResponse(503, {}) : jsonResponse(200, RELEASE))
+    return Promise.resolve(fail ? jsonResponse(503, {}) : jsonResponse(200, DIST_TAGS))
   }
-  const options = { repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl }
+  const options = { name: 'dsh-opencode-client', repository: 'https://github.com/yhuan416/dsh-opencode-client', fetchImpl: fetchImpl }
   const first = await latestRelease(options)
   assert.equal(first.ok, true)
   assert.equal(first.version, '1.2.0')
@@ -281,11 +271,11 @@ test('latestRelease force bypasses the cache and keeps the last known version on
 })
 
 test('latestState keeps a stale version and rejects an unreadable check', function () {
-  const stale = latestState('1.0.1', { ok: false, version: '1.2.0', stale: true, error: '无法连接 GitHub（网络问题）', checkedAt: 4 })
+  const stale = latestState('1.0.1', { ok: false, version: '1.2.0', stale: true, error: '无法连接 npm registry（网络问题）', checkedAt: 4 })
   assert.equal(stale.status, 'unavailable')
   assert.equal(stale.version, '1.2.0')
   assert.equal(stale.stale, true)
-  assert.equal(stale.error, '无法连接 GitHub（网络问题）')
+  assert.equal(stale.error, '无法连接 npm registry（网络问题）')
 
   const unreadable = latestState('1.0.1', { ok: true, checkedAt: 5 })
   assert.equal(unreadable.status, 'unavailable')
@@ -304,7 +294,7 @@ test('createAbout forwards refresh as force and tolerates a broken install looku
     manager: function () { return { listBundles: function () { return Promise.reject(new Error('profile locked')) } } },
   })
   const payload = await about({ refresh: true })
-  assert.deepEqual(requests, [{ repository: 'https://github.com/yhuan416/dsh-opencode-client', force: true }])
+  assert.deepEqual(requests, [{ name: 'dsh-opencode-client', repository: 'https://github.com/yhuan416/dsh-opencode-client', force: true }])
   assert.equal(payload.install, undefined)
   assert.equal(payload.latest.status, 'latest')
 
