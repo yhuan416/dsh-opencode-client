@@ -17,8 +17,9 @@ cap (aligned with the OpenCode client) that drops an oversized frame instead of 
 starts a remote OpenCode session as a native dsh subagent through `ctx.subagents.startActivation` —
 per-call `server` selection (one tool for any number of remotes, no routing and no per-server tool
 rows), dsh-owned completion notice / idle wake-up, and one-shot semantics (continue the remote session
-later with `opencode_prompt(session=)`); `agent`/`model`/`schema`/attachments stay on the blocking
-`opencode_subagent`. `1.2.1` reworked the SSE health model: the event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
+later with `opencode_prompt(session=)`). **Next (1.4.1, unreleased):** the async path also takes
+`schema`/`agent`/`model`/`title`; the blocking `opencode_subagent` and `POST /delegate` are
+**deprecated and will be removed in 2.0.0** (attachments keep using the deprecated tool until then). `1.2.1` reworked the SSE health model: the event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
 instead of a permanent lifetime reconnect badge — a 200 that dies young is a failure, transient probe
 failures back off instead of being cached as "v1", connect/heartbeat watchdogs detect black-holed and
 half-open streams, and manual retry is de-duplicated. Delegated sessions are titled from the task
@@ -51,7 +52,10 @@ Declared in `package.json`:
 - **Verified against**: dsh `0.2.2-rc.5` (current runtime, including a live `opencode_delegate` round-trip
   on a real OpenCode 2 server), with `0.2.1-rc.2` still exercised by the offline suite — but its
   `startActivation` path there is a mock runtime, so the live round-trip above is the evidence for the
-  delegate tool.
+  delegate tool. `opencodeSelection` (remote `agent`/`model`/`title`) relies on dsh forwarding unknown
+  `startActivation` spec fields verbatim to `provider.start()` — verified in `0.2.2-rc.5` source, not a
+  documented contract. On a host that strips them the selection degrades to the server defaults; the
+  tool itself keeps working.
 - **Minimum declared**: `0.2.1-rc.2`. dsh 0.1.x is **not supported** (untested).
 - The range has no upper bound because the seam surface below has been stable across 0.2.x;
   if a future dsh breaks it, the plugin manager's version-exemption mechanism is the escape hatch.
@@ -78,7 +82,7 @@ working).
 | `ctx.connection.fetch.register(route)` | `/api/opencode-client/*` routes |
 | `ctx.tools.register(defineTool(...))` (from `@deepseek-ai/dsh-tools`) | model-facing tools |
 | `ctx.subagents.registerProvider(provider)` | native subagent provider `opencode-<id>` (plus the routed `opencode-auto`) |
-| `ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery })` | `opencode_delegate` publishes one external child per call; the returned `childId` is the remote session id |
+| `ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery, outputSchema?, opencodeSelection? })` | `opencode_delegate` publishes one external child per call; the returned `childId` is the remote session id. `outputSchema` feeds the seam's structured-output contract; `opencodeSelection` is the plugin's private spec field (dsh forwards unknown fields to `provider.start()`) carrying the remote `agent`/`model`/`title` |
 | `ctx.subagents.getProvider(name)` | pre-flight check that the per-server provider name is registered instead of an opaque runtime error |
 | `ctx.approval.request(...)` | remote permission → dsh approval card |
 | `ctx.userQuestions.ask(...)` | remote question → dsh user-question UI |
@@ -255,6 +259,11 @@ Covered by the 1.x compatibility promise:
 - The host routes the bundled UI actually calls: `/api/opencode-client/board`, `/about`, `/list`, `/probe`,
   `/seen`, `/usage`, `/insights`, `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`,
   `/servers/remove`.
+
+Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` are **deprecated
+since `1.4.1`** — they keep working through the whole 1.x line and are removed in **`2.0.0`**
+(removal is a breaking change). New integrations should use `opencode_delegate` (async) or a dsh
+native provider.
 
 Explicitly **not** covered:
 

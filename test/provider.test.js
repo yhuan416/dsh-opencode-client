@@ -5,8 +5,10 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic } from '../lib/provider.js'
+import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic, createProvider } from '../lib/provider.js'
 import { extractAssistant } from '../lib/delegate.js'
+import { createLedger } from '../lib/ledger.js'
+import { normalizeServers } from '../lib/config.js'
 import http from 'node:http'
 
 test('extractAssistant keeps finish and error from v1 and v2 messages', function () {
@@ -120,33 +122,18 @@ function startFakeServer(handler) {
   })
 }
 
-function waitForRequest(fake, predicate) {
-  const deadline = Date.now() + 2000
-  return new Promise(function (resolve) {
-    const tick = function () {
-      const found = fake.requests.find(predicate)
-      if (found !== undefined) return resolve(found)
-      if (Date.now() > deadline) return resolve(undefined)
-      setTimeout(tick, 20)
-    }
-    tick()
-  })
-}
-
 function jsonReply(response, value, status) {
   response.writeHead(status === undefined ? 200 : status, { 'content-type': 'application/json' })
   response.end(JSON.stringify(value))
 }
 
-test('provider applies remoteSelection agent/model/title to the remote session', async function () {
-  const { createProvider } = await import('../lib/provider.js')
-  const { createLedger } = await import('../lib/ledger.js')
-  const { normalizeServers } = await import('../lib/config.js')
+test('provider applies opencodeSelection agent/model/title to the remote session', async function () {
+  const promptSeen = Promise.withResolvers()
   const fake = await startFakeServer(function (request, response) {
     if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
     if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
     if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: 'ses_prov_1', title: 'x', location: { directory: '/tmp' } } })
-    if (request.path === '/api/session/ses_prov_1/prompt') return jsonReply(response, { data: {} })
+    if (request.path === '/api/session/ses_prov_1/prompt') { promptSeen.resolve(); return jsonReply(response, { data: {} }) }
     return jsonReply(response, { _tag: 'NotFoundError' }, 404)
   })
   const servers = normalizeServers([{ id: 'sel', url: fake.url, password: 'secret', apiVersion: '2' }])
@@ -162,7 +149,7 @@ test('provider applies remoteSelection agent/model/title to the remote session',
     prompt: [{ type: 'text', text: 'do it' }],
     label: 'sel',
     outputSchema: schema,
-    remoteSelection: { agent: 'build', model: 'openai/gpt-5#high', title: '  Explicit title  ' },
+    opencodeSelection: { agent: 'build', model: 'openai/gpt-5#high', title: '  Explicit title  ' },
   })
   try {
     assert.equal(run.id, 'ses_prov_1')
@@ -172,7 +159,12 @@ test('provider applies remoteSelection agent/model/title to the remote session',
     assert.equal(body.title, 'Explicit title', 'an explicit title overrides the label/task derivation')
     assert.equal(body.agent, 'build', 'the remote agent reaches session creation')
     assert.deepEqual(body.model, { id: 'gpt-5', providerID: 'openai', variant: 'high' })
-    const prompt = await waitForRequest(fake, function (entry) { return entry.path === '/api/session/ses_prov_1/prompt' })
+    const drained = await Promise.race([
+      promptSeen.promise.then(function () { return true }),
+      new Promise(function (resolve) { const timer = setTimeout(function () { resolve(false) }, 5000); timer.unref() }),
+    ])
+    assert.equal(drained, true, 'the prompt request was sent')
+    const prompt = fake.requests.find(function (entry) { return entry.path === '/api/session/ses_prov_1/prompt' })
     assert.ok(prompt !== undefined)
     assert.match(prompt.body, /JSON schema/, 'the requested schema is appended to the task')
     assert.equal(ledger.list().rows[0].model, 'openai/gpt-5#high')

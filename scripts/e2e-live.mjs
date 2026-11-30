@@ -31,7 +31,9 @@ import {
 import { runShell, gitStatus, gitDiff, findFiles, findText } from '../lib/workspace.js'
 import { forkSession, summarize, sessionChildren } from '../lib/manage.js'
 import { createDelegate } from '../lib/run.js'
-import { createRoutedProvider } from '../lib/provider.js'
+import { createEventStream } from '../lib/sse.js'
+import { createLedger } from '../lib/ledger.js'
+import { createProvider, createRoutedProvider } from '../lib/provider.js'
 import { normalizeRouting } from '../lib/routing.js'
 import { createInteractions } from '../lib/interactions.js'
 import { buildPrompt } from '../lib/delegate.js'
@@ -131,6 +133,46 @@ await step('create session + delegate', async function () {
   sessionId = outcome.sessionId
   if (!/E2E_PONG/.test(outcome.text)) throw new Error('unexpected answer: ' + outcome.text.slice(0, 120))
   return outcome.sessionId
+})
+
+await step('async provider: schema', async function () {
+  const events = createEventStream({
+    activeRuns,
+    handlePermission: interactions.handlePermission,
+    handleQuestion: interactions.handleQuestion,
+  })
+  const disposeEvents = events.subscribeEvents(server)
+  const provider = createProvider(server, {
+    pathMap: [],
+    ledger: createLedger(),
+    activeRuns,
+    subscribeIdle: events.subscribeIdle,
+    sessionLink: false,
+  })
+  const schema = { type: 'object', required: ['name'], properties: { name: { type: 'string' } } }
+  try {
+    const run = await provider.start({
+      prompt: [{ type: 'text', text: 'Return ONLY this JSON object, nothing else: {"name":"ada"}' }],
+      label: 'e2e async schema',
+      outputSchema: schema,
+      opencodeSelection: { title: 'e2e async schema' },
+    })
+    const result = await run.result
+    await run.dispose()
+    if (result.stopReason !== 'completed') throw new Error('successful schema run ended ' + result.stopReason)
+    if (result.structured === undefined || result.structured.name !== 'ada') {
+      throw new Error('structured result missing or wrong: ' + JSON.stringify(result.structured))
+    }
+
+    // A mismatch cannot be forced against a compliant remote: the schema is part
+    // of the prompt, so the model simply returns a valid value (asking it to
+    // violate it does not reliably work). The mismatch → stopReason error path is
+    // covered deterministically by test/delegate-outcome.test.js and
+    // test/structured.test.js instead.
+    return 'structured=' + JSON.stringify(result.structured)
+  } finally {
+    disposeEvents()
+  }
 })
 
 await step('read messages / session info', async function () {

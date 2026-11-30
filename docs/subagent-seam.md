@@ -35,6 +35,10 @@
 | `prepareContinuable?(request)` | 本地后端/可续子代理的创建钩子；**方法存在即选择本地激活**，外部实现不适用 |
 
 **`start` 收到的 request**：`cwd`（绝对路径）、`prompt: ContentBlock[]`、`parent: Agent`（精确的父 Agent，用于审批/提问归属）、`signal`（唯一取消通道）、`label?`（工具层的 `description`）、以及按能力启用时才会有的 `agentPreset` / `agentOptions {provider, model, reasoningEffort, maxTokens}` / `outputSchema` / `maxDepth`。
+本插件另外依赖一个**未文档化但当前成立**的行为：`SubagentManager.startExternalNamed` 解构
+`{provider, delivery, childId, name}` 后把其余 spec 字段原样透传给 `provider.start()`；插件用私有 key
+`opencodeSelection`（`{agent?, model?, title?}`）承载远端 OpenCode 的每次调用选择。已对 dsh
+`0.2.2-rc.5` 源码核实；若未来 seam 开始裁剪未知字段，provider 会降级为「server 默认」而不报错。
 
 **返回的 run**：`id`（跨 parent/provider/session 唯一）、`result`（**永不 reject**，resolve `{output, structured?, diagnostic?, stopReason}`；`output` 取"最后一条非空 assistant 消息"）、`dispose()`（幂等：取消 + 等待退出）。
 
@@ -198,10 +202,11 @@ delivery: 'parent' })`，因此 provider 可以**按调用选择**（`server` �
 - 工具在 activation 发布后立即返回一段文本（含子代理名、远端会话 id 与 Web UI 深链；不是结构化对象），
   `childId` 就是远端会话 id；子代理树、catalog
   （`mode: external`）、完成通知与空闲父级唤醒都由 dsh 运行时负责；
-- 外部后端一次性：不支持 `send_message`/冷恢复；`agent`/`model`/`schema`/附件继续用阻塞版
-  `opencode_subagent`；之后可用 `opencode_prompt(session=)` 继续远端会话；
-- 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
-  超过声明能力的请求会被运行时以 `UNSUPPORTED_CAPABILITY` 拒绝。
+- 外部后端一次性：不支持 `send_message`/冷恢复；`schema`（→ `outputSchema`）与远端
+  `agent`/`model`/`title`（→ `opencodeSelection`）自 1.4.1 起由异步路径支持；附件仍用阻塞版
+  `opencode_subagent`（deprecated，2.0 移除）；之后可用 `opencode_prompt(session=)` 继续远端会话；
+- 能力协商沿用 provider 声明：`outputSchema: true`，`agentOptions`/`agentPreset`/`depthLimit` 为
+  false；超出声明能力的请求会被运行时以 `UNSUPPORTED_CAPABILITY` 拒绝。
 - **外部子代理在 dsh 子智能体列表里不可点击**：catalog 条目 `mode: 'external'`、没有本地 dsh 会话，
   `dsh-client-ui-subagent` 对这类行直接 `if (external) return` 且 `aria-disabled`。因此 `opencode_delegate`
   的立即返回和（默认开启的）完成通知里都带 OpenCode Web UI 深链

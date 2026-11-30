@@ -24,7 +24,9 @@ test('POST /delegate keeps working and carries Deprecation headers', async funct
     json: function () { return Promise.resolve({ server: 's1', task: 'do it' }) },
   })
   assert.equal(response.status, 200)
-  assert.equal(response.headers.get('deprecation'), 'true')
+  // RFC 9745: a Structured Field Date, not the old draft's `true`.
+  assert.match(String(response.headers.get('deprecation')), /^@\d+$/)
+  assert.match(String(response.headers.get('sunset')), /GMT$/)
   assert.match(String(response.headers.get('link')), /rel="deprecation"/)
   const payload = await response.json()
   assert.deepEqual(payload, { ok: true, sessionId: 'ses_dep', text: 'ok' })

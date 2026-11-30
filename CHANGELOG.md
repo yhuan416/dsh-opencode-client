@@ -5,7 +5,7 @@
 - **异步委派补齐能力**：`opencode_delegate` 新增 `schema=` / `agent=` / `model=`（`provider/model#variant`）/
   `title=`。`schema` 走 activation 的 `outputSchema`（seam 在建会话前用 `assertObjectJsonSchema` 拒绝不可表示
   的 schema，不烧 token），provider 返回 `structured`，dsh 完成通知自带 `Structured result: …`，不匹配按
-  `stopReason: error` 结算。远端选择以 `remoteSelection` 字段随 activation spec 透传——dsh 的外部 provider
+  `stopReason: error` 结算。远端选择以 `opencodeSelection` 字段随 activation spec 透传——dsh 的外部 provider
   链路会把 spec 的未知字段原样交给 `provider.start()`——provider 侧对字段缺失做降级守卫（旧宿主只回落
   server 默认，不报错）。
 - `opencode_delegate` 的 `files=` 会返回明确错误（异步路径暂不支持附件：dsh `ContentBlock` 需要 attachment
@@ -14,7 +14,13 @@
 ### Changed
 
 - `opencode_delegate` 工具描述更新：不再声明「不支持 agent/model/schema」，改为说明异步已支持
-  schema/agent/model/title，附件仍走 legacy 工具。
+  schema/agent/model/title，附件仍走 legacy 工具；`schema` 参数描述写明根必须是 `type: "object"`。
+- `schema=` 的预检与 seam 对齐：根不是 `type: "object"` 时在 activation 前直接失败（错误信息说明原因），
+  不再等 seam 抛出 `unsupported JSON schema`；`model=` 非法（不是 `providerID/modelID[#variant]`）同样
+  在预检失败，不再静默回落 server 默认。
+- `/delegate` 的弃用响应头按 RFC 9745 改为 Structured Field Date（`Deprecation: @<unix 秒>`），并补
+  RFC 8594 `Sunset`（2.0.0 目标日期）；显式 `title` 仍保留 routed provider 的 ` @server` 归属后缀；
+  台账在未显式选模型时记录 server 默认模型。
 
 ### Deprecated
 
@@ -24,7 +30,7 @@
 
 ### Tests
 
-- `test/activation.test.js` 补 schema / `remoteSelection` 透传、附件拒绝、非法 schema 拒绝；
+- `test/activation.test.js` 补 schema / `opencodeSelection` 透传、附件拒绝、非法 schema 拒绝；
   `test/provider.test.js` 补远端会话创建 body 的 agent/model/title 与台账 `model` 记录；
   新增 `test/delegate-deprecation.test.js` 覆盖 `/delegate` 的 Deprecation 头与兼容行为。
 

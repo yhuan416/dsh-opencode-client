@@ -151,8 +151,11 @@ subagent tree, catalog entry, completion notice and idle-parent wake-up. The
 provider is chosen per call (`server` → `opencode-<id>`), so one tool serves any
 number of remotes — no per-server tool rows and no auto-routing. External
 providers are one-shot (no `send_message`); the returned `childId` is the remote
-session id, so `opencode_prompt(session=)` continues it later, while
-`agent`/`model`/`schema`/attachments stay on the blocking `opencode_subagent`.
+session id, so `opencode_prompt(session=)` continues it later. The async path has
+supported `schema` (validated result in the completion notice) and the remote
+`agent`/`model`/`title` selection (carried as the plugin's `opencodeSelection` spec
+field) since 1.4.1; attachments stay on the blocking `opencode_subagent`, which is
+deprecated since 1.4.1 and is removed in 2.0.0.
 
 ### SSE pipeline
 

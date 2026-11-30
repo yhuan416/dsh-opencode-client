@@ -210,7 +210,7 @@ test('forwards schema and the remote agent/model/title selection on the spec', a
 
   const spec = subagents.started[0]
   assert.deepEqual(spec.outputSchema, schema, 'schema rides as the seam outputSchema')
-  assert.deepEqual(spec.remoteSelection, { agent: 'build', model: 'openai/gpt-5#high', title: 'Explicit title' })
+  assert.deepEqual(spec.opencodeSelection, { agent: 'build', model: 'openai/gpt-5#high', title: 'Explicit title' })
   assert.match(text, /Structured result/)
 })
 
@@ -227,4 +227,18 @@ test('rejects a schema that is not a JSON object', async function () {
   const text = await makeStart([{ id: 'n100' }], subagents)({ task: 'x', schema: 'not json' }, makeExec())
   assert.equal(subagents.started.length, 0)
   assert.match(text, /schema must be a JSON object string/)
+})
+
+test('rejects a schema whose root is not type: "object" before touching the seam', async function () {
+  const subagents = makeSubagents()
+  const text = await makeStart([{ id: 'n100' }], subagents)({ task: 'x', schema: '{"type":"array","items":{"type":"string"}}' }, makeExec())
+  assert.equal(subagents.started.length, 0)
+  assert.match(text, /type: "object" at the root/)
+})
+
+test('rejects an invalid model reference instead of silently falling back', async function () {
+  const subagents = makeSubagents()
+  const text = await makeStart([{ id: 'n100' }], subagents)({ task: 'x', model: 'gpt-5' }, makeExec())
+  assert.equal(subagents.started.length, 0)
+  assert.match(text, /model must be providerID\/modelID/)
 })
