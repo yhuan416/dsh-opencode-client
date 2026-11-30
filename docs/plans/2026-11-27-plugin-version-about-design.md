@@ -146,7 +146,8 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
   `refresh=1` 跳过缓存但并入在途请求。
 - 版本：build metadata（`+sha`）在比较前剥掉，避免 compareVersions 判等导致漏更新。
 - 仓库 URL 解析失败：隐藏仓库行，其余正常。
-- pre-release：`releases/latest` 天然排除预发布；当前版本是预发布时用 `compareVersions` 正确排序（预发布 < 正式）。
+- pre-release：`dist-tags.latest` 是 npm 上的实际值，不再天然排除预发布；publish workflow 对含 `-` 的版本
+  强制 `--tag next`（不移动 `latest`），当前版本是预发布时仍用 `compareVersions` 正确排序（预发布 < 正式）。
 - 宿主无 `pluginManager` 服务（无 profile 启动）：省略 `install`，「更新」退化为发布页链接。
 - 插件停用/卸载：无持久化写入，无副作用。
 
@@ -188,7 +189,7 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
 
 已实现，分支/工作区：`feat/plugin-about`（`git worktree` 于 `.worktrees/plugin-about`，从 `master` 迁出并 rebase 到 449e7f4，含 PR #50）。
 
-- [lib/about.js](../../lib/about.js)：包信息、仓库 URL 归一化、GitHub Releases 检查（tags 回退）、24h/1h 缓存
+- [lib/about.js](../../lib/about.js)：包信息、仓库 URL 归一化、GitHub Releases 检查（1.4.1 前为 GitHub tags 回退；现读 npm `dist-tags.latest`）、24h/1h 缓存
 - [lib/routes.js](../../lib/routes.js)：`GET /api/opencode-client/about`（`refresh=1` 绕过缓存）
 - [lib/index.js](../../lib/index.js)：组装 `createAbout`（`pluginManager.listBundles` 取安装来源）
 - [lib/client.js](../../lib/client.js)：`useAbout()`、看板 header chip、设置区「关于」块、`plugins.detail.badge`

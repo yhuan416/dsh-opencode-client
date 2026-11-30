@@ -13,14 +13,8 @@ on:
         type: boolean
         default: false
 
-permissions:
-  # `contents: write` is only used to create the matching GitHub Release after a
-  # successful publish; the tag itself is pushed by the maintainer.
-  contents: write
-  # npm provenance: an OIDC token, when the package is published from a public
-  # repo. `NPM_TOKEN` below is the fallback credential for classic tokens.
-  id-token: write
-
+# No workflow-level permissions: the publish job keeps read-only repository
+# access, and only the follow-up release job gets `contents: write`.
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
@@ -28,6 +22,12 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm provenance: an OIDC token, when the package is published from a
+      # public repo. `NPM_TOKEN` below is the fallback credential for classic
+      # tokens.
+      id-token: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,19 +79,42 @@ jobs:
         # workflow filename, npm exchanges the OIDC token (id-token: write) and
         # no secret is involved. NPM_TOKEN is only the fallback for a package
         # that has no trusted publisher yet; remove it once OIDC publishes work.
-        run: npm publish --provenance --access public
+        # Pre-release versions must never move the `latest` dist-tag (the About
+        # check reads `dist-tags.latest`, so a stray rc would be offered to
+        # everyone); npm's implicit `latest` tag is overridden for them.
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag_args=""
+          case "$version" in
+            *-*) tag_args="--tag next" ;;
+          esac
+          npm publish --provenance --access public $tag_args
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Dry run
         if: github.event_name == 'workflow_dispatch' && !inputs.publish
         run: npm publish --dry-run --access public
 
-      # Keep the GitHub Release in lockstep with the npm publish: the About
-      # block reads `dist-tags.latest` from npm, but the release page is the
-      # link target and the human changelog. Idempotent: re-tagging an already
-      # released version only fills the missing Release.
+  # Keep the GitHub Release in lockstep with the npm publish: the About block
+  # reads `dist-tags.latest` from npm, but the release page is the link target
+  # and the human changelog. This job runs after a successful publish (or a
+  # manual publish dispatch) and is idempotent: an existing Release is left
+  # alone, so re-tagging only fills a missing one.
+  release:
+    needs: publish
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `git describe --exact-match` needs the tags (see the guard below).
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Create the GitHub Release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -101,16 +124,45 @@ jobs:
             echo "GitHub Release $tag already exists; skipping."
             exit 0
           fi
+          # A manual dispatch can run from a branch: never let `gh release
+          # create` fabricate a lightweight tag on an arbitrary HEAD (releases
+          # are annotated tags in this repo). Push the tag instead.
+          exact=$(git describe --exact-match --tags HEAD 2>/dev/null || true)
+          if [ "$exact" != "$tag" ]; then
+            echo "HEAD is not exactly $tag (found '${exact:-none}'); push the tag to create the GitHub Release."
+            exit 0
+          fi
           node - <<'NODE'
             const fs = require('node:fs')
             const version = require('./package.json').version
             const changelog = fs.readFileSync('CHANGELOG.md', 'utf8')
-            const start = changelog.indexOf('## ' + version)
-            const next = start === -1 ? -1 : changelog.indexOf('\n## ', start + 3)
-            const section = start === -1 ? '' : changelog.slice(start, next === -1 ? undefined : next).trim()
+            const lines = changelog.split('\n')
+            // Anchor the version boundary: a plain prefix match would pick
+            // `## 1.4.10` when looking for `1.4.1`.
+            const heading = new RegExp('^## ' + version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?:[\\s(]|$)')
+            const start = lines.findIndex(function (line) { return heading.test(line) })
+            let section = ''
+            if (start !== -1) {
+              let end = start + 1
+              while (end < lines.length && !/^## /.test(lines[end])) end += 1
+              section = lines.slice(start, end).join('\n').trim()
+            }
+            // `v1.4.1 — [delegate] …` matches the historical release titles; the
+            // `(unreleased)` marker never leaks into the published notes.
+            let title = 'v' + version
+            if (start !== -1) {
+              const summary = lines[start]
+                .replace(/^##\s+\S+\s*/, '')
+                .replace(/^\([^)]*\)\s*/, '')
+                .replace(/^—\s*/, '')
+                .replace(/^\[[^\]]*\]\s*/, '')
+                .trim()
+              if (summary !== '') title += ' — ' + summary
+            }
             const body = section === ''
               ? 'See CHANGELOG.md for the changes in this release.'
               : section + '\n\nInstall: `npm i dsh-opencode-client@' + version + '` (or let the DSH plugin update flow upgrade).'
             fs.writeFileSync('/tmp/release-notes.md', body + '\n')
+            fs.writeFileSync('/tmp/release-title.txt', title + '\n')
           NODE
-          gh release create "$tag" --title "$tag" --notes-file /tmp/release-notes.md
+          gh release create "$tag" --title "$(cat /tmp/release-title.txt)" --notes-file /tmp/release-notes.md
