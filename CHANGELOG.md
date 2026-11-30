@@ -1,3 +1,25 @@
+## 1.3.0 (2026-11-30) — [delegate] 远端异步派遣：`opencode_delegate`
+
+### Added
+
+- **`opencode_delegate`：把远端 OpenCode 会话作为 dsh 原生子代理异步发起**。新增 `lib/activation.js`，
+  工具直接调用 dsh 的 `ctx.subagents.startActivation({ provider: 'opencode-<server>', label, prompt,
+  parent, signal, delivery: 'parent' })`：activation 发布后**立即返回**，子代理树、catalog、完成通知与
+  空闲父级唤醒全部由 dsh 运行时负责；同一条消息里的多个调用并发执行（`isConcurrencySafe`）。
+  - `server=` 每次显式选机：一个工具服务任意多台远端，**不做自动路由**，也不需要每台一行
+    `@deepseek-ai/dsh-tool-subagent` 工具行；返回的 `childId` 就是远端会话 id，完成通知里带子代理名
+    与最终答案，之后可用 `opencode_prompt(session=)` 继续该远端会话。
+  - 外部 provider 是一次性的：不支持 `send_message`/冷恢复；`agent`/`model`/`schema`/附件继续用阻塞版
+    `opencode_subagent`（seam 的 `agentOptions` 是 dsh 的 LLM 路由，不能当作远端 agent/model 选择器）。
+  - 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
+    超出声明能力的请求由运行时以 `UNSUPPORTED_CAPABILITY` 拒绝；宿主缺少 `ctx.subagents` 时工具返回
+    明确报错而不是假装开始。
+
+### Docs
+
+- README 两版、`docs/TOOLS.zh.md`（工具计数 28→29）、两份 ARCHITECTURE、`docs/subagent-seam.md`、
+  `TODO.md` 决策记录同步；`COMPATIBILITY.md` 当前版本更新到 1.3.0。
+
 ## 1.2.1 (2026-11-30) — [core] 重连告警与委派会话标题
 
 两处使用反馈的修复：行为可见但不改接口。SSE 健康从「终身计数」改为「当前状态 + 原因」，

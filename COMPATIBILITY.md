@@ -3,8 +3,12 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.2.1`** (2026-11-30, annotated tag `v1.2.1`): the SSE health model reports the
-event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
+**Current release: `1.3.0`** (2026-11-30, annotated tag `v1.3.0`): adds `opencode_delegate`, which
+starts a remote OpenCode session as a native dsh subagent through `ctx.subagents.startActivation` —
+per-call `server` selection (one tool for any number of remotes, no routing and no per-server tool
+rows), dsh-owned completion notice / idle wake-up, and one-shot semantics (continue the remote session
+later with `opencode_prompt(session=)`); `agent`/`model`/`schema`/attachments stay on the blocking
+`opencode_subagent`. `1.2.1` reworked the SSE health model: the event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
 instead of a permanent lifetime reconnect badge — a 200 that dies young is a failure, transient probe
 failures back off instead of being cached as "v1", connect/heartbeat watchdogs detect black-holed and
 half-open streams, and manual retry is de-duplicated. Delegated sessions are titled from the task
