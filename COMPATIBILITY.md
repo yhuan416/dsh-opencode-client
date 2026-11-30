@@ -49,7 +49,11 @@ Declared in `package.json`:
   `engines.dsh` (or, when absent, whose dsh peer ranges) do not admit the running version. The base
   loader only reads the fields declaratively, so this is a management-surface gate, not a runtime check.
 
-dsh integration points used (each must exist for the plugin to load):
+dsh integration points used. The server-side rows are load-required: a host missing one of the
+`ctx.*` services / slot APIs will not activate the plugin. The two **subagent activation seams**
+(`startActivation`, `getProvider`) are *capability* seams: without them the plugin still loads, and
+only `opencode_delegate` reports an explicit error (the provider rows, board and other tools keep
+working).
 
 | Seam | Used for |
 |---|---|

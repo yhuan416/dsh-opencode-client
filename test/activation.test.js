@@ -127,6 +127,16 @@ test('reports an unregistered provider and a missing calling agent', async funct
   assert.equal(registered.started.length, 0)
 })
 
+test('does not interpolate an unsafe remote session id into the result text', async function () {
+  const subagents = makeSubagents({ childId: 'ses_a]b\nc' })
+  const start = makeStart([{ id: 'n100', url: 'http://192.168.4.50:4096' }], subagents)
+  const text = await start({ task: 'x' }, makeExec())
+  assert.equal(text.indexOf('ses_a]b'), -1, 'raw id is never echoed')
+  assert.equal(text.includes('opencode_prompt(session='), false, 'the unsafe id is not offered as a session hint')
+  assert.match(text, /session ses_a%5Db%0Ac — /, 'the deep link still carries it percent-encoded')
+  assert.equal(text.split('\n').length, 3, 'no injected newline: started line + link line + explanation')
+})
+
 test('rejects the reserved root name lead', async function () {
   const subagents = makeSubagents()
   const start = makeStart([{ id: 'n100' }], subagents)
