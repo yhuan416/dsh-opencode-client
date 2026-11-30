@@ -726,3 +726,29 @@ test('POST /sse/retry validates the target and refuses duplicate work', async fu
   assert.equal(response.status, 200)
   assert.equal(retried, 1)
 })
+
+test('POST /seen answers 502 instead of rejecting when the probe cannot reach the server', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  const deadUrl = await new Promise(function (resolve) {
+    const probe = http.createServer(function () {})
+    probe.listen(0, '127.0.0.1', function () {
+      const port = probe.address().port
+      probe.close(function () { resolve('http://127.0.0.1:' + port) })
+    })
+  })
+  const observation = createObservation()
+  const routes = createRoutes({
+    servers: [{ id: 'dead', url: deadUrl, password: 'secret' }],
+    delegate: {},
+    observation: observation,
+    board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return undefined } },
+  })
+  const route = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/seen' })
+  const response = await route.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'dead', session: 'ses_1', idle: 123 }) } })
+  assert.equal(response.status, 502)
+  const body = await response.json()
+  assert.equal(body.ok, false)
+  assert.equal(body.supported, false)
+  assert.match(body.error, /cannot reach|opencode\.network/i)
+})
