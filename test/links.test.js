@@ -6,6 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
 import { serverKey, webSessionUrl, sessionLinkLine } from '../lib/links.js'
 
 const BASE = 'http://192.168.4.50:4096'
@@ -41,3 +42,43 @@ test('sessionLinkLine carries server, session id and a markdown link', function 
   assert.ok(line.indexOf(BASE + '/server/' + KEY + '/session/ses_abc') > 0)
   assert.equal(sessionLinkLine({ id: 'x' }, 'ses_abc'), '', 'no url means no provenance line')
 })
+
+
+test('sessionLinkLine stays single-line and Markdown-safe for odd session ids', function () {
+  const line = sessionLinkLine({ id: 'n100', url: BASE }, 'ses_a]b\nc')
+  assert.equal(line.includes('\n'), false, 'a newline in the remote id must not split the notice')
+  assert.equal(line.includes('ses_a]b'), false, 'raw Markdown-breaking characters are not echoed')
+  assert.match(line, /session ses_a%5Db%0Ac/)
+  assert.ok(line.indexOf('/session/ses_a%5Db%0Ac>') > 0, 'the URL uses the same encoding')
+})
+
+test("the client bundle's base64url helper matches the server helper", function () {
+  // Two implementations exist (browser bundle cannot import server code); keep
+  // them provably in sync by evaluating the client one from source.
+  const client = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
+  const source = extractFunction(client, 'boardServerKey')
+  assert.ok(source !== null, 'lib/client.js must still define boardServerKey')
+  const boardServerKey = new Function('return (' + source + ')')()
+  const samples = [BASE, 'http://host:4096', 'https://example.com:8443/base', 'http://192.168.4.65:4096']
+  for (const url of samples) {
+    const base = url.replace(/\/+$/, '')
+    assert.equal(boardServerKey(base), serverKey(url), url)
+  }
+})
+
+function extractFunction(text, name) {
+  const start = text.indexOf('function ' + name + '(')
+  if (start < 0) return null
+  let depth = 0
+  let started = false
+  for (let index = text.indexOf('{', start); index < text.length; index += 1) {
+    if (text[index] === '{') {
+      depth += 1
+      started = true
+    } else if (text[index] === '}') {
+      depth -= 1
+      if (started && depth === 0) return text.slice(start, index + 1)
+    }
+  }
+  return null
+}

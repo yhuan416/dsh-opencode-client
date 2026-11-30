@@ -38,8 +38,10 @@ Declared in `package.json`:
 "engines": { "node": ">=22", "dsh": ">=0.2.1-rc.2" }
 ```
 
-- **Verified against**: dsh `0.2.2-rc.5` (current runtime), with `0.2.1-rc.2` still exercised by the
-  offline suite.
+- **Verified against**: dsh `0.2.2-rc.5` (current runtime, including a live `opencode_delegate` round-trip
+  on a real OpenCode 2 server), with `0.2.1-rc.2` still exercised by the offline suite — but its
+  `startActivation` path there is a mock runtime, so the live round-trip above is the evidence for the
+  delegate tool.
 - **Minimum declared**: `0.2.1-rc.2`. dsh 0.1.x is **not supported** (untested).
 - The range has no upper bound because the seam surface below has been stable across 0.2.x;
   if a future dsh breaks it, the plugin manager's version-exemption mechanism is the escape hatch.
@@ -61,7 +63,9 @@ dsh integration points used (each must exist for the plugin to load):
 | host `apply(ctx, config)`, `ctx.effect`, `ctx.inject`, `ctx.logger` | plugin lifecycle |
 | `ctx.connection.fetch.register(route)` | `/api/opencode-client/*` routes |
 | `ctx.tools.register(defineTool(...))` (from `@deepseek-ai/dsh-tools`) | model-facing tools |
-| `ctx.subagents.registerProvider(provider)` | native subagent provider `opencode-<id>` |
+| `ctx.subagents.registerProvider(provider)` | native subagent provider `opencode-<id>` (plus the routed `opencode-auto`) |
+| `ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery })` | `opencode_delegate` publishes one external child per call; the returned `childId` is the remote session id |
+| `ctx.subagents.getProvider(name)` | pre-flight check that the per-server provider name is registered instead of an opaque runtime error |
 | `ctx.approval.request(...)` | remote permission → dsh approval card |
 | `ctx.userQuestions.ask(...)` | remote question → dsh user-question UI |
 | client bundle `window.__ModuleLoader__`, `ctx.slots.inject("plugins.detail.section")` | plugin page section |

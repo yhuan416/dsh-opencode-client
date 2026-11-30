@@ -193,7 +193,8 @@ started: ses_e5047bbedffePCUY... | dispose+result took 0.0s | stopReason: aborte
 delivery: 'parent' })`，因此 provider 可以**按调用选择**（`server` 参数）：一个工具服务任意多台远端，
 既不需要自动路由，也不需要每台一行工具行。
 
-- 工具在 activation 发布后立即返回 `{ childId, name }`，`childId` 就是远端会话 id；子代理树、catalog
+- 工具在 activation 发布后立即返回一段文本（含子代理名、远端会话 id 与 Web UI 深链；不是结构化对象），
+  `childId` 就是远端会话 id；子代理树、catalog
   （`mode: external`）、完成通知与空闲父级唤醒都由 dsh 运行时负责；
 - 外部后端一次性：不支持 `send_message`/冷恢复；`agent`/`model`/`schema`/附件继续用阻塞版
   `opencode_subagent`；之后可用 `opencode_prompt(session=)` 继续远端会话；

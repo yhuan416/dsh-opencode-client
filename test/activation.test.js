@@ -127,6 +127,14 @@ test('reports an unregistered provider and a missing calling agent', async funct
   assert.equal(registered.started.length, 0)
 })
 
+test('rejects the reserved root name lead', async function () {
+  const subagents = makeSubagents()
+  const start = makeStart([{ id: 'n100' }], subagents)
+  const text = await start({ task: 'x', name: 'lead' }, makeExec())
+  assert.equal(subagents.started.length, 0)
+  assert.match(text, /name 'lead' is reserved for the root agent/)
+})
+
 test('validates the task and the optional child name', async function () {
   const subagents = makeSubagents()
   const start = makeStart([{ id: 'n100' }], subagents)

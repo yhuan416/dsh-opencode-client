@@ -22,6 +22,19 @@
   `POST /api/opencode-client/session` 返回的 `sessionUrl`——它原来是 v1 形状 `/session/<id>`，在
   OpenCode 2 Web UI 会报 "Unrecognised route!"。
 
+### Fixed
+
+- **委派会话标题重复**：label（60 字）与任务摘要（56 字）都带 `…`，截断位置不同时原来的双向
+  `indexOf` 永不命中，同一任务在标题里出现两遍；改为比较去掉省略号后的核再判断包含关系。
+- 完成通知/工具返回的 provenance 行里，server id 与 session id 只放行 `[A-Za-z0-9_.-]`，其余
+  percent-encode：远端返回带 `]`/换行的 id 不会破坏 Markdown 或拆行。
+- `opencode_delegate` 拒绝 seam 保留名 `lead`（运行时本就会拒，这里提前给明确错误）；调用时实时解析
+  `ctx.subagents`，不再缓存注入引用（HMR/重载后不会用旧服务）。
+- `POST /api/opencode-client/session` 的 `sessionUrl` 增加路由级回归测试，锁定 v2 形状
+  `/server/<base64url>/session/<id>`（v1 形状会 "Unrecognised route!"）。
+- `docs/subagent-seam.md` 更正：工具返回的是文本（含子代理名/session id/深链），不是
+  `{ childId, name }` 对象。
+
 ### Docs
 
 - README 两版、`docs/TOOLS.zh.md`（工具计数 28→29）、两份 ARCHITECTURE、`docs/subagent-seam.md`、
