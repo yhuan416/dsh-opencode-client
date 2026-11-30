@@ -164,7 +164,7 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-28 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+29 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
@@ -204,6 +204,11 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   会话 id。prompt 为 `{text, files}`，`agent`/`model` 作为会话状态应用。新建会话的标题从任务派生
   （`dsh delegate: <首行摘要>`，有长度上限），也可用 `title=` 显式指定，并行派遣的会话在
   OpenCode 会话列表与看板上可区分。
+- **异步委派** — 工具 `opencode_delegate` 把远端 agent 作为 dsh 原生子代理发起，立即返回：子代理
+  在后台跑，完成时 dsh 投递完成通知（空闲会话会被唤醒），同一条消息里的多个调用并发执行。
+  `server=` 每次显式选机——一个工具服务任意多台远端，不自动路由、不需要每台一行工具行。它是一次性
+  的，不接受 `agent`/`model`/`schema`/附件（这些用 `opencode_subagent`）；之后可用
+  `opencode_prompt(session=)` 继续那个远端会话。
 - **回合制续聊** — `opencode_prompt` 向已有远端会话发一条消息（默认 fire-and-forget，
   `wait=true` 则阻塞等本轮结束）；用 `opencode_messages`/`opencode_progress` 读回复，再发下一条。
   远端会话可跨 dsh 回合长期存活。
@@ -433,7 +438,7 @@ session 运行生命周期（`lib/session-run.js`）：同一套建会话、交�
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：28 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告

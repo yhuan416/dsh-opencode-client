@@ -196,6 +196,12 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   and `agent`/`model` are applied as session state. A new session is titled from the task
   (`dsh delegate: <first line>`, capped) or an explicit `title=`, so parallel delegations stay
   distinguishable in OpenCode's list and on the board.
+- **Async delegation** — tool `opencode_delegate` starts the remote agent as a native dsh
+  subagent and returns immediately: the child runs in the background, dsh delivers the completion
+  notice (waking an idle session), and several calls in one message run concurrently. Pick the
+  machine per call with `server=` — one tool, any number of remotes, no auto-routing and no
+  per-server tool rows. It is one-shot and takes no `agent`/`model`/`schema`/attachments (use
+  `opencode_subagent` for those); `opencode_prompt(session=...)` continues the remote session later.
 - **Turn-by-turn continuation** — `opencode_prompt` sends one message to an existing remote session
   (fire-and-forget by default, `wait=true` to block); read the reply with
   `opencode_messages`/`opencode_progress` and send the next message. This keeps a remote worker
@@ -459,7 +465,7 @@ generic completion. With multiple servers, `opencode-auto` routes each child (se
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：28 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting

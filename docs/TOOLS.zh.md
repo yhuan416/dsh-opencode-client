@@ -1,6 +1,6 @@
 # 工具总览 — dsh-opencode-client
 
-本插件的 28 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
+本插件的 29 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
 `ctx.tools.register(defineTool(...))` 注册，工具名统一以 `opencode_*` 开头。本文按主题列出每个
 工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；以源码为准，不包含未实现的工具。
 可用性与行为差异；以源码为准，不包含未实现的工具。
@@ -36,6 +36,7 @@
 | 工具 | 用途 | 关键参数 | 类型 | 远端 API（OpenCode 2） | 备注 |
 |---|---|---|---|---|---|
 | `opencode_subagent` | 把任务委派给远端 OpenCode：新建会话或 `session=` 续用，等待本轮结束并返回最终答案 + 会话 id | `task`（必填）、`directory`、`server`、`session`、`title`、`agent`、`model`、`schema`、`files` | 可变（会创建会话并驱动远端 agent） | `POST /session`（body 带 `location.directory`、`agent`、`model`）+ `POST /session/{id}/prompt` | 提示词为 `{text, files:[{uri,name}]}`，agent/model 是会话级状态（新建时写入；续聊时发送前写入）；v2 的 `model` 可写 `provider/model#variant` 选择推理档。新建会话标题默认从任务首行派生（`dsh delegate: <摘要>`，去 Markdown、48 字符上限），`title=` 可显式覆盖，让并行派遣的会话在列表/看板可区分  |
+| `opencode_delegate` | **异步委派**：把任务作为 dsh 原生子代理发起，立即返回、不阻塞本回合；完成时 dsh 投递完成通知（空闲会话被唤醒），同一消息内多个调用并行执行。`server=` 每次显式选机，一个工具服务任意多台远端 | `task`（必填）、`server`、`directory`、`label`、`name` | 可变（创建远端会话并驱动 agent） | 走 `ctx.subagents.startActivation`（provider `opencode-<server>`）→ `POST /session` + `/prompt`；完成后远端会话可在看板 / `opencode_sessions` 查看 | 一次性、不支持 `agent`/`model`/`schema`/附件与 `send_message`（这些用阻塞版 `opencode_subagent`）；返回远端会话 id（= 激活的 childId），可用 `opencode_prompt(session=)` 续聊；需要宿主加载 `dsh-subagent`（web profile 默认有） |
 | `opencode_prompt` | 向已有远端会话发一条消息；默认 fire-and-forget，`wait=true` 阻塞本轮并返回最终文本 | `server`、`session`（必填）、`message`（必填）、`wait`、`agent`、`model`、`directory` | 可变 | `POST /session/{id}/prompt` | `agent`/`model` 在 v2 通过 `POST /session/{id}/agent`、`/session/{id}/model` 写为会话状态（持续影响后续轮次），`wait=true` 依据 `session.execution.*` + `idle` 消息判定完成  |
 | `opencode_progress` | 查看运行中远端任务与**后台任务**的实时进度：当前工具/步骤、后台命令与已跑时长、输出 tail | `server`（省略=全部） | 只读 | SSE 进度缓存 + `GET /session/active` + `GET /experimental/job`（后台 job） | 兜底状态端点用 `/session/active`；后台任务来自 `/experimental/job`。  |
 | `opencode_abort` | 中止运行中的远端会话；等待中的委派会以 abort 错误返回而不是挂起 | `server`、`session`（必填） | 可变 | `POST /session/{id}/interrupt`（响应 `{interrupted}`） | 远端以 `interrupted` 结束；等待中的委派返回 abort 错误。  |
@@ -91,7 +92,8 @@
 
 1. **发现**：`opencode_sessions` 找到目标会话；`opencode_agents` / `opencode_models` 选定
    agent 与模型（v2 上 agent 以 `id` 为准，工具会自动把 `name` 解析成 `id`）。
-2. **委派**：`opencode_subagent` 带 `task`（可加 `agent`/`model`/`schema`/`files`）执行，记下返回
+2. **委派**：`opencode_subagent` 带 `task`（可加 `agent`/`model`/`schema`/`files`）执行并等结果，
+   或 `opencode_delegate` 以 dsh 原生子代理异步发起（`server=` 选机、完成通知自动回来），记下返回
    的 `session` id。
 3. **观察**：任务运行期间用 `opencode_progress` 看当前工具与 tail；需要停止时从另一个会话调用
    `opencode_abort`（v2 走 `/interrupt`）。

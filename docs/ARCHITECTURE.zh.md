@@ -26,6 +26,7 @@ dsh web 宿主进程
 │   │                            syncPrompt/asyncPrompt
 │   ├── lib/session-run.js       共享生命周期：ensureSession、prepareTurn、trackRun、sendSessionMessage、abortRemote
 │   ├── lib/run.js               opencode_subagent 委派（session= 续用、schema）
+│   ├── lib/activation.js       opencode_delegate：按调用选 provider + 原生 dsh 子代理 activation
 │   ├── lib/provider.js          原生 dsh subagent provider（外部后端）
 │   ├── lib/interactions.js      远端 permission/form → dsh approval / userQuestions
 │   ├── lib/sse.js               每台 server 的 SSE（/api/event）；progress、idle 监听、events 环形缓冲
@@ -37,7 +38,7 @@ dsh web 宿主进程
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
 │   ├── lib/routes.js            /api/opencode-client/* 宿主 HTTP 路由
-│   └── lib/tools.js             28 个面向模型的 opencode_* 工具
+│   └── lib/tools.js             29 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
 远端机器
@@ -103,6 +104,14 @@ opencode_subagent / 原生 subagent
 原生 provider（`lib/provider.js`）实现 dsh 的进程外接缝
 （`start → {id, result, dispose}`），并复用与 `opencode_subagent` 工具完全相同的生命周期。
 详见 `docs/subagent-seam.md`。
+
+异步派遣（`lib/activation.js`，工具 `opencode_delegate`）直接调 dsh 原生的
+`ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery: 'parent' })`：
+工具在 activation 发布后立即返回，子代理树、catalog、完成通知与空闲会话唤醒都交给 dsh 运行时。
+provider 按调用选择（`server` → `opencode-<id>`），一个工具服务任意多台远端：不需要每台一行
+工具行，也不做自动路由。外部 provider 一次性（无 `send_message`），返回的 `childId` 就是远端会话
+id，之后可用 `opencode_prompt(session=)` 续聊；`agent`/`model`/`schema`/附件仍走阻塞版
+`opencode_subagent`。
 
 ### SSE 管道
 

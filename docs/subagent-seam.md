@@ -186,4 +186,18 @@ abort path (task runs sleep 120):
 started: ses_e5047bbedffePCUY... | dispose+result took 0.0s | stopReason: aborted
 ```
 
+## 异步派遣工具（`opencode_delegate`）
+
+插件自己的 `opencode_delegate` 不依赖 profile 里的 `@deepseek-ai/dsh-tool-subagent` 工具行，而是直接
+调用 `ctx.subagents.startActivation({ provider: 'opencode-<server>', label, prompt, parent, signal,
+delivery: 'parent' })`，因此 provider 可以**按调用选择**（`server` 参数）：一个工具服务任意多台远端，
+既不需要自动路由，也不需要每台一行工具行。
+
+- 工具在 activation 发布后立即返回 `{ childId, name }`，`childId` 就是远端会话 id；子代理树、catalog
+  （`mode: external`）、完成通知与空闲父级唤醒都由 dsh 运行时负责；
+- 外部后端一次性：不支持 `send_message`/冷恢复；`agent`/`model`/`schema`/附件继续用阻塞版
+  `opencode_subagent`；之后可用 `opencode_prompt(session=)` 继续远端会话；
+- 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
+  超过声明能力的请求会被运行时以 `UNSUPPORTED_CAPABILITY` 拒绝。
+
 [![](https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

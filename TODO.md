@@ -152,6 +152,10 @@
   + `lastError`，终身 `connects`/`attempts` 只作诊断；200 后存活不足 3 s 算失败，连续失败到阈值进
   `failed` 终态并给原因，设置页可手动重试（`POST /api/opencode-client/sse/retry`）。原因：终身计数被
   UI 当告警会永久钉住；「200 后立刻断开」的假健康重连会掩盖真实故障、计数每 1.5 s 涨一次。
+- **异步派遣对接 subagent provider seam（1.3.0）**：新增 `opencode_delegate`，按调用选
+  `provider: opencode-<server>` 并调 `ctx.subagents.startActivation(delivery: 'parent')`，完成通知/
+  空闲唤醒/子代理树交给 dsh；单工具、无自动路由、无每台工具行。jobs seam 留给长命令/构建类
+  （未来 `opencode_shell` 的后台模式），两者语义不同不互相替代。
 - **委派会话标题从任务派生（1.2.1，2026-11-30）**：`dsh delegate: <任务首行摘要>`（`title=` 可覆盖），
   原生 provider 用 `<label> · <摘要>`（label 已含任务时不重复）。原因：固定标题让并行派遣与历史会话
   无法区分，按标题搜索也找不到。
