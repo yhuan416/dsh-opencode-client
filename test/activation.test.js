@@ -79,6 +79,14 @@ test('honours an explicit label, name and directory', async function () {
   assert.match(text, /started dsh subagent http-audit/)
 })
 
+test('requires an explicit server when several are configured', async function () {
+  const subagents = makeSubagents()
+  const start = makeStart([{ id: 'n100' }, { id: 'e5' }], subagents)
+  const text = await start({ task: 'x' }, makeExec())
+  assert.equal(subagents.started.length, 0)
+  assert.match(text, /server is required when several servers are configured \(configured: n100, e5\)/)
+})
+
 test('defaults to the first server when only one is configured', async function () {
   const subagents = makeSubagents({ providers: ['opencode-only'] })
   await makeStart([{ id: 'only' }], subagents)({ task: 'do it' }, makeExec())
