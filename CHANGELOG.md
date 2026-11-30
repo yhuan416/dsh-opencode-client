@@ -3,8 +3,9 @@
 ### Added
 
 - **委派台账**（`lib/ledger.js`）：进程内有界环形缓冲（默认 200 行），两条委派路径
-  （原生 `opencode-<id>` provider 与 `opencode_subagent` 工具）各记一行——server、任务、目录、模型、
-  开始/结束时间、耗时、状态（ok / failed / aborted / running）与失败原因；**建会话就失败**也留痕。
+  （原生 `opencode-<id>` provider 与 `opencode_subagent` 工具）各记一行——server、任务、目录、模型
+  （工具路径显式 `model=` 时记为 `provider/model`，provider 路径无显式模型时为空）、开始/结束时间、耗时、
+  状态（ok / failed / aborted / running）与失败原因；**建会话就失败**也留痕。
   读取入口：`GET /api/opencode-client/delegations`（`?limit=&server=&status=`，`DELETE` 清空）、
   只读工具 `opencode_delegations`、设置页「委派台账」卡片（汇总 + 最近 5 条）。
 - **失败原因带身份**：`session.execution.failed` 的 `{name,message,data}` 不再被压成一句
@@ -25,12 +26,14 @@
 
 ### Changed
 
-- **结构化输出校验补齐**：`opencode_subagent` 的 `schema` 从「只查 required」扩展到
-  `type`（含类型数组）/ `required` / `properties` / `items` / `enum`（递归）；未建模的关键字放行，
-  避免因 caller 用了新关键字而误杀合法结果。
-- abort 与 `finish=length|content-filter` 在台账里分别记成 `aborted` / `max-tokens` / `refusal`，
-  与原生 provider 的 `stopReason` 口径一致；工具路径这两种异常结束会给台账行补一条原因
-  （`reply hit the token limit` / `blocked by the content filter`），避免出现「失败但没原因」。
+- **结构化输出校验补齐**：`opencode_subagent` 的 `schema` 从「只查 required」扩展；宿主提供
+  `@deepseek-ai/dsh-tools` 时直接用它的 `validateJsonSchemaValue`（覆盖 `const` / `additionalProperties` /
+  `oneOf` 等 dsh 强制子集），否则回落到本地子集（`type`（含数组）/`required`/`properties`/`items`/`enum`，
+  未建模关键字放行）。两条路都只在「schema 明确要求」时生效。
+- abort 与 `finish=length|content-filter|error` 在台账里分别记成 `aborted` / `max-tokens` / `refusal` /
+  `error`，与原生 provider 的 `stopReason` 口径一致；工具路径这些异常结束会给台账行补一条原因
+  （`reply hit the token limit` / `blocked by the content filter` / 远端 `error.name`+`message`），
+  避免出现「失败但没原因」。`finish=error` 不再被当成成功返回部分文本。
 
 ### Fixed
 
@@ -44,6 +47,13 @@
 - **阻塞委派超时/取消后远端仍在烧 token（P1）**：`opencode_subagent` 在超时或调用方取消时现在会
   `abortRemote` 中止远端 run，并在错误里带上 `(remote session <id>[, aborted])`；之前只返回
   `opencode: timeout`，既没中止远端也拿不回会话 id。
+
+- **发版前评审修复**：合并时丢失的 `opencode_subagent title=` 参数与 `opencode_board`「当前状态 + 原因」
+  健康行已恢复；阻塞委派把 `finish=error` 记成成功的问题已修正（台账/工具口径与 provider 一致）；
+  provider 的 `error` 结束现在带 `diagnostic`；**`/probe` 只对确认可用的 v2 server 报成功**（缺密码 / v1 /
+  HTML / 后续 `/info` 失败都返回 `ok:false` + 原因）；`dsh-tools` 解析失败会 `logger.warn` 列出尝试过的
+  anchor；`usageBySession` 在 `session.deleted` 时清理；台账默认上限统一为 200；工具数文档、seam 版本标注、
+  README 流程图计数同步到 30。
 
 ### Tests
 
@@ -67,14 +77,16 @@
   超限分别报 `opencode.timeout` / `opencode.response_too_large`，不再无限缓冲。
 - **SSE 分帧容忍 CRLF / CR**：原来只 `indexOf('\n\n')`，CRLF 流会"连着但一个事件都收不到"（静默失效）。
   现在按 SSE 规范识别 CRLF / CR / LF 组成的空行（含跨 chunk 被打断的终止符），并把帧内行尾归一化。
-- **SSE 解析缓冲上限 1 MiB**：永不发空行的流会让 `sse.buffer` 一直增长（而心跳还在重置看门狗，看起来始终健康）；
-  超过上限即丢弃缓冲、记 `frame-overflow` 并重连。
+- **SSE 解析缓冲上限 16 MiB（对齐 OpenCode 客户端）**：永不发空行的流会让 `sse.buffer` 一直增长（而心跳还在
+  重置看门狗，看起来始终健康）。上限取 OpenCode 客户端自己的 `maxSseEventBytes`（16 MiB）——`session.text.ended`
+  与 `session.tool.success` 带完整文本/工具输出，单个合法事件就可能上兆。**超限只丢弃该帧并跳到下一个帧边界**，
+  不再销毁流、也不计入重连预算，其它会话的事件照常接收。
 
 ### Tests
 
 - 新增 `test/transport.test.js`（6 项）：scheme → transport/缺省端口、非 http(s) 拒绝、headers 之后断流、
   响应体积上限、慢滴流的绝对超时、正常路径回归。
-- `test/sse.test.js` 追加 2 项：CRLF 分帧、1 MiB 缓冲上限（超限丢弃并重连）。
+- `test/sse.test.js` 追加 3 项：CRLF 分帧、CR-only 分帧、超限丢帧后流继续（后续事件仍能收到）。
 
 ### Docs
 

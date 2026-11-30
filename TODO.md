@@ -25,8 +25,8 @@
       `type` / `required` / `properties` / `items` / `enum`
 - [x] **单次 run 的 tokens / 成本**：SSE 累加 `step.ended` 的 `{tokens, cost}`，台账按 run 差值记账
       （未报价模型显示 `unpriced` 而不是 `$0`）
-- [x] **父子委派关系**：行上记录 `parent`（provider 取 `request.parent.sessionId`、工具取
-      `exec.agent.sessionId`）；跨层扇出的完整树聚合仍未做
+- [x] **父子委派关系**：行上记录 `parent`（provider 取 `request.parent.id`、工具取
+      `exec.agent.id`——dsh `Agent` 的身份就是 `id`）；跨层扇出的完整树聚合仍未做
 - [x] **`outputSchema` 能力**：provider 广告 `outputSchema: true`，schema 走 prompt 约束 + 本地校验，
       成功返回 `SubagentResult.structured`
 - [ ] **`agentOptions` 能力**：`subagentModelMap` → workflow 的 `agent(...,{provider,model})`；
@@ -183,8 +183,11 @@
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 
-来源：对 `58f8a51`（v1.3.0）master 的完整 review（4 路并行审查 + 逐条复核）。已修：1.3.1 修掉 `https://` 静默降级、raw 断流不 settle、raw 无绝对超时/体积上限、SSE 只认 LF-LF 且缓冲无上限；
-1.4.0 修掉看板假 idle（`collectStatus` 吞失败）、`/usage` 缓存键与 SWR 无界增长、阻塞委派超时不中止远端。
+来源：对 `58f8a51`（v1.3.0）master 的完整 review（4 路并行审查 + 逐条复核）。已修：1.3.1 修掉 `https://` 静默降级、raw 断流不 settle、raw 无绝对超时/体积上限、SSE 只认 LF-LF；
+1.4.0 修掉看板假 idle（`collectStatus` 吞失败）、`/usage` 缓存键与 SWR 无界增长、阻塞委派超时不中止远端；
+**发版前评审**又修掉：SSE 大帧误伤（上限对齐 16 MiB 且只丢帧不拆流）、`title=` / board 健康行合并回退、
+阻塞委派 `finish=error` 记成成功、`outputSchema` 校验改用 dsh `validateJsonSchemaValue`、
+`/probe` 假成功、provider `error` 无 diagnostic、`dsh-tools` 解析失败无告警。
 以下**尚未修**，按严重度排列，每条带验收标准。
 
 ### P2
@@ -193,23 +196,19 @@
   的显式拒绝策略冲突）。验收：多 server 时未知/缺省 `server` 返回明确错误，不执行、不写入任何远端。
 - [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
   默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
-- [ ] **远端 `finish=error` 丢 diagnostic**（`lib/provider.js` 只给 max-tokens/refusal 写 diagnostic）。
-  验收：完成通知里带远端失败原因（截断到 4096 字节）。
 - [ ] **client 失败态永远 loading**（`lib/client.js` 的 `fetch().catch(function () {})`；`asyncSlot` 的 error
   文案没有调用方）。验收：`/board` 返回 500 时显示失败文案 + 重试。
 - [ ] **看板内容去重失效**（`lib/client.js` `boardWatch.set` 序列化整包，而 `/board` 每次带新的 `at`）。
   验收：仅 `at` 变化时不触发 listener 重渲染。
-- [ ] **`dsh-tools` 解析失败 → 29 个工具静默消失**（`lib/index.js` 无 else；`dshToolsAttempts` 无人读）。
-  验收：解析失败时 `logger.warn` 列出尝试过的 anchor。
 - [ ] **参数必填性没进 schema**（`lib/tools.js` 无 `required: true`，而 dsh DSL 支持且内置工具在用）。
   验收：`task`/`session`/`command`/`path` 等在 schema 里 required，缺参在入口被拒。
-- [ ] **`/probe` 对不可用 server 报成功**（`lib/routes.js`；没密码时 `lib/http.js` 直接记 v1 且不发请求）。
-  验收：缺密码 / v1 / HTML 响应的 probe 返回 `ok:false` 并给出原因。
 - [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。
   验收：页面关闭/请求断开时 `/usage`、`/board` 的远端请求被中止。
 
 ### P3
 
+- [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
+  无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
 - [ ] `opencode_tools`、`opencode_share` 在 OpenCode 2 上永远失败：不再注册（或按版本 gate），同步工具数文档。
 - [ ] client 模块级 `setInterval` / `visibilitychange` / `<style>` 无 disposer（HMR/禁用后旧 bundle 仍在跑）。
 - [ ] `lib/client.js` 两组同名 `insightBarsSkeleton` / `insightActivitySkeleton` 声明，前一份是死代码（会布局跳变）。

@@ -63,3 +63,18 @@ test('matchesSchema supports a type list and nested objects', () => {
   assert.equal(matchesSchema(null, { type: ['string', 'null'] }), true)
   assert.equal(matchesSchema(5, { type: ['string', 'null'] }), false)
 })
+
+test('an injected validator (dsh validateJsonSchemaValue) is authoritative', function () {
+  const schema = { type: 'object', properties: { word: { const: 'pong' } }, additionalProperties: false }
+  const value = '{"word":"ping","junk":true}'
+
+  // The local subset would accept this value; the host validator must not.
+  assert.notEqual(matchesSchema(JSON.parse(value), schema), false, 'the local fallback does not model const/additionalProperties')
+  assert.deepEqual(parseStructured(value, schema), JSON.parse(value), 'without a validator the fallback accepts it')
+  assert.equal(parseStructured(value, schema, function () { return ['"value.word" must be "pong"'] }), undefined)
+  assert.deepEqual(parseStructured(value, schema, function () { return [] }), JSON.parse(value))
+
+  // A throwing validator (schema the host cannot represent) falls back to the
+  // local subset instead of failing the turn.
+  assert.deepEqual(parseStructured(value, schema, function () { throw new Error('boom') }), JSON.parse(value))
+})

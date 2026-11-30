@@ -53,7 +53,7 @@
 | **② workflow 引擎后端**：`workflow(script)` 里的 `agent(prompt, opts)` | `workflow-ptc` 的 `provider` 配置（默认 `spawn`）决定所有 `agent()` 子代理跑在哪个后端；可改成 `opencode-server-a` | ⚙️ 配置级可用（未切换） | `opts.schema` 需 `outputSchema`；`opts.provider/model`（LLM 路由覆盖）需 `agentOptions`；并发上限 `maxConcurrentAgents`（默认 ≤16）、`maxTotalAgents`（默认 1000） |
 | **③ 本插件自有 delegate 工具** `opencode_subagent` | seam 之外：一次性/续聊、agent/model/schema/附件、`opencode_prompt` 续聊、`opencode_progress` 进度 | ✅ 已启用 | 无（插件自管） |
 
-> workflow 后端是**配置级**深度集成：`workflow-ptc` 在 profile 的 agent 工具组里默认 `provider: spawn`（本地子代理），把它改成 `provider: opencode-server-a` 后，workflow 脚本里每个 `agent()` 都会变成远端 opencode 会话（`cwd` 经插件的 `pathMap` 映射）。代价：远端并发/成本/延迟；脚本里 `agent(prompt, {schema})` 已可用（provider 自 1.3.0 起广告 `outputSchema`），`{provider,model}` 仍待 `agentOptions`。
+> workflow 后端是**配置级**深度集成：`workflow-ptc` 在 profile 的 agent 工具组里默认 `provider: spawn`（本地子代理），把它改成 `provider: opencode-server-a` 后，workflow 脚本里每个 `agent()` 都会变成远端 opencode 会话（`cwd` 经插件的 `pathMap` 映射）。代价：远端并发/成本/延迟；脚本里 `agent(prompt, {schema})` 已可用（provider 自 1.4.0 起广告 `outputSchema`），`{provider,model}` 仍待 `agentOptions`。
 
 ---
 
@@ -82,7 +82,7 @@
 
 ## 3. 差距分析（按 capability）
 
-### 3.1 `outputSchema`：**已实现（1.3.0）**
+### 3.1 `outputSchema`：**已实现（1.4.0）**
 
 seam 允许外部后端自行用"prompt 约束 + 本地校验"满足 schema：请求带 `outputSchema` 时在 prompt 追加"只返回 JSON"，解析后用本地 JSON Schema 子集校验，成功则 `result.structured = value`；失败返回 `stopReason: 'error'` + diagnostic（seam 明确允许"请求了 schema 也不保证 structured"）。
 
@@ -132,7 +132,7 @@ seam 的 `agentOptions = {provider, model, reasoningEffort, maxTokens}`，来源
 
 `dsh-agent-team` 只认 `mode === "continuable"` 的本地子代理（`listDescendants` 过滤），外部后端进不了 team。需要"队友"能力时只能选本地 provider（spawn/fork）。
 
-### 3.7 生命周期事件：**已用委派台账替代（1.3.0）**
+### 3.7 生命周期事件：**已用委派台账替代（1.4.0）**
 
 `subagent/start` / `subagent/end` 带 `runId/provider/parentSessionId/id/local/stopReason/lastAssistantMessage`。插件没有订阅它，而是在两条委派路径（原生 provider、`opencode_subagent`）直接记账到 `lib/ledger.js`：每次 run 一行（含结算后的历史、失败身份、tokens/成本、父会话），读取入口为 `opencode_delegations` / `GET /api/opencode-client/delegations` / 设置页卡片。跨层「子代理树」聚合仍未做——台账只记直接的父会话 id。
 
@@ -155,10 +155,10 @@ dsh 的 `interrupt(user|ancestor)` 最终走 `dispose`/`signal`；插件 `dispos
 | 优先级 | 内容 | 代码点 | 风险 |
 |---|---|---|---|
 | **P1（0.3.0，已完成）** | `stopReason` 保真映射（`finish=length→max-tokens`、`content-filter→refusal`、`error→error`） | `lib/delegate.js`、`lib/provider.js` | 低：纯本地映射 |
-| **P2（1.3.0，已完成一半）** | ✅ `outputSchema: true` + 结构化校验（打通 workflow 的 `agent(...,{schema})`）；⬜ `subagentModelMap` + `agentOptions: true` + 工具行 `modelSelection: true`（打通 `agent(...,{provider,model})`）；`maxTokens` 明确拒绝 | `lib/config.js`、`lib/provider.js`、`lib/structured.js`、profile 配置 | 中：需维护映射；schema 不满足按 seam 语义返回 error |
+| **P2（1.4.0，已完成一半）** | ✅ `outputSchema: true` + 结构化校验（打通 workflow 的 `agent(...,{schema})`）；⬜ `subagentModelMap` + `agentOptions: true` + 工具行 `modelSelection: true`（打通 `agent(...,{provider,model})`）；`maxTokens` 明确拒绝 | `lib/config.js`、`lib/provider.js`、`lib/structured.js`、profile 配置 | 中：需维护映射；schema 不满足按 seam 语义返回 error |
 | **P3（0.3.0，已完成）** | `opencode-auto` 路由 provider：directory → sticky → least-busy → round-robin，start 失败换台；工具行 `opencode_subagent_auto` | `lib/routing.js`、`lib/provider.js`、`lib/index.js`、`test/routing.test.js` | 中：多 server 时默认开启；续聊不路由 |
 | **P2.5（配置级，无代码）** | 把 `workflow-ptc.provider` 切到 `opencode-<id>`（或 `opencode-auto`），让 workflow 编排跑在远端 opencode | profile patch（agent 工具组内嵌套条目） | 中高：远端并发/成本/延迟、cwd 映射需确认 |
-| **P3（1.3.0，已完成）** | 远端 run 的历史与结算视图：委派台账（不订阅事件，两条委派路径直接记账） | `lib/ledger.js`、`lib/routes.js`、`lib/client.js` | 低 |
+| **P3（1.4.0，已完成）** | 远端 run 的历史与结算视图：委派台账（不订阅事件，两条委派路径直接记账） | `lib/ledger.js`、`lib/routes.js`、`lib/client.js` | 低 |
 | **不做** | `prepareContinuable`、`agentPreset`、`depthLimit`、team teammate、外部 `send_message` | — | seam 语义不支持 |
 
 验证方式：`test/provider.test.js`（假 server 驱动 prompt/完成/abort，断言 `result.output/structured/stopReason/dispose` 幂等）；真机用 `opencode_subagent_n100` + 一个"故意超 token/结构化 JSON"的任务做 e2e。

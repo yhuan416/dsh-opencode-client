@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { addStepUsage, diffUsage, emptyUsage, hasUsage, snapshotUsage, usageOf } from '../lib/run-usage.js'
+import { addStepUsage, deleteSessionUsage, diffUsage, emptyUsage, hasUsage, snapshotUsage, usageOf } from '../lib/run-usage.js'
 
 test('step.ended payloads accumulate tokens, cost and steps on the server', function () {
   const server = {}
@@ -73,4 +73,16 @@ test('the same step.ended payload does not leak into another run on the same ses
   const secondRun = snapshotUsage(server, 'ses_1')
   assert.equal(diffUsage(firstRun, secondRun).tokens.input, 5)
   assert.equal(diffUsage(firstRun, secondRun).steps, 1)
+})
+
+test('deleteSessionUsage forgets one session without touching the others', function () {
+  const server = { id: 's1' }
+  addStepUsage(server, 'ses_keep', { tokens: { input: 5 }, cost: 0.1 })
+  addStepUsage(server, 'ses_drop', { tokens: { input: 7 }, cost: 0.2 })
+  assert.equal(server.usageBySession.size, 2)
+
+  deleteSessionUsage(server, 'ses_drop')
+  assert.equal(server.usageBySession.size, 1)
+  assert.equal(server.usageBySession.has('ses_drop'), false)
+  assert.equal(usageOf(server, 'ses_keep').tokens.input, 5, 'another session is untouched')
 })

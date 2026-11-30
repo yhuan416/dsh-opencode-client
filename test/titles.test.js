@@ -189,3 +189,30 @@ test('provider: the routing suffix survives a title that has to be clipped', fun
   assert.ok(title.endsWith(' @server-with-a-long-id'), 'failover attribution must not be clipped')
   assert.ok(title.length <= 120)
 })
+
+test('opencode_subagent: the explicit title= reaches the delegate options', async function () {
+  const { registerTools } = await import('../lib/tools.js')
+  const captured = []
+  const definitions = []
+  const noop = function () { return Promise.resolve('') }
+  const base = {
+    servers: [{ id: 'only' }],
+    dshTools: { defineTool: function (definition) { return definition } },
+    toolsService: { register: function (definition) { definitions.push(definition); return function () {} } },
+    effect: function (register) { const dispose = register(); return function () { if (typeof dispose === 'function') dispose() } },
+    delegate: function (target, directory, task, session, opts) {
+      captured.push({ target: target, opts: opts })
+      return Promise.resolve({ sessionId: 'ses_title', text: 'ok' })
+    },
+  }
+  registerTools(new Proxy(base, {
+    get: function (target, key) { return key in target ? target[key] : noop },
+  }))
+  const tool = definitions.find(function (definition) { return definition.name === 'opencode_subagent' })
+  assert.ok(tool !== undefined, 'opencode_subagent must be registered')
+  assert.equal(Object.hasOwn(tool.parameters, 'title'), true, 'title= must stay in the tool schema')
+
+  await tool.execute({ task: 'do it', title: '  Custom Title  ' }, { agent: { id: 'p' } })
+  assert.equal(captured.length, 1)
+  assert.equal(captured[0].opts.title, 'Custom Title', 'title= must not be dropped by the handler')
+})

@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stopReasonFor, sessionOutputBlocks, applyOutputSchema } from '../lib/provider.js'
+import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic } from '../lib/provider.js'
 import { extractAssistant } from '../lib/delegate.js'
 
 test('extractAssistant keeps finish and error from v1 and v2 messages', function () {
@@ -80,4 +80,16 @@ test('applyOutputSchema returns the value, or the failure the parent must see', 
   assert.match(applyOutputSchema('pong', schema).error, /did not match the requested schema/)
   assert.match(applyOutputSchema('{"word":"ping"}', schema).error, /did not match/)
   assert.match(applyOutputSchema('{"word":7}', schema).error, /did not match/)
+})
+
+test('turnDiagnostic keeps the remote error identity for an errored turn', function () {
+  const errored = { finish: 'error', error: { name: 'ProviderAuthError', message: 'invalid api key', data: { code: 'provider_auth' } } }
+  const diagnostic = turnDiagnostic(errored, 'error')
+  assert.match(diagnostic, /ProviderAuthError/)
+  assert.match(diagnostic, /invalid api key/)
+  assert.match(turnDiagnostic({ finish: 'error' }, 'error'), /finish=error/)
+  assert.match(turnDiagnostic({ finish: 'length' }, 'max-tokens'), /finish=length/)
+  assert.match(turnDiagnostic({ finish: 'content-filter' }, 'refusal'), /finish=content-filter/)
+  assert.equal(turnDiagnostic({ finish: 'stop' }, 'completed'), undefined)
+  assert.equal(turnDiagnostic({ finish: 'error', error: { message: 'x'.repeat(9000) } }, 'error').length <= 4096, true, 'the diagnostic is bounded')
 })

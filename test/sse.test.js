@@ -660,6 +660,37 @@ test('health: a half-open stream is detected by the heartbeat watchdog', async f
   }
 })
 
+test('v2: CR-only framing (SSE spec) parses the same events as LF', async function () {
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') {
+      replyJson(response, 200, { version: '2.3.0', pid: 1, urls: [], paths: { tmp: '/tmp' } })
+      return
+    }
+    if (request.url === '/api/event') {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      response.write(': heartbeat\r\r')
+      stream = response
+      return
+    }
+    replyJson(response, 404, { _tag: 'NotFoundError' })
+  })
+  const events = createStream()
+  const server = makeServer({ id: 'cr', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'open' && stream !== undefined })
+    const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
+    const succeeded = { id: 'evt_cr', created: 1, type: 'session.execution.succeeded', data: { sessionID: SES } }
+    stream.write('data: ' + JSON.stringify(succeeded) + '\r\r')
+    assert.equal(await idle, 'succeeded')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
 test('v2: CRLF and mixed line endings frame the same events as LF', async function () {
   let stream
   const fake = await startServer(function (request, response) {
@@ -696,16 +727,20 @@ test('v2: CRLF and mixed line endings frame the same events as LF', async functi
   }
 })
 
-test('health: a frame that never ends stops at the buffer ceiling instead of growing forever', async function () {
+test('health: an oversized frame is dropped without killing the stream', async function () {
+  let stream
   let eventRequests = 0
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/event') {
       eventRequests += 1
       response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
       if (eventRequests === 1) {
-        // One huge "frame" with no blank line at all: a non-SSE body or a broken
-        // proxy. The parser must give up and reconnect instead of buffering it.
-        response.write('data: ' + 'x'.repeat(1024 * 1024 + 32))
+        response.write(': heartbeat\n\n')
+        // A frame larger than the (test-narrowed) ceiling, without its blank
+        // line yet: the parser drops it and keeps skipping until the real frame
+        // end, instead of tearing the whole stream down for every session.
+        response.write('data: ' + 'x'.repeat(64 * 1024 + 32))
+        stream = response
       } else {
         response.write(': heartbeat\n\n')
       }
@@ -713,15 +748,21 @@ test('health: a frame that never ends stops at the buffer ceiling instead of gro
     }
     replyJson(response, 404, {})
   })
-  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, maxAttempts: 3, connectTimeoutMs: 500 })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, maxAttempts: 3, connectTimeoutMs: 500, maxBufferBytes: 32 * 1024 })
   const server = makeServer({ id: 'flood', url: fake.url, apiVersion: '2' })
   let dispose
   try {
     dispose = events.subscribeEvents(server)
-    await waitFor(function () { return server.sse.lastErrorCode === 'frame-overflow' }, 4000)
-    assert.match(server.sse.lastError, /buffer exceeded/)
-    // It dropped the buffer and reconnected instead of holding a megabyte open.
-    await waitFor(function () { return eventRequests >= 2 }, 2000)
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.droppedFrames === 1 }, 4000)
+    assert.equal(server.sse.state, 'open', 'dropping a frame must not close the stream')
+    assert.equal(eventRequests, 1, 'no reconnect was needed')
+
+    // The oversized frame's own terminator ends the skip; the next event parses.
+    const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
+    stream.write('\n\n')
+    writeEvent(stream, { id: 'evt_after', created: 2, type: 'session.execution.succeeded', data: { sessionID: SES } })
+    assert.equal(await idle, 'succeeded')
+    assert.equal(server.sse.droppedFrames, 1, 'the following frame is not dropped')
   } finally {
     if (dispose !== undefined) dispose()
     await fake.close()

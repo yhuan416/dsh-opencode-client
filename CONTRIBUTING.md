@@ -68,7 +68,7 @@ private server, reproduce it with a minimal local server or redact the details.
 | `lib/routes.js` | `/api/opencode-client/*` host routes |
 | `lib/sessions.js` | sessions, messages, stats, pending, attribution |
 | `lib/insights.js` | 7/30-day insights and 30-day activity |
-| `lib/tools.js` | the 28 `opencode_*` model tools |
+| `lib/tools.js` | the 30 `opencode_*` model tools |
 | `lib/provider.js`, `lib/session-run.js` | native dsh subagent backend |
 | `lib/workspace.js`, `lib/manage.js`, `lib/catalog.js` | workspace, session management, catalogs |
 | `test/` | offline tests; `scripts/e2e-live.mjs` is the live check |
