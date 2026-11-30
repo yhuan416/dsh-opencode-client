@@ -5,8 +5,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { apiPath, describeApiVersion, ensureApiVersion, OpenCodeError, opencodeRequest, resetApiVersion } from '../lib/http.js'
+import { apiPath, describeApiVersion, ensureApiVersion, OpenCodeError, opencodeRequest, readJsonBody, resetApiVersion } from '../lib/http.js'
 import { normalizeApiVersion, normalizeServers } from '../lib/config.js'
+import { withInvalidBody } from '../lib/routes.js'
 
 const BASIC = 'Basic ' + Buffer.from('opencode:secret').toString('base64')
 
@@ -474,4 +475,13 @@ test('describeApiVersion renders a diagnosable one-liner', function () {
   assert.equal(describeApiVersion({ version: '2', reason: 'probe-ok', status: 200 }), 'v2 (probe-ok, status 200)')
   assert.equal(describeApiVersion({ version: '1', reason: 'missing-password' }), 'v1 (missing-password)')
   assert.equal(describeApiVersion(undefined), 'unknown')
+})
+
+test('readJsonBody rejects malformed JSON and withInvalidBody answers 400', async function () {
+  const bad = function () { return { json: function () { return Promise.reject(new Error('not json')) } } }
+  await assert.rejects(readJsonBody(bad()), function (error) { return error.status === 400 })
+  const [guarded] = withInvalidBody([{ path: '/x', fetch: function () { return readJsonBody(bad()) } }])
+  const response = await guarded.fetch({})
+  assert.equal(response.status, 400)
+  assert.deepEqual(await response.json(), { ok: false, error: 'invalid body' })
 })

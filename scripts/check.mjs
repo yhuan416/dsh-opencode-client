@@ -221,6 +221,10 @@ assert.doesNotMatch(clientSource, /正在采集会话状态…/)
 // key, immutable past days, single-flight stats, and a startup warmer.
 const routesSource = readFileSync(new URL('../lib/routes.js', import.meta.url), 'utf8')
 assert.match(routesSource, /swrCache\.serve\(/)
+// Issue #98 E2: a disconnected browser request must abort the remote work it
+// started instead of letting /usage and /board finish their full scans.
+assert.match(routesSource, /board\.refreshAll\(\{ signal: signal \}\)/)
+assert.match(routesSource, /collectStats\(server, \{ from: from, signal: signal \}\)/)
 const sessionsSource = readFileSync(new URL('../lib/sessions.js', import.meta.url), 'utf8')
 assert.match(sessionsSource, /statsInflight/)
 const insightsSource = readFileSync(new URL('../lib/insights.js', import.meta.url), 'utf8')

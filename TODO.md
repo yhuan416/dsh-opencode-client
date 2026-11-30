@@ -192,10 +192,6 @@
 
 ### P2
 
-- [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
-  默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
-- [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。
-  验收：页面关闭/请求断开时 `/usage`、`/board` 的远端请求被中止。
 
 ### P3
 
@@ -205,6 +201,15 @@
   标题计数不跟随。验收：过滤后计数只统计选中 server（或标题标注「全局」）。
 - [ ] **`opencode_delegate` 自带 `pickServer`**，与 `lib/server-select.js` 语义相同但文案不同
   （空列表时 `configured: ` vs `configured: (none)`）。验收：复用 selectServer，避免后续漂移。
+- [ ] **wait lock 只覆盖 `asyncPrompt`**：`runCommand` / `initSession` / `syncPrompt` 直接调 `waitAssistant`，
+  仍可与它并发等待同一 session。验收：把锁下沉到 `waitAssistant`，并处理「prompt 已发出但锁获取失败」的回滚。
+- [ ] **SSE completion 事件不校验 baseline**：迟到的上一轮 `failed`/`interrupted` 事件可能结算本轮。
+  验收：事件带 turn/message 标识后再结算（依赖上游协议或本地 turn id 关联）。
+- [ ] **`collectServer` / `collectStats` single-flight 不合并 signal**：带 signal 的一方 abort 会让共享
+  promise 的并发调用方一起失败（abort 结果不写缓存，但调用方会看到失败）。验收：per-caller signal 或
+  refcount 设计。
+- [ ] **`prepareTurn` 的 agent/model 切换非原子**：agent 成功、model 失败会留下已切换状态。
+  验收：先校验/后切换，或失败时回滚 agent。
 - [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
   无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
 - [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、
@@ -215,7 +220,3 @@
 - [ ] `lib/client.js` 两组同名 `insightBarsSkeleton` / `insightActivitySkeleton` 声明，前一份是死代码（会布局跳变）。
 - [ ] skills 扫描 abort 后旧链仍置 `setSkillsLoading(false)`（切窗口后假空态）。
 - [ ] README 两版 UI 描述与实现不符（overlay /「全屏」vs 面板内视图 + 返回/↗）。
-- [ ] 续聊 turn 完成判定：`captureTurnBaseline` 失败返回 `''`，同 session 并发 prompt 会互配（`lib/delegate.js`）。
-- [ ] `abortedSessions` 标记粘性（无等待者时无人清理 → 下一次 prompt 假报 aborted，`lib/sessions.js`）。
-- [ ] `prepareTurn` 失败被吞（`lib/session-run.js` `.catch(function () {})` → agent/model 切换失败仍报成功）。
-- [ ] `readJsonBody` 吞非法 JSON（`lib/http.js`）→ 各路由 `invalid body` 分支不可达；改为 400。

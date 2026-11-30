@@ -281,8 +281,9 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   并在插件日志打 warn。所有请求都会记入**权限诊断**：`/board` 的 server 对象带 `permissions`
   （次数 / 用户批准 / 自动放行 / 拒绝 / 挂起 + 最近 20 条 action/resources），看板远端卡显示
   「权限 N · 自动 M」（有自动放行时告警色）——「远端没问」与「问了被静默批准」因此可以区分。
-- **提问桥接** — 工具发起的运行（有 agent 在作用域）会把远端提问转发到 dsh 用户提问 UI；
-  没有 dsh run 的会话（例如你自己在 OpenCode TUI / Web 里开的）提问默认**挂起**，进入看板
+- **提问桥接** — 工具发起且**有 dsh agent 在作用域**的运行会把远端提问转发到 dsh 用户提问 UI；
+  没有 agent 的 run（HTTP `/delegate` 路径）或没有 dsh run 的会话（例如你自己在 OpenCode TUI / Web
+  里开的）提问默认**挂起**，进入看板
   「需要你」并触发通知，等你到会话里回答；`question: reject` 供无人值守部署显式跳过（直接
   dismiss）。提问是带类型字段（string / number / integer / boolean / multiselect）的 form。
   **多客户端共享同一个 OpenCode server 时**，谁先看到 form 谁就能回答/dismiss：请让所有 dsh

@@ -134,6 +134,8 @@ test('provider applies opencodeSelection agent/model/title to the remote session
     if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
     if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: 'ses_prov_1', title: 'x', location: { directory: '/tmp' } } })
     if (request.path === '/api/session/ses_prov_1/prompt') { promptSeen.resolve(); return jsonReply(response, { data: {} }) }
+    // The completion baseline reads the previous idle message before prompting.
+    if (request.path === '/api/session/ses_prov_1/message') return jsonReply(response, { data: [] })
     return jsonReply(response, { _tag: 'NotFoundError' }, 404)
   })
   const servers = normalizeServers([{ id: 'sel', url: fake.url, password: 'secret', apiVersion: '2' }])

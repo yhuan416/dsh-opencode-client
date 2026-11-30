@@ -291,8 +291,9 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   was auto-approved), so "the remote never asked" and "it asked and was answered silently" are no
   longer indistinguishable.
 - **Question bridging** — remote questions are forwarded to dsh's user-question UI for
-  tool-initiated runs (an agent is in scope). A session dsh did not start (for example one you
-  opened in the OpenCode TUI/Web) keeps its question **pending** by default: it shows up in the
+  tool-initiated runs that have a dsh agent. A run with no agent in scope (the HTTP `/delegate`
+  path) or a session dsh did not start (for example one you opened in the OpenCode TUI/Web) keeps
+  its question **pending** by default: it shows up in the
   board's "needs you" row, triggers the attention notification, and waits for you to answer in the
   session; `question: reject` opts an unattended deployment into dismissing it. Questions are
   forms with typed fields (string / number / integer / boolean / multiselect).
