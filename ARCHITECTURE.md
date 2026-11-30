@@ -27,6 +27,8 @@ dsh web host process
 │   │                            syncPrompt/asyncPrompt
 │   ├── lib/session-run.js       shared lifecycle: ensureSession, prepareTurn, trackRun, sendSessionMessage, abortRemote
 │   ├── lib/run.js               opencode_subagent delegation (session= continuation, schema)
+│   ├── lib/activation.js       opencode_delegate: per-call provider + native dsh subagent activation
+│   ├── lib/links.js            OpenCode web-UI deep links (/server/<base64url>/session/<id>) for tool results and notices
 │   ├── lib/provider.js          native dsh subagent provider (external backend)
 │   ├── lib/interactions.js      remote permission/form → dsh approval / userQuestions
 │   ├── lib/sse.js               per-server SSE (/api/event); progress, idle listeners, events ring
@@ -42,7 +44,7 @@ dsh web host process
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
 │   ├── lib/routes.js            /api/opencode-client/* host HTTP routes
-│   └── lib/tools.js             28 model-facing opencode_* tools
+│   └── lib/tools.js             29 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
 remote machines
@@ -138,6 +140,16 @@ opencode_subagent / native subagent
 The native provider (`lib/provider.js`) implements the dsh out-of-process seam
 (`start → {id, result, dispose}`) and reuses exactly the same lifecycle as the
 `opencode_subagent` tool. See `docs/subagent-seam.md`.
+
+Async delegation (`lib/activation.js`, tool `opencode_delegate`) calls the host's
+native `ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery: 'parent' })`:
+the tool returns once the activation is published, and the dsh runtime owns the
+subagent tree, catalog entry, completion notice and idle-parent wake-up. The
+provider is chosen per call (`server` → `opencode-<id>`), so one tool serves any
+number of remotes — no per-server tool rows and no auto-routing. External
+providers are one-shot (no `send_message`); the returned `childId` is the remote
+session id, so `opencode_prompt(session=)` continues it later, while
+`agent`/`model`/`schema`/attachments stay on the blocking `opencode_subagent`.
 
 ### SSE pipeline
 

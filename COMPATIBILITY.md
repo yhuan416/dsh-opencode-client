@@ -3,8 +3,12 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.2.1`** (2026-11-30, annotated tag `v1.2.1`): the SSE health model reports the
-event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
+**Current release: `1.3.0`** (2026-11-30, annotated tag `v1.3.0`): adds `opencode_delegate`, which
+starts a remote OpenCode session as a native dsh subagent through `ctx.subagents.startActivation` —
+per-call `server` selection (one tool for any number of remotes, no routing and no per-server tool
+rows), dsh-owned completion notice / idle wake-up, and one-shot semantics (continue the remote session
+later with `opencode_prompt(session=)`); `agent`/`model`/`schema`/attachments stay on the blocking
+`opencode_subagent`. `1.2.1` reworked the SSE health model: the event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
 instead of a permanent lifetime reconnect badge — a 200 that dies young is a failure, transient probe
 failures back off instead of being cached as "v1", connect/heartbeat watchdogs detect black-holed and
 half-open streams, and manual retry is de-duplicated. Delegated sessions are titled from the task
@@ -34,8 +38,10 @@ Declared in `package.json`:
 "engines": { "node": ">=22", "dsh": ">=0.2.1-rc.2" }
 ```
 
-- **Verified against**: dsh `0.2.2-rc.5` (current runtime), with `0.2.1-rc.2` still exercised by the
-  offline suite.
+- **Verified against**: dsh `0.2.2-rc.5` (current runtime, including a live `opencode_delegate` round-trip
+  on a real OpenCode 2 server), with `0.2.1-rc.2` still exercised by the offline suite — but its
+  `startActivation` path there is a mock runtime, so the live round-trip above is the evidence for the
+  delegate tool.
 - **Minimum declared**: `0.2.1-rc.2`. dsh 0.1.x is **not supported** (untested).
 - The range has no upper bound because the seam surface below has been stable across 0.2.x;
   if a future dsh breaks it, the plugin manager's version-exemption mechanism is the escape hatch.
@@ -43,7 +49,11 @@ Declared in `package.json`:
   `engines.dsh` (or, when absent, whose dsh peer ranges) do not admit the running version. The base
   loader only reads the fields declaratively, so this is a management-surface gate, not a runtime check.
 
-dsh integration points used (each must exist for the plugin to load):
+dsh integration points used. The server-side rows are load-required: a host missing one of the
+`ctx.*` services / slot APIs will not activate the plugin. The two **subagent activation seams**
+(`startActivation`, `getProvider`) are *capability* seams: without them the plugin still loads, and
+only `opencode_delegate` reports an explicit error (the provider rows, board and other tools keep
+working).
 
 | Seam | Used for |
 |---|---|
@@ -57,7 +67,9 @@ dsh integration points used (each must exist for the plugin to load):
 | host `apply(ctx, config)`, `ctx.effect`, `ctx.inject`, `ctx.logger` | plugin lifecycle |
 | `ctx.connection.fetch.register(route)` | `/api/opencode-client/*` routes |
 | `ctx.tools.register(defineTool(...))` (from `@deepseek-ai/dsh-tools`) | model-facing tools |
-| `ctx.subagents.registerProvider(provider)` | native subagent provider `opencode-<id>` |
+| `ctx.subagents.registerProvider(provider)` | native subagent provider `opencode-<id>` (plus the routed `opencode-auto`) |
+| `ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery })` | `opencode_delegate` publishes one external child per call; the returned `childId` is the remote session id |
+| `ctx.subagents.getProvider(name)` | pre-flight check that the per-server provider name is registered instead of an opaque runtime error |
 | `ctx.approval.request(...)` | remote permission → dsh approval card |
 | `ctx.userQuestions.ask(...)` | remote question → dsh user-question UI |
 | client bundle `window.__ModuleLoader__`, `ctx.slots.inject("plugins.detail.section")` | plugin page section |

@@ -144,6 +144,16 @@ test('sessionTitle: label + prompt excerpt, no duplicate when the label carries 
   assert.ok(bounded.length <= 120)
 })
 
+test('sessionTitle: clipped label and clipped excerpt do not duplicate the task', function () {
+  const label = 'Reply with exactly: OK. Do not create, modify, or delete anything else.'
+  const title = sessionTitle(label, label + '\nAlso stay in /tmp.', '')
+  assert.ok(!title.includes(' · '), 'the same task must not appear twice after clipping: ' + title)
+  assert.equal(title.split('Reply with exactly: OK.').length, 2, 'the label text appears exactly once')
+  // The shorter label is a prefix of the longer task: still one occurrence.
+  const prefixed = sessionTitle('Fix parser', 'Fix parser ' + 'x'.repeat(80), '')
+  assert.ok(!prefixed.includes(' · '), prefixed)
+})
+
 test('delegate: a new session is titled from the task, not a constant', async function () {
   const created = await delegateWith('Implement the retry budget\nDetails follow.')
   assert.equal(created.title, 'dsh delegate: Implement the retry budget')

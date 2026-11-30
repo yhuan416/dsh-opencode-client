@@ -1,3 +1,46 @@
+## 1.3.0 (2026-11-30) — [delegate] 远端异步派遣：`opencode_delegate`
+
+### Added
+
+- **`opencode_delegate`：把远端 OpenCode 会话作为 dsh 原生子代理异步发起**。新增 `lib/activation.js`，
+  工具直接调用 dsh 的 `ctx.subagents.startActivation({ provider: 'opencode-<server>', label, prompt,
+  parent, signal, delivery: 'parent' })`：activation 发布后**立即返回**，子代理树、catalog、完成通知与
+  空闲父级唤醒全部由 dsh 运行时负责；同一条消息里的多个调用并发执行（`isConcurrencySafe`）。
+  - `server=` 每次显式选机：一个工具服务任意多台远端，**不做自动路由**，也不需要每台一行
+    `@deepseek-ai/dsh-tool-subagent` 工具行；返回的 `childId` 就是远端会话 id，完成通知里带子代理名
+    与最终答案，之后可用 `opencode_prompt(session=)` 继续该远端会话。
+  - 外部 provider 是一次性的：不支持 `send_message`/冷恢复；`agent`/`model`/`schema`/附件继续用阻塞版
+    `opencode_subagent`（seam 的 `agentOptions` 是 dsh 的 LLM 路由，不能当作远端 agent/model 选择器）。
+  - 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
+    超出声明能力的请求由运行时以 `UNSUPPORTED_CAPABILITY` 拒绝；宿主缺少 `ctx.subagents` 时工具返回
+    明确报错而不是假装开始。
+- **远端会话深链**：`opencode_delegate` 的立即返回与（默认开启的）完成通知里带 OpenCode Web UI 深链
+  `/server/<base64url(base)>/session/<id>`，并提供 `sessionLink: false` 关闭通知里那行 provenance。
+  背景：dsh 子智能体列表把 `mode: 'external'` 的行渲染为**不可点击**（外部子任务没有本地 dsh 会话，
+  上游 `dsh-client-ui-subagent` 里 `if (external) return` + `aria-disabled`），所以链接与插件看板卡片
+  才是打开远端会话的入口。新增 `lib/links.js`（`webSessionUrl`/`sessionLinkLine`）；顺带修正
+  `POST /api/opencode-client/session` 返回的 `sessionUrl`——它原来是 v1 形状 `/session/<id>`，在
+  OpenCode 2 Web UI 会报 "Unrecognised route!"。
+
+### Fixed
+
+- **委派会话标题重复**：label（60 字）与任务摘要（56 字）都带 `…`，截断位置不同时原来的双向
+  `indexOf` 永不命中，同一任务在标题里出现两遍；改为比较去掉省略号后的核再判断包含关系。
+- 完成通知/工具返回的 provenance 行里，server id 与 session id 只放行 `[A-Za-z0-9_.-]`，其余
+  percent-encode：远端返回带 `]`/换行的 id 不会破坏 Markdown 或拆行；`opencode_delegate` 返回文本里的
+  `(remote session …)` 与 `session="…"` 提示同样只在 id 安全时插值（其余仅保留深链的编码形式）。
+- `opencode_delegate` 拒绝 seam 保留名 `lead`（运行时本就会拒，这里提前给明确错误）；调用时实时解析
+  `ctx.subagents`，不再缓存注入引用（HMR/重载后不会用旧服务）。
+- `POST /api/opencode-client/session` 的 `sessionUrl` 增加路由级回归测试，锁定 v2 形状
+  `/server/<base64url>/session/<id>`（v1 形状会 "Unrecognised route!"）。
+- `docs/subagent-seam.md` 更正：工具返回的是文本（含子代理名/session id/深链），不是
+  `{ childId, name }` 对象。
+
+### Docs
+
+- README 两版、`docs/TOOLS.zh.md`（工具计数 28→29）、两份 ARCHITECTURE、`docs/subagent-seam.md`、
+  `TODO.md` 决策记录同步；`COMPATIBILITY.md` 当前版本更新到 1.3.0。
+
 ## 1.2.1 (2026-11-30) — [core] 重连告警与委派会话标题
 
 两处使用反馈的修复：行为可见但不改接口。SSE 健康从「终身计数」改为「当前状态 + 原因」，
