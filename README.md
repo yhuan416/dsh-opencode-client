@@ -152,7 +152,7 @@ More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHI
 
 ## Features
 
-29 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
+30 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
 same tool names. **OpenCode 2 is the only supported generation**: v1 was frozen in 0.7.2 and
 removed in **1.0.0**; a v1 server is rejected at the transport with an actionable error ([policy](COMPATIBILITY.md#v1-policy-removed)).
 
@@ -193,7 +193,19 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Delegation** — tool `opencode_subagent` (new session, or continue with `session=`; optional
   `agent`, `model` and prompt-enforced `schema`); uses `session.prompt` + message polling with a
   blocking wait, and returns the final answer plus the session id. The prompt is `{text, files}`
-  and `agent`/`model` are applied as session state.
+  and `agent`/`model` are applied as session state. A new session is titled from the task
+  (`dsh delegate: <first line>`, capped) or an explicit `title=`, so parallel delegations stay
+  distinguishable in OpenCode's list and on the board.
+- **Async delegation** — tool `opencode_delegate` starts the remote agent as a native dsh
+  subagent and returns immediately: the child runs in the background, dsh delivers the completion
+  notice (waking an idle session), and several calls in one message run concurrently. Pick the
+  machine per call with `server=` — one tool, any number of remotes, no auto-routing and no
+  per-server tool rows. It is one-shot and takes no `agent`/`model`/`schema`/attachments (use
+  `opencode_subagent` for those); `opencode_prompt(session=...)` continues the remote session later.
+  The tool result and the completion notice carry an OpenCode web-UI deep link
+  (`/server/<base64url>/session/<id>`) — the dsh subagent list renders `mode: external` rows as
+  unclickable (no local dsh session), so the link and the plugin board are the ways to open the
+  remote session; `sessionLink: false` removes the provenance line from notices.
 - **Turn-by-turn continuation** — `opencode_prompt` sends one message to an existing remote session
   (fire-and-forget by default, `wait=true` to block); read the reply with
   `opencode_messages`/`opencode_progress` and send the next message. This keeps a remote worker
@@ -213,7 +225,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 ### Sessions & messages
 
 - **Server configuration** — `servers: [{ id, label?, url, password?, directory? }]`, with optional
-  per-server default `agent` and `model`.
+  per-server default `agent` and `model`. `url` accepts `http://` and `https://`; the scheme picks the
+  transport (`https` is real TLS, default port 443, never a plaintext fallback).
 - **Discovery** — `GET /api/opencode-client/list` (server health, projects, sessions grouped by
   directory; the directory comes from `location.directory`).
 - **Session listing** — tool `opencode_sessions` + `GET /api/opencode-client/sessions`; rows include
@@ -330,8 +343,10 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   keep the last known version. 更新 hands registry installations (an npm install counts as one) to
   DSH's own update flow; a path-linked checkout opens the release page and shows a copyable
   `git -C <dir> pull --ff-only`; git installs (plugin market) update through the release page / market.
-- **Fleet health (0.8.0)** — the board and settings page show API-version drift, probe failure reasons
-  and SSE reconnect counts.
+- **Fleet health (0.8.0, reworked in 1.2.1)** — the board and settings page show API-version drift
+  and probe failure reasons, plus the event stream's *current* state (reconnecting / stopped, with
+  the last error). Lifetime reconnect counts are diagnostics only: a stream that recovered once is
+  healthy and shows no warning.
 - **Entry points** — the left sidebar `OpenCode` entry opens the board; server rows and board cards
   open the embedded UI. There is no session-header button or right-sidebar tab anymore.
 
@@ -385,6 +400,7 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
     question: ignore             # ignore (default: keep pending on the board + notify) | reject (dismiss, unattended)
     pathMap:                     # only when local and remote path layouts differ
       - { from: /home/user, to: /home/user }
+    sessionLink: true            # provenance line (server + remote session + web link) in completion notices (default on)
     routing:                     # multi-server subagent dispatch (default: on when servers > 1)
       providerName: opencode-auto
       policy: [directory, sticky, least-busy, round-robin]
@@ -426,7 +442,7 @@ same machine. When more than one server is configured the plugin also registers 
 
 A start that fails before the run is published (unreachable, 5xx, timeout) falls through to the
 next candidate when `failover: true`; the chosen server is appended to the session title
-(`dsh subagent: <label> @server-a`) and logged. Expose it as a tool row:
+(`dsh subagent: <label> · <task excerpt> @server-a`) and logged. Expose it as a tool row:
 
 ```yaml
 - insert:
@@ -451,7 +467,7 @@ mapping, and the applied optimizations (parent-agent attribution, event-driven w
 idempotent dispose). Both `opencode_subagent` and the native provider share one
 session-run lifecycle (`lib/session-run.js`): same session creation, interaction
 tracking, async prompt + SSE completion wait and abort handling. Native subagent sessions are
-titled `dsh subagent: <label>` so they are identifiable in the plugin page (which now
+titled `dsh subagent: <label> · <task excerpt>` so they are identifiable in the plugin page (which now
 also shows session ids and the active tool of running servers). The provider reports
 `stopReason` faithfully — `finish=length` becomes `max-tokens` and `content-filter` becomes
 `refusal`, so dsh's settlement notice says "ran out of room" / "declined the task" instead of a
@@ -461,7 +477,7 @@ generic completion. With multiple servers, `opencode-auto` routes each child (se
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：30 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting

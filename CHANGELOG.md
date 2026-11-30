@@ -1,4 +1,4 @@
-## 1.3.0 (unreleased) — [delegate] 委派台账与失败原因
+## 1.4.0 (2026-11-30) — [delegate] 委派台账与失败原因
 
 ### Added
 
@@ -31,6 +31,126 @@
 - abort 与 `finish=length|content-filter` 在台账里分别记成 `aborted` / `max-tokens` / `refusal`，
   与原生 provider 的 `stopReason` 口径一致；工具路径这两种异常结束会给台账行补一条原因
   （`reply hit the token limit` / `blocked by the content filter`），避免出现「失败但没原因」。
+
+## 1.3.1 (2026-11-30) — [core] 传输层修复：https 不再降级、断流/超时/体积、SSE 分帧
+
+### Fixed
+
+- **`https://` 远端不再被静默降级为明文 HTTP**（安全问题）：`lib/http.js` / `lib/sse.js` 之前固定用 `node:http`
+  且缺省端口写死 80，于是 `https://host` 会把 Basic 密码以**明文**发往 :80，`https://host:4096` 则明文打 TLS 端口
+  直接失败。现在按 URL scheme 选 `node:https` / `node:http`（缺省端口 443 / 80），其它 scheme 明确报
+  `opencode.invalid_url`（"only http:// and https:// are supported"），不再有静默降级。
+- **响应中途断流不再挂死请求**：`requestRaw` 只监听 `data` / `end`，headers 之后 socket 被 reset 时 promise
+  永不 settle（调用方路由挂起、缓冲泄漏、无诊断）。现在 response 的 `error` / `aborted` 与 request 的错误一起
+  走"只 settle 一次"的收口，统一以 `opencode.network` 拒绝。
+- **raw 通道补绝对超时与响应体积上限**：socket `timeout` 只能发现"没有数据"，慢速滴流可以无限续命。现在每次 raw
+  请求有 120 s 绝对 deadline（`absoluteTimeoutMs` 可覆盖）与 8 MiB 体积上限（`maxBodyBytes` 可覆盖），
+  超限分别报 `opencode.timeout` / `opencode.response_too_large`，不再无限缓冲。
+- **SSE 分帧容忍 CRLF / CR**：原来只 `indexOf('\n\n')`，CRLF 流会"连着但一个事件都收不到"（静默失效）。
+  现在按 SSE 规范识别 CRLF / CR / LF 组成的空行（含跨 chunk 被打断的终止符），并把帧内行尾归一化。
+- **SSE 解析缓冲上限 1 MiB**：永不发空行的流会让 `sse.buffer` 一直增长（而心跳还在重置看门狗，看起来始终健康）；
+  超过上限即丢弃缓冲、记 `frame-overflow` 并重连。
+
+### Tests
+
+- 新增 `test/transport.test.js`（6 项）：scheme → transport/缺省端口、非 http(s) 拒绝、headers 之后断流、
+  响应体积上限、慢滴流的绝对超时、正常路径回归。
+- `test/sse.test.js` 追加 2 项：CRLF 分帧、1 MiB 缓冲上限（超限丢弃并重连）。
+
+### Docs
+
+- `TODO.md` 新增「§8 修复清单（2026-11-30 master review）」：本轮修掉的归入 CHANGELOG，其余按严重度带验收标准留档。
+- `README.md` / `COMPATIBILITY.md`：明确 `url` 支持 `http://` 与 `https://`（按 scheme 走 TLS）。
+
+## 1.3.0 (2026-11-30) — [delegate] 远端异步派遣：`opencode_delegate`
+
+### Added
+
+- **`opencode_delegate`：把远端 OpenCode 会话作为 dsh 原生子代理异步发起**。新增 `lib/activation.js`，
+  工具直接调用 dsh 的 `ctx.subagents.startActivation({ provider: 'opencode-<server>', label, prompt,
+  parent, signal, delivery: 'parent' })`：activation 发布后**立即返回**，子代理树、catalog、完成通知与
+  空闲父级唤醒全部由 dsh 运行时负责；同一条消息里的多个调用并发执行（`isConcurrencySafe`）。
+  - `server=` 每次显式选机：一个工具服务任意多台远端，**不做自动路由**，也不需要每台一行
+    `@deepseek-ai/dsh-tool-subagent` 工具行；返回的 `childId` 就是远端会话 id，完成通知里带子代理名
+    与最终答案，之后可用 `opencode_prompt(session=)` 继续该远端会话。
+  - 外部 provider 是一次性的：不支持 `send_message`/冷恢复；`agent`/`model`/`schema`/附件继续用阻塞版
+    `opencode_subagent`（seam 的 `agentOptions` 是 dsh 的 LLM 路由，不能当作远端 agent/model 选择器）。
+  - 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
+    超出声明能力的请求由运行时以 `UNSUPPORTED_CAPABILITY` 拒绝；宿主缺少 `ctx.subagents` 时工具返回
+    明确报错而不是假装开始。
+- **远端会话深链**：`opencode_delegate` 的立即返回与（默认开启的）完成通知里带 OpenCode Web UI 深链
+  `/server/<base64url(base)>/session/<id>`，并提供 `sessionLink: false` 关闭通知里那行 provenance。
+  背景：dsh 子智能体列表把 `mode: 'external'` 的行渲染为**不可点击**（外部子任务没有本地 dsh 会话，
+  上游 `dsh-client-ui-subagent` 里 `if (external) return` + `aria-disabled`），所以链接与插件看板卡片
+  才是打开远端会话的入口。新增 `lib/links.js`（`webSessionUrl`/`sessionLinkLine`）；顺带修正
+  `POST /api/opencode-client/session` 返回的 `sessionUrl`——它原来是 v1 形状 `/session/<id>`，在
+  OpenCode 2 Web UI 会报 "Unrecognised route!"。
+
+### Fixed
+
+- **委派会话标题重复**：label（60 字）与任务摘要（56 字）都带 `…`，截断位置不同时原来的双向
+  `indexOf` 永不命中，同一任务在标题里出现两遍；改为比较去掉省略号后的核再判断包含关系。
+- 完成通知/工具返回的 provenance 行里，server id 与 session id 只放行 `[A-Za-z0-9_.-]`，其余
+  percent-encode：远端返回带 `]`/换行的 id 不会破坏 Markdown 或拆行；`opencode_delegate` 返回文本里的
+  `(remote session …)` 与 `session="…"` 提示同样只在 id 安全时插值（其余仅保留深链的编码形式）。
+- `opencode_delegate` 拒绝 seam 保留名 `lead`（运行时本就会拒，这里提前给明确错误）；调用时实时解析
+  `ctx.subagents`，不再缓存注入引用（HMR/重载后不会用旧服务）。
+- `POST /api/opencode-client/session` 的 `sessionUrl` 增加路由级回归测试，锁定 v2 形状
+  `/server/<base64url>/session/<id>`（v1 形状会 "Unrecognised route!"）。
+- `docs/subagent-seam.md` 更正：工具返回的是文本（含子代理名/session id/深链），不是
+  `{ childId, name }` 对象。
+
+### Docs
+
+- README 两版、`docs/TOOLS.zh.md`（工具计数 28→29）、两份 ARCHITECTURE、`docs/subagent-seam.md`、
+  `TODO.md` 决策记录同步；`COMPATIBILITY.md` 当前版本更新到 1.3.0。
+
+## 1.2.1 (2026-11-30) — [core] 重连告警与委派会话标题
+
+两处使用反馈的修复：行为可见但不改接口。SSE 健康从「终身计数」改为「当前状态 + 原因」，
+委派会话的标题从常量改为任务摘要。
+
+### Fixed
+
+- **重连告警不再永远挂在看板上**（反馈：「重连告警无法消除」）：`connects` 是终身计数、
+  `attempts` 只在成功打开时归零，于是任何一次抖动（笔记本睡眠、网络切换、opencode 重启、
+  代理断流）都会让看板 server 卡的琥珀色「重连 N 次」、设置页的「重连过 N 次」以及
+  `opencode_board` 的 `health:` 行留到插件进程重启；更糟的是服务端 200 后立即断开时，每次
+  重连都被当成成功，计数每 1.5 s 涨一次且 `attempts` 永远是 0。现在：
+  - 健康用 `state`（`connecting|open|reconnecting|failed`）+ `lastError` 表达；看板与设置页只在
+    「正在重连」「已停止重连」「最近 10 分钟刚恢复」时提示，流稳定后提示自动消失；
+  - 200 后存活不足 3 s 视为失败（走退避、计入失败连击），不再算一次「成功重连」；
+  - 连续失败 20 次（默认指数退避累计约 8 分钟）或达到 `giveUpMs`（默认 10 分钟）后进入 `failed`
+    终态并给出原因；401/403/404 立即终态，不再空转。设置页提供「重连」按钮
+    （`POST /api/opencode-client/sse/retry`，会重新探测版本）；
+  - **探测瞬断不再被缓存成 v1**：网络不可达/超时/网关错误属于瞬态，不写入 `versionProbe`，
+    按退避重试并保留真实错误；只有 v1、凭据被拒、HTML/non-JSON 这类确定性答案才终态。
+    文案也按原因区分（密码、web UI 端口、v1 升级）；
+  - **连接超时与心跳看门狗**：10s 内不返回响应头视为连接超时；连上后 40s 无任何数据
+    （OpenCode 每 ~15s 发 `: heartbeat`）判定半开并重连，不再把没有数据的流当健康；
+  - **重连去重**：generation 覆盖探测/握手/数据回调；探测在途时手动重连直接拒绝（路由 409），
+    双击不会留下两条事件流；未知 server id 返回 400 而不是静默重连默认远端，disposed 返回 409；
+  - **按 server 隔离探测失败**：`collectAgents` 把 `ensureApiVersion` 的 rejection 并入 per-server
+    `errors`，一台不可达不再让整个 agents 列表失败；`/agents`、`/seen` 路由补 rejection 分支
+    （后者返回 502 而不是把异常抛给宿主）。
+  - **探测瞬态失败 8 s 负缓存**：既不污染版本判定，也不让看板/工具在超时故障下每次都重等满探测
+    超时；`/api/info` 404 时用 v1 的 `/global/health` 兜底识别真实 v1（报「需升级」），403 视为
+    凭据问题终态。
+  - **SSE 解析缓冲跨连接清空**：断流残留的半帧不会再和下一条流的第一条事件拼在一起丢事件。
+  - 设置页对 409 `already reconnecting` 显示「正在重连，请稍候…」，不再说「重连失败」。
+  - 正常断开时不再显示编造的「重连中·第 1 次」；显式 `title=` 与派生标题共用归一化/限长，
+    原生 provider 截断标题时保留 ` @server-id` 后缀；只有标记的行（`#`、`1)`）不再被当成任务标题。
+  - `opencode_board` 的 `health:` 行同步为当前状态 + 原因，不再每次向模型复述历史重连次数。
+- **委派会话标题可区分**（反馈：「派遣的 subagent 会话名称固定」）：`opencode_subagent` 新建会话的
+  标题从固定 `dsh delegate` 改为 `dsh delegate: <任务首行摘要>`（去 Markdown 噪音、折叠空白、
+  48 字符上限）；新增可选 `title=` 显式覆盖（HTTP `POST /delegate` 同样支持）；原生 provider 的
+  `dsh subagent: <label>` 在 label 未包含任务时追加摘要。并行派遣的一批会话现在能在会话列表、
+  看板卡片、完成 toast 与 `opencode_sessions` 搜索里区分开。
+
+### Docs
+
+- README 两版、`docs/TOOLS.zh.md`、`docs/ARCHITECTURE.zh.md`、`docs/subagent-seam.md` 同步上述语义；
+  `TODO.md` §6 记录两条决策（健康看当前状态、标题从任务派生）。
 
 ## 1.2.0 (2026-11-28) — [packaging] npm 成为主安装通道
 

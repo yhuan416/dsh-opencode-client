@@ -606,14 +606,19 @@ test('server-scoped routes resolve a server instead of throwing ReferenceError',
   assert.match((await other.json()).error, /server and session required/)
 })
 
-test('GET /board reports probe reason and SSE reconnect health', async function () {
+test('GET /board reports probe reason and current SSE health, not lifetime counts', async function () {
   const { createRoutes } = await import('../lib/routes.js')
   const { createObservation } = await import('../lib/observation.js')
   const observation = createObservation()
+  const now = Date.now()
   const server = {
     id: 'old', label: 'old opencode', url: 'http://127.0.0.1:4096', detectedVersion: '1',
     versionProbe: { version: '1', reason: 'missing-password', at: 1700000000000, detail: undefined },
-    sse: { state: 'open', attempts: 0, connects: 4, openedAt: 1700000001000 },
+    sse: {
+      state: 'open', attempts: 0, connects: 4, openedAt: 1700000001000,
+      healthySince: now - 60000, lastError: undefined, reconnectAt: undefined,
+      recentReconnectUntil: undefined, failedAt: undefined,
+    },
   }
   const routes = createRoutes({
     servers: [server],
@@ -629,5 +634,121 @@ test('GET /board reports probe reason and SSE reconnect health', async function 
   assert.equal(row.probe.at, 1700000000000)
   assert.equal(row.sse.state, 'open')
   assert.equal(row.sse.attempts, 0)
-  assert.equal(row.sse.connects, 4, 'connects > 1 means the stream had to reconnect')
+  assert.equal(row.sse.connects, 4, 'lifetime healthy opens stay available as diagnostics')
+  assert.equal(row.sse.recentReconnect, false, 'a healthy stream shows no reconnect warning')
+  assert.equal(row.sse.retryable, false)
+  assert.equal(row.sse.healthySince, now - 60000)
+})
+
+test('GET /board exposes a failed stream reason and marks it retryable', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const server = {
+    id: 'dead', label: 'dead opencode', url: 'http://127.0.0.1:4096', detectedVersion: '2',
+    versionProbe: { version: '2', reason: 'probe-ok', at: 1700000000000, detail: '2.4.2' },
+    sse: {
+      state: 'failed', attempts: 3, connects: 0, openedAt: undefined,
+      lastError: 'event stream rejected with HTTP 401 (check the password)', lastErrorCode: 'unauthorized', lastErrorAt: 1700000002000,
+      failedAt: 1700000002000, retry: function () { this.retried = true },
+    },
+  }
+  const routes = createRoutes({
+    servers: [server],
+    delegate: {},
+    observation: observation,
+    board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return { version: '2.4.2', state: 'online', groups: 0 } } },
+  })
+  const boardRoute = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/board' })
+  const row = (await (await boardRoute.fetch({ url: '/api/opencode-client/board' })).json()).servers[0]
+  assert.equal(row.sse.state, 'failed')
+  assert.equal(row.sse.retryable, true)
+  assert.equal(row.sse.lastErrorCode, 'unauthorized')
+  assert.match(row.sse.lastError, /HTTP 401/)
+
+  // POST /sse/retry clears the terminal state through the same stream object.
+  const retryRoute = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/sse/retry' })
+  const response = await retryRoute.fetch({ url: '/api/opencode-client/sse/retry', json: function () { return Promise.resolve({ server: 'dead' }) } })
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.equal(body.ok, true)
+  assert.equal(body.server, 'dead')
+  assert.equal(server.sse.retried, true)
+})
+
+test('POST /sse/retry validates the target and refuses duplicate work', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  function retryRoute(servers) {
+    const routes = createRoutes({
+      servers: servers,
+      delegate: {},
+      observation: observation,
+      board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return undefined } },
+    })
+    return routes.find(function (candidate) { return candidate.path === '/api/opencode-client/sse/retry' })
+  }
+  function call(route, body) {
+    return route.fetch({ url: '/api/opencode-client/sse/retry', json: function () { return Promise.resolve(body) } })
+  }
+  function server(id, sse) {
+    return { id: id, url: 'http://127.0.0.1:4096', sse: sse }
+  }
+
+  // An unknown id with several servers configured must not silently fall back
+  // to the default remote.
+  let route = retryRoute([
+    server('a', { state: 'failed', retry: function () { return true } }),
+    server('b', { state: 'failed', retry: function () { return true } }),
+  ])
+  let response = await call(route, { server: 'nope' })
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /unknown server nope/)
+  response = await call(route, {})
+  assert.equal(response.status, 400, 'a missing id needs an explicit choice when several servers exist')
+
+  // Disposed stream (plugin reloading) and an in-flight retry are both conflicts.
+  route = retryRoute([server('a', { state: 'failed', disposed: true, retry: function () { return true } })])
+  response = await call(route, { server: 'a' })
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /disposed/)
+
+  route = retryRoute([server('a', { state: 'reconnecting', retry: function () { return false } })])
+  response = await call(route, { server: 'a' })
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /already reconnecting/)
+
+  // A single configured server can be retried without repeating its id.
+  let retried = 0
+  route = retryRoute([server('a', { state: 'failed', retry: function () { retried += 1 } })])
+  response = await call(route, {})
+  assert.equal(response.status, 200)
+  assert.equal(retried, 1)
+})
+
+test('POST /seen answers 502 instead of rejecting when the probe cannot reach the server', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  const deadUrl = await new Promise(function (resolve) {
+    const probe = http.createServer(function () {})
+    probe.listen(0, '127.0.0.1', function () {
+      const port = probe.address().port
+      probe.close(function () { resolve('http://127.0.0.1:' + port) })
+    })
+  })
+  const observation = createObservation()
+  const routes = createRoutes({
+    servers: [{ id: 'dead', url: deadUrl, password: 'secret' }],
+    delegate: {},
+    observation: observation,
+    board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return undefined } },
+  })
+  const route = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/seen' })
+  const response = await route.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'dead', session: 'ses_1', idle: 123 }) } })
+  assert.equal(response.status, 502)
+  const body = await response.json()
+  assert.equal(body.ok, false)
+  assert.equal(body.supported, false)
+  assert.match(body.error, /cannot reach|opencode\.network/i)
 })

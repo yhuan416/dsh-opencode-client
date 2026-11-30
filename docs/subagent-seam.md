@@ -138,7 +138,7 @@ seam 的 `agentOptions = {provider, model, reasoningEffort, maxTokens}`，来源
 
 ### 3.8 命名 / 树：**dsh 侧自动，插件只需配合**
 
-dsh 会给每个子代理分配 `name`（`agent-N` 或命名路径）并维护 tree；插件侧目前用 session title（`dsh subagent: <label>`）对应。可以做得更好：把 `request.label` 同时写进远端会话 title（已做），结算通知里带 session id（已做），无需改 seam。
+dsh 会给每个子代理分配 `name`（`agent-N` 或命名路径）并维护 tree；插件侧目前用 session title（`dsh subagent: <label> · <任务摘要>`）对应：`request.label` 与提示词首行摘要都写进远端会话 title（1.2.1 起 label 未包含任务时追加摘要，避免同一工具行的子会话重名），结算通知里带 session id。无需改 seam。
 
 ### 3.9 interrupt：**已覆盖**
 
@@ -187,5 +187,25 @@ dispose idempotent: true
 abort path (task runs sleep 120):
 started: ses_e5047bbedffePCUY... | dispose+result took 0.0s | stopReason: aborted
 ```
+
+## 异步派遣工具（`opencode_delegate`）
+
+插件自己的 `opencode_delegate` 不依赖 profile 里的 `@deepseek-ai/dsh-tool-subagent` 工具行，而是直接
+调用 `ctx.subagents.startActivation({ provider: 'opencode-<server>', label, prompt, parent, signal,
+delivery: 'parent' })`，因此 provider 可以**按调用选择**（`server` 参数）：一个工具服务任意多台远端，
+既不需要自动路由，也不需要每台一行工具行。
+
+- 工具在 activation 发布后立即返回一段文本（含子代理名、远端会话 id 与 Web UI 深链；不是结构化对象），
+  `childId` 就是远端会话 id；子代理树、catalog
+  （`mode: external`）、完成通知与空闲父级唤醒都由 dsh 运行时负责；
+- 外部后端一次性：不支持 `send_message`/冷恢复；`agent`/`model`/`schema`/附件继续用阻塞版
+  `opencode_subagent`；之后可用 `opencode_prompt(session=)` 继续远端会话；
+- 能力协商沿用 provider 声明（`agentOptions`/`agentPreset`/`outputSchema`/`depthLimit` 均为 false），
+  超过声明能力的请求会被运行时以 `UNSUPPORTED_CAPABILITY` 拒绝。
+- **外部子代理在 dsh 子智能体列表里不可点击**：catalog 条目 `mode: 'external'`、没有本地 dsh 会话，
+  `dsh-client-ui-subagent` 对这类行直接 `if (external) return` 且 `aria-disabled`。因此 `opencode_delegate`
+  的立即返回和（默认开启的）完成通知里都带 OpenCode Web UI 深链
+  `/server/<base64url(base)>/session/<id>`（v1 形状 `/session/<id>` 会 "Unrecognised route!"），
+  用插件配置 `sessionLink: false` 可关掉通知里那行 provenance；插件看板卡片仍是可点击的保底入口。
 
 [![](https://img.shields.io/badge/powered_by_dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

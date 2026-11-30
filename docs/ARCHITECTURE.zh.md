@@ -26,6 +26,8 @@ dsh web 宿主进程
 │   │                            syncPrompt/asyncPrompt
 │   ├── lib/session-run.js       共享生命周期：ensureSession、prepareTurn、trackRun、sendSessionMessage、abortRemote
 │   ├── lib/run.js               opencode_subagent 委派（session= 续用、schema）
+│   ├── lib/activation.js       opencode_delegate：按调用选 provider + 原生 dsh 子代理 activation
+│   ├── lib/links.js            OpenCode Web UI 深链（/server/<base64url>/session/<id>），用于工具返回与完成通知
 │   ├── lib/provider.js          原生 dsh subagent provider（外部后端）
 │   ├── lib/interactions.js      远端 permission/form → dsh approval / userQuestions
 │   ├── lib/sse.js               每台 server 的 SSE（/api/event）；progress、idle 监听、events 环形缓冲
@@ -40,7 +42,7 @@ dsh web 宿主进程
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
 │   ├── lib/routes.js            /api/opencode-client/* 宿主 HTTP 路由
-│   └── lib/tools.js             29 个面向模型的 opencode_* 工具
+│   └── lib/tools.js             30 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
 远端机器
@@ -91,7 +93,8 @@ HTTP 路由调用 ──▶ lib/routes.js ─┘
 
 ```text
 opencode_subagent / 原生 subagent
-  → ensureSession（新建或复用；标题 "dsh delegate" / "dsh subagent: <label>"）
+  → ensureSession（新建或复用；新会话标题 "dsh delegate: <任务摘要>" /
+       "dsh subagent: <label> · <任务摘要>"，或显式 title=）
        新建：body 带 location.directory + agent/model
   → trackRun（activeRuns + 交互桥 + snapshot 失效）
   → prepareTurn（续聊：POST /session/{id}/agent、/session/{id}/model 写入会话状态）
@@ -106,10 +109,20 @@ opencode_subagent / 原生 subagent
 （`start → {id, result, dispose}`），并复用与 `opencode_subagent` 工具完全相同的生命周期。
 详见 `docs/subagent-seam.md`。
 
+异步派遣（`lib/activation.js`，工具 `opencode_delegate`）直接调 dsh 原生的
+`ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery: 'parent' })`：
+工具在 activation 发布后立即返回，子代理树、catalog、完成通知与空闲会话唤醒都交给 dsh 运行时。
+provider 按调用选择（`server` → `opencode-<id>`），一个工具服务任意多台远端：不需要每台一行
+工具行，也不做自动路由。外部 provider 一次性（无 `send_message`），返回的 `childId` 就是远端会话
+id，之后可用 `opencode_prompt(session=)` 续聊；`agent`/`model`/`schema`/附件仍走阻塞版
+`opencode_subagent`。
+
 ### SSE 管道
 
 ```text
 GET /api/event（Basic），每台 server，重连/退避
+  → 健康：当前状态（connecting|open|reconnecting|failed）+ lastError；终身计数只作诊断
+    （200 后立即断开算失败；连续失败到阈值进 failed 终态，可手动重试）
   → normalizeEvent（lib/events.js）：session.text / reasoning / tool / step / execution.* /
     permission.* / form.* → canonical event
   → completionKind：仅 session.execution.*

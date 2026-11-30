@@ -3,10 +3,31 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.2.0`** (2026-11-28, annotated tag `v1.2.0`): npm is the primary install channel
-end to end — `1.1.3` added `publishConfig` and the `prepublishOnly` gate, `1.1.4` moved publishing to
-trusted publishing (OIDC) so tarballs carry provenance, and `1.2.0` aligns the docs with that channel
-and sanitizes the repository; the plugin is otherwise unchanged from `1.1.2` — one card system across the observe page and settings, editable
+**Current release: `1.4.0`** (2026-11-30, annotated tag `v1.4.0`): the **delegation ledger** — both
+delegation paths (native `opencode-<id>` provider and `opencode_subagent`) record one bounded in-memory
+row per run (server, task, duration, status, tokens/cost, failure reason, parent), readable through
+`GET /api/opencode-client/delegations`, the read-only `opencode_delegations` tool and the settings
+card; failed remote runs now surface `error.name`/`code`/`data` instead of one generic line, and the
+provider advertises `outputSchema: true` (prompt constraint + local validation → `SubagentResult.structured`).
+`1.3.1` was transport hardening — an `https://`
+server is now reached over TLS instead of being silently downgraded to plaintext port 80, raw HTTP
+requests get an absolute deadline and a response-size ceiling, a response that dies after its headers
+rejects instead of hanging, and SSE framing tolerates CRLF/CR line endings with a 1 MiB parse-buffer
+cap. `1.3.0` adds `opencode_delegate`, which
+starts a remote OpenCode session as a native dsh subagent through `ctx.subagents.startActivation` —
+per-call `server` selection (one tool for any number of remotes, no routing and no per-server tool
+rows), dsh-owned completion notice / idle wake-up, and one-shot semantics (continue the remote session
+later with `opencode_prompt(session=)`); `agent`/`model`/`schema`/attachments stay on the blocking
+`opencode_subagent`. `1.2.1` reworked the SSE health model: the event stream's **current** state (`connecting | open | reconnecting | failed`) plus the last error,
+instead of a permanent lifetime reconnect badge — a 200 that dies young is a failure, transient probe
+failures back off instead of being cached as "v1", connect/heartbeat watchdogs detect black-holed and
+half-open streams, and manual retry is de-duplicated. Delegated sessions are titled from the task
+(`dsh delegate: <excerpt>`; an explicit `title=` is normalized and bounded), and the native provider
+keeps its ` @server` routing suffix when a title has to be clipped. Release channel: `1.2.0` made npm
+the primary install channel end to end — `1.1.3` added `publishConfig` and the `prepublishOnly` gate,
+`1.1.4` moved publishing to trusted publishing (OIDC) so tarballs carry provenance, and `1.2.0`
+aligned the docs with that channel and sanitized the repository. `1.1.2` remains the observe-page
+baseline: one card system across the observe page and settings, editable
 remotes in the manager UI (label / url / password, the stored password is never echoed back), and
 permission-request diagnostics (`/board` `permissions` + board chip). It also fixes the settings
 section blanking out and the `promptFailureMessage` ReferenceError. Folds in `1.1.1` (progressive
@@ -27,8 +48,10 @@ Declared in `package.json`:
 "engines": { "node": ">=22", "dsh": ">=0.2.1-rc.2" }
 ```
 
-- **Verified against**: dsh `0.2.2-rc.5` (current runtime), with `0.2.1-rc.2` still exercised by the
-  offline suite.
+- **Verified against**: dsh `0.2.2-rc.5` (current runtime, including a live `opencode_delegate` round-trip
+  on a real OpenCode 2 server), with `0.2.1-rc.2` still exercised by the offline suite — but its
+  `startActivation` path there is a mock runtime, so the live round-trip above is the evidence for the
+  delegate tool.
 - **Minimum declared**: `0.2.1-rc.2`. dsh 0.1.x is **not supported** (untested).
 - The range has no upper bound because the seam surface below has been stable across 0.2.x;
   if a future dsh breaks it, the plugin manager's version-exemption mechanism is the escape hatch.
@@ -36,7 +59,11 @@ Declared in `package.json`:
   `engines.dsh` (or, when absent, whose dsh peer ranges) do not admit the running version. The base
   loader only reads the fields declaratively, so this is a management-surface gate, not a runtime check.
 
-dsh integration points used (each must exist for the plugin to load):
+dsh integration points used. The server-side rows are load-required: a host missing one of the
+`ctx.*` services / slot APIs will not activate the plugin. The two **subagent activation seams**
+(`startActivation`, `getProvider`) are *capability* seams: without them the plugin still loads, and
+only `opencode_delegate` reports an explicit error (the provider rows, board and other tools keep
+working).
 
 | Seam | Used for |
 |---|---|
@@ -50,7 +77,9 @@ dsh integration points used (each must exist for the plugin to load):
 | host `apply(ctx, config)`, `ctx.effect`, `ctx.inject`, `ctx.logger` | plugin lifecycle |
 | `ctx.connection.fetch.register(route)` | `/api/opencode-client/*` routes |
 | `ctx.tools.register(defineTool(...))` (from `@deepseek-ai/dsh-tools`) | model-facing tools |
-| `ctx.subagents.registerProvider(provider)` | native subagent provider `opencode-<id>` |
+| `ctx.subagents.registerProvider(provider)` | native subagent provider `opencode-<id>` (plus the routed `opencode-auto`) |
+| `ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery })` | `opencode_delegate` publishes one external child per call; the returned `childId` is the remote session id |
+| `ctx.subagents.getProvider(name)` | pre-flight check that the per-server provider name is registered instead of an opaque runtime error |
 | `ctx.approval.request(...)` | remote permission → dsh approval card |
 | `ctx.userQuestions.ask(...)` | remote question → dsh user-question UI |
 | client bundle `window.__ModuleLoader__`, `ctx.slots.inject("plugins.detail.section")` | plugin page section |
@@ -76,7 +105,7 @@ oversized icon, injected syntax error) and fails on all four.
 
 - **OpenCode 2 is the only supported generation.** OpenCode 1.x (1.18.x) was frozen in 0.7.2 and
   is **removed in 1.0.0**: a server that answers as v1 (old server, or no `/api/info`) fails every
-  call with `opencode.v1_unsupported` and an actionable "requires OpenCode 2.x" message. `apiVersion: 1` is treated as `auto` and then rejected.
+  call with `opencode.v1_unsupported` and an actionable "requires OpenCode 2.x" message. An explicit `apiVersion: 1` is ignored (`auto` probing then rejects the server), because v1 support cannot be pinned back on.
 - **The v1 rows below are historical** and kept for migration context; they are not a support
   commitment.
 - **Field verification is v2-only.** `npm run e2e` and the weekly-free maintenance checks run

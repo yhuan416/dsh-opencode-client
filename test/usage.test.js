@@ -130,7 +130,7 @@ test('collectStats rejects v1 instead of reporting zeros', async function () {
     const server = normalizeServers([{ id: 'old', url: fake.url }])[0]
     const usage = await collectStats(server, { from: 0 })
     assert.equal(usage.supported, false)
-    assert.match(usage.error, /v1_unsupported|requires OpenCode 2/)
+    assert.match(usage.error, /OPENCODE_SERVER_PASSWORD|OpenCode 2/)
     assert.equal(fake.statsCalls(), 0)
   } finally {
     await fake.close()
@@ -303,7 +303,7 @@ test('collectCostByDirectory rejects v1 (no per-message cost)', async function (
     const server = normalizeServers([{ id: 'old', url: fake.url }])[0]
     const report = await collectCostByDirectory(server, { from: Date.now() - 86400000 })
     assert.equal(report.kind, 'error')
-    assert.match(report.error, /v1_unsupported|requires OpenCode 2/)
+    assert.match(report.error, /OPENCODE_SERVER_PASSWORD|OpenCode 2/)
     assert.equal(report.directories.length, 0)
     assert.equal(fake.requests.length, 0)
   } finally {
