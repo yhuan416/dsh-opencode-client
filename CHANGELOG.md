@@ -1,3 +1,33 @@
+## 1.3.1 (2026-11-30) — [core] 传输层修复：https 不再降级、断流/超时/体积、SSE 分帧
+
+### Fixed
+
+- **`https://` 远端不再被静默降级为明文 HTTP**（安全问题）：`lib/http.js` / `lib/sse.js` 之前固定用 `node:http`
+  且缺省端口写死 80，于是 `https://host` 会把 Basic 密码以**明文**发往 :80，`https://host:4096` 则明文打 TLS 端口
+  直接失败。现在按 URL scheme 选 `node:https` / `node:http`（缺省端口 443 / 80），其它 scheme 明确报
+  `opencode.invalid_url`（"only http:// and https:// are supported"），不再有静默降级。
+- **响应中途断流不再挂死请求**：`requestRaw` 只监听 `data` / `end`，headers 之后 socket 被 reset 时 promise
+  永不 settle（调用方路由挂起、缓冲泄漏、无诊断）。现在 response 的 `error` / `aborted` 与 request 的错误一起
+  走"只 settle 一次"的收口，统一以 `opencode.network` 拒绝。
+- **raw 通道补绝对超时与响应体积上限**：socket `timeout` 只能发现"没有数据"，慢速滴流可以无限续命。现在每次 raw
+  请求有 120 s 绝对 deadline（`absoluteTimeoutMs` 可覆盖）与 8 MiB 体积上限（`maxBodyBytes` 可覆盖），
+  超限分别报 `opencode.timeout` / `opencode.response_too_large`，不再无限缓冲。
+- **SSE 分帧容忍 CRLF / CR**：原来只 `indexOf('\n\n')`，CRLF 流会"连着但一个事件都收不到"（静默失效）。
+  现在按 SSE 规范识别 CRLF / CR / LF 组成的空行（含跨 chunk 被打断的终止符），并把帧内行尾归一化。
+- **SSE 解析缓冲上限 1 MiB**：永不发空行的流会让 `sse.buffer` 一直增长（而心跳还在重置看门狗，看起来始终健康）；
+  超过上限即丢弃缓冲、记 `frame-overflow` 并重连。
+
+### Tests
+
+- 新增 `test/transport.test.js`（6 项）：scheme → transport/缺省端口、非 http(s) 拒绝、headers 之后断流、
+  响应体积上限、慢滴流的绝对超时、正常路径回归。
+- `test/sse.test.js` 追加 2 项：CRLF 分帧、1 MiB 缓冲上限（超限丢弃并重连）。
+
+### Docs
+
+- `TODO.md` 新增「§8 修复清单（2026-11-30 master review）」：本轮修掉的归入 CHANGELOG，其余按严重度带验收标准留档。
+- `README.md` / `COMPATIBILITY.md`：明确 `url` 支持 `http://` 与 `https://`（按 scheme 走 TLS）。
+
 ## 1.3.0 (2026-11-30) — [delegate] 远端异步派遣：`opencode_delegate`
 
 ### Added

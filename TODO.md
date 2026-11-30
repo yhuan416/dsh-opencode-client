@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
-> **当前版本 `1.3.0`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-11-30。
+> **当前版本 `1.3.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-11-30。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -173,3 +173,53 @@
   `opencode_messages` 的 `include`（由 `type=` 覆盖）、`read_file` 截断提示。
 - **文档重整**：2026-11-28 把原 §0.1–§8、§11 的完成清单从本文件移出（内容已在 CHANGELOG 与 git 历史里），
   本文件只保留未完成项、待裁决策与边界。
+
+## 8. 修复清单（2026-11-30 master review，按严重度）
+
+来源：对 `58f8a51`（v1.3.0）master 的完整 review（4 路并行审查 + 逐条复核）。本轮已修并进 CHANGELOG 1.3.1：
+`https://` 被静默降级为明文、raw 响应断流不 settle、raw 无绝对超时/体积上限、SSE 只认 LF-LF 且缓冲无上限。
+以下**尚未修**，按严重度排列，每条带验收标准。
+
+### P1
+
+- [ ] **`collectStatus` 吞失败 → 看板假 idle**（`lib/sessions.js` 失败分支返回 `{}`，令 `lib/board.js`
+  里"失败保留旧 running"的 `ok:false` 分支成为死代码）。验收：注入 `/session/active` 5xx 时运行中的行保持
+  running，且不产生 `sawFinish` / 未读提醒。
+- [ ] **`/usage` 缓存键含毫秒 `from` + SWR 无淘汰**（`lib/swr.js` 没有 LRU/invalidate；client 每 120–240 s 用
+  `Date.now() - 7d` 当 key）。验收：连续两次轮询命中同一缓存；`createSwrCache` 有最大条目数，长跑后 size 有界。
+- [ ] **阻塞委托超时/取消不中止远端、且丢 session id**（`lib/run.js` 的 catch 没有 `abortRemote`，错误文本也没有
+  session id；异步 provider 路径有）。验收：超时/取消后 fake server 收到中断调用，报错带 `session <id>`。
+
+### P2
+
+- [ ] **工具层 `server=` 静默回落到第一台**（`lib/tools.js` 15 处 `|| defaultServer`，与 `opencode_delegate`
+  的显式拒绝策略冲突）。验收：多 server 时未知/缺省 `server` 返回明确错误，不执行、不写入任何远端。
+- [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
+  默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
+- [ ] **远端 `finish=error` 丢 diagnostic**（`lib/provider.js` 只给 max-tokens/refusal 写 diagnostic）。
+  验收：完成通知里带远端失败原因（截断到 4096 字节）。
+- [ ] **client 失败态永远 loading**（`lib/client.js` 的 `fetch().catch(function () {})`；`asyncSlot` 的 error
+  文案没有调用方）。验收：`/board` 返回 500 时显示失败文案 + 重试。
+- [ ] **看板内容去重失效**（`lib/client.js` `boardWatch.set` 序列化整包，而 `/board` 每次带新的 `at`）。
+  验收：仅 `at` 变化时不触发 listener 重渲染。
+- [ ] **`dsh-tools` 解析失败 → 29 个工具静默消失**（`lib/index.js` 无 else；`dshToolsAttempts` 无人读）。
+  验收：解析失败时 `logger.warn` 列出尝试过的 anchor。
+- [ ] **参数必填性没进 schema**（`lib/tools.js` 无 `required: true`，而 dsh DSL 支持且内置工具在用）。
+  验收：`task`/`session`/`command`/`path` 等在 schema 里 required，缺参在入口被拒。
+- [ ] **`/probe` 对不可用 server 报成功**（`lib/routes.js`；没密码时 `lib/http.js` 直接记 v1 且不发请求）。
+  验收：缺密码 / v1 / HTML 响应的 probe 返回 `ok:false` 并给出原因。
+- [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。
+  验收：页面关闭/请求断开时 `/usage`、`/board` 的远端请求被中止。
+
+### P3
+
+- [ ] `opencode_tools`、`opencode_share` 在 OpenCode 2 上永远失败：不再注册（或按版本 gate），同步工具数文档。
+- [ ] client 模块级 `setInterval` / `visibilitychange` / `<style>` 无 disposer（HMR/禁用后旧 bundle 仍在跑）。
+- [ ] `lib/client.js` 两组同名 `insightBarsSkeleton` / `insightActivitySkeleton` 声明，前一份是死代码（会布局跳变）。
+- [ ] skills 扫描 abort 后旧链仍置 `setSkillsLoading(false)`（切窗口后假空态）。
+- [ ] README 两版 UI 描述与实现不符（overlay /「全屏」vs 面板内视图 + 返回/↗）。
+- [ ] 续聊 turn 完成判定：`captureTurnBaseline` 失败返回 `''`，同 session 并发 prompt 会互配（`lib/delegate.js`）。
+- [ ] `abortedSessions` 标记粘性（无等待者时无人清理 → 下一次 prompt 假报 aborted，`lib/sessions.js`）。
+- [ ] `prepareTurn` 失败被吞（`lib/session-run.js` `.catch(function () {})` → agent/model 切换失败仍报成功）。
+- [ ] `readJsonBody` 吞非法 JSON（`lib/http.js`）→ 各路由 `invalid body` 分支不可达；改为 400。
+- [ ] 插件内更新检查停在 GitHub Releases（1.2.1/1.3.0 未发 Release → 最新仍报 1.2.0）；见 issue #92。

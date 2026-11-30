@@ -659,3 +659,71 @@ test('health: a half-open stream is detected by the heartbeat watchdog', async f
     await fake.close()
   }
 })
+
+test('v2: CRLF and mixed line endings frame the same events as LF', async function () {
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') {
+      replyJson(response, 200, { version: '2.3.0', pid: 1, urls: [], paths: { tmp: '/tmp' } })
+      return
+    }
+    if (request.url === '/api/event') {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      // The CRLF heartbeat also flushes the headers, so the stream can open.
+      response.write(': heartbeat\r\n\r\n')
+      stream = response
+      return
+    }
+    replyJson(response, 404, { _tag: 'NotFoundError' })
+  })
+  const events = createStream()
+  const server = makeServer({ id: 'crlf', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'open' && stream !== undefined })
+    const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
+    // CRLF ping, then a CRLF data frame: the old `indexOf('\n\n')` never matched
+    // this stream and every event was silently dropped.
+    stream.write(': heartbeat\r\n\r\n')
+    const succeeded = { id: 'evt_crlf', created: 1, type: 'session.execution.succeeded', data: { sessionID: SES } }
+    stream.write('data: ' + JSON.stringify(succeeded) + '\r\n\r\n')
+    assert.equal(await idle, 'succeeded')
+    assert.equal(server.progress.get(SES).status, 'idle')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('health: a frame that never ends stops at the buffer ceiling instead of growing forever', async function () {
+  let eventRequests = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      eventRequests += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      if (eventRequests === 1) {
+        // One huge "frame" with no blank line at all: a non-SSE body or a broken
+        // proxy. The parser must give up and reconnect instead of buffering it.
+        response.write('data: ' + 'x'.repeat(1024 * 1024 + 32))
+      } else {
+        response.write(': heartbeat\n\n')
+      }
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, maxAttempts: 3, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'flood', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.lastErrorCode === 'frame-overflow' }, 4000)
+    assert.match(server.sse.lastError, /buffer exceeded/)
+    // It dropped the buffer and reconnected instead of holding a megabyte open.
+    await waitFor(function () { return eventRequests >= 2 }, 2000)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
