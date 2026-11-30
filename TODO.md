@@ -38,7 +38,11 @@
 
 ### 1.2 `[delegate]` 可纠偏与安全 —— 候选 v1.4（约 4–6 天）
 
-- [ ] `opencode_prompt` 支持 `delivery: steer|queue`；新工具 `opencode_inbox`（列出 / 改投递 / 取消）
+> 这四项都是 OpenCode 2.4 的原生端点（`session/{id}/inbox`、`revert/stage|commit`、`worktree`、
+> `context`），工作量在安全语义与映射，不在协议。
+
+- [x] `opencode_prompt` 支持 `delivery: steer|queue`；新工具 `opencode_inbox`（列出 / 改投递 / 取消）
+      —— 走原生 `session.inbox.{list,update,cancel}` 与 prompt body 的 `delivery`/`resume`
 - [ ] `opencode_session_context`（或 `session_info` 扩展）：读模型实际上下文占用
 - [ ] `opencode_revert` 检查点：`stage` 预览 → dsh 审批卡 → `commit` / `discard`（`revert` 高风险，
       `unrevert` 一并设计）
