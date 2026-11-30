@@ -225,7 +225,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 ### Sessions & messages
 
 - **Server configuration** — `servers: [{ id, label?, url, password?, directory? }]`, with optional
-  per-server default `agent` and `model`.
+  per-server default `agent` and `model`. `url` accepts `http://` and `https://`; the scheme picks the
+  transport (`https` is real TLS, default port 443, never a plaintext fallback).
 - **Discovery** — `GET /api/opencode-client/list` (server health, projects, sessions grouped by
   directory; the directory comes from `location.directory`).
 - **Session listing** — tool `opencode_sessions` + `GET /api/opencode-client/sessions`; rows include
