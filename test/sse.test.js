@@ -376,3 +376,141 @@ test('v2: onEvent feeds the observation registry before the state switch', async
     await fake.close()
   }
 })
+
+// --- SSE health ------------------------------------------------------------
+// Regression: the board used to render `connects > 1` as a permanent yellow
+// "reconnected Nx" warning. These tests pin the new model: only the current
+// state (or a recent recovery) is a warning, short-lived 200s are failures, and
+// an auth rejection ends in `failed` instead of retrying forever.
+
+function healthStream(health) {
+  return createEventStream({
+    activeRuns: new Map(),
+    handlePermission: function () {},
+    handleQuestion: function () {},
+    health: health,
+  })
+}
+
+test('health: a 200 that closes immediately is a failure, not a reconnect', async function () {
+  let connections = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      connections += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream' })
+      response.end('')
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 40, backoffMs: 10, maxAttempts: 3, recentReconnectMs: 1000 })
+  const server = makeServer({ id: 'flap', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'failed' }, 4000)
+    assert.equal(server.sse.connects, 0, 'short-lived opens must never count as healthy connects')
+    assert.ok(connections >= 3, 'it retried before giving up')
+    assert.equal(server.sse.lastErrorCode, 'gave-up')
+    assert.match(server.sse.lastError, /gave up/)
+    assert.equal(server.sse.reconnectAt, undefined, 'no recovery means no "just reconnected" hint')
+    assert.ok(typeof server.sse.failedAt === 'number')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('health: a rejected event stream ends in failed instead of retrying forever', async function () {
+  let connections = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      connections += 1
+      replyJson(response, 401, { error: 'unauthorized' })
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 40, backoffMs: 10 })
+  const server = makeServer({ id: 'denied', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'failed' }, 3000)
+    assert.equal(server.sse.lastErrorCode, 'unauthorized')
+    assert.match(server.sse.lastError, /HTTP 401/)
+    assert.equal(connections, 1, 'a 401 cannot be fixed by retrying the same request')
+    assert.equal(server.sse.connects, 0)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('health: a long-lived stream reconnects and only keeps a short recovery hint', async function () {
+  let stream
+  let opens = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      openSse(response)
+      stream = response
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 10, recentReconnectMs: 60 })
+  const server = makeServer({ id: 'stable', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.connects === 1 }, 3000)
+    assert.equal(server.sse.state, 'open')
+    assert.equal(server.sse.reconnectAt, undefined, 'the first healthy open is not a reconnection')
+
+    // Server restart / proxy idle timeout: a long-lived stream ends normally.
+    stream.end()
+    await waitFor(function () { return opens === 2 && server.sse.connects === 2 }, 3000)
+    assert.equal(server.sse.state, 'open')
+    assert.equal(server.sse.attempts, 0, 'a normal close is not a failure streak')
+    assert.ok(typeof server.sse.reconnectAt === 'number')
+    assert.ok(server.sse.recentReconnectUntil > Date.now())
+
+    // The "just reconnected" hint expires on its own (no lifetime badge).
+    await new Promise(function (resolve) { setTimeout(resolve, 80) })
+    assert.ok(Date.now() > server.sse.recentReconnectUntil)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('health: manual retry recovers a failed stream and marks the recovery', async function () {
+  let reject = true
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      if (reject) {
+        replyJson(response, 401, { error: 'unauthorized' })
+        return
+      }
+      openSse(response)
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 10, recentReconnectMs: 1000 })
+  const server = makeServer({ id: 'retry', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'failed' }, 3000)
+    reject = false
+    server.sse.retry()
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 }, 3000)
+    assert.equal(server.sse.failedAt, undefined)
+    assert.ok(typeof server.sse.reconnectAt === 'number', 'retry after failure is a recovery')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})

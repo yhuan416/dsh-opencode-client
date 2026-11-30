@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
-> **当前版本 `1.2.0`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-11-28。
+> **当前版本 `1.2.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-11-30。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -148,13 +148,21 @@
   `publish.yml`，OIDC + provenance），git / 本地 checkout 作开发通道。推翻了 1.0.0 的 git-only 定稿，
   原因见 CHANGELOG 1.1.3 / 1.2.0。
 - **不做预算是刻意的**：`cost=0` 的模型会让阈值失真，观测已覆盖成本可见（2026-11-27）。
+- **SSE 健康看当前状态（1.2.1，2026-11-30）**：对外信号是 `state`（connecting|open|reconnecting|failed）
+  + `lastError`，终身 `connects`/`attempts` 只作诊断；200 后存活不足 3 s 算失败，连续失败到阈值进
+  `failed` 终态并给原因，设置页可手动重试（`POST /api/opencode-client/sse/retry`）。原因：终身计数被
+  UI 当告警会永久钉住；「200 后立刻断开」的假健康重连会掩盖真实故障、计数每 1.5 s 涨一次。
+- **委派会话标题从任务派生（1.2.1，2026-11-30）**：`dsh delegate: <任务首行摘要>`（`title=` 可覆盖），
+  原生 provider 用 `<label> · <摘要>`（label 已含任务时不重复）。原因：固定标题让并行派遣与历史会话
+  无法区分，按标题搜索也找不到。
 
 ## 7. 归档（已完成，一行一条；细节见 CHANGELOG）
 
 - **版本线**：`0.2.0` v2 端到端 → `0.6.0` 观测台 v0 → `0.7.x` 用量/未读/清单门禁 → `0.8.0` 观测可信度
   → `0.9.0` 洞察与活跃度 → `1.0.0` 删除 v1、传输迁移 → `1.1.0` 版本/更新检查 → `1.1.1` 观测台性能
   （统一调度 / SWR + 预热 / board store）→ `1.1.2` 卡片系统 / 远端可编辑 / 权限诊断 →
-  `1.1.3` npm 主通道 → `1.1.4` OIDC + provenance → `1.2.0` 文档与仓库对齐、脱敏。
+  `1.1.3` npm 主通道 → `1.1.4` OIDC + provenance → `1.2.0` 文档与仓库对齐、脱敏 →
+  `1.2.1` 重连告警语义 + 委派会话标题。
 - **已废弃**：插件页远端会话聊天（2026-11-26 定位收敛，决策记录见
   [docs/chat-ui-proposal.md](docs/chat-ui-proposal.md)）。
 - **历史残项已清**：v1 删除、client 迁移、`opencode_children` 的 `outcome`/`model`、

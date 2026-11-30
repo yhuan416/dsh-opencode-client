@@ -1,3 +1,32 @@
+## 1.2.1 (2026-11-30) — [core] 重连告警与委派会话标题
+
+两处使用反馈的修复：行为可见但不改接口。SSE 健康从「终身计数」改为「当前状态 + 原因」，
+委派会话的标题从常量改为任务摘要。
+
+### Fixed
+
+- **重连告警不再永远挂在看板上**（反馈：「重连告警无法消除」）：`connects` 是终身计数、
+  `attempts` 只在成功打开时归零，于是任何一次抖动（笔记本睡眠、网络切换、opencode 重启、
+  代理断流）都会让看板 server 卡的琥珀色「重连 N 次」、设置页的「重连过 N 次」以及
+  `opencode_board` 的 `health:` 行留到插件进程重启；更糟的是服务端 200 后立即断开时，每次
+  重连都被当成成功，计数每 1.5 s 涨一次且 `attempts` 永远是 0。现在：
+  - 健康用 `state`（`connecting|open|reconnecting|failed`）+ `lastError` 表达；看板与设置页只在
+    「正在重连」「已停止重连」「最近 10 分钟刚恢复」时提示，流稳定后提示自动消失；
+  - 200 后存活不足 3 s 视为失败（走退避、计入失败连击），不再算一次「成功重连」；
+  - 连续失败 20 次或 10 分钟后进入 `failed` 终态并给出原因（401/403/404 立即终态，不再空转），
+    设置页提供「重连」按钮（`POST /api/opencode-client/sse/retry`，会重新探测版本）；
+  - `opencode_board` 的 `health:` 行同步为当前状态 + 原因，不再每次向模型复述历史重连次数。
+- **委派会话标题可区分**（反馈：「派遣的 subagent 会话名称固定」）：`opencode_subagent` 新建会话的
+  标题从固定 `dsh delegate` 改为 `dsh delegate: <任务首行摘要>`（去 Markdown 噪音、折叠空白、
+  48 字符上限）；新增可选 `title=` 显式覆盖（HTTP `POST /delegate` 同样支持）；原生 provider 的
+  `dsh subagent: <label>` 在 label 未包含任务时追加摘要。并行派遣的一批会话现在能在会话列表、
+  看板卡片、完成 toast 与 `opencode_sessions` 搜索里区分开。
+
+### Docs
+
+- README 两版、`docs/TOOLS.zh.md`、`docs/ARCHITECTURE.zh.md`、`docs/subagent-seam.md` 同步上述语义；
+  `TODO.md` §6 记录两条决策（健康看当前状态、标题从任务派生）。
+
 ## 1.2.0 (2026-11-28) — [packaging] npm 成为主安装通道
 
 这一版没有改插件行为，改的是「怎么装、怎么发、仓库里写了什么」。走 minor 而不是 patch 的理由：

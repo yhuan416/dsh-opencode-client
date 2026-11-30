@@ -136,7 +136,7 @@ seam 的 `agentOptions = {provider, model, reasoningEffort, maxTokens}`，来源
 
 ### 3.8 命名 / 树：**dsh 侧自动，插件只需配合**
 
-dsh 会给每个子代理分配 `name`（`agent-N` 或命名路径）并维护 tree；插件侧目前用 session title（`dsh subagent: <label>`）对应。可以做得更好：把 `request.label` 同时写进远端会话 title（已做），结算通知里带 session id（已做），无需改 seam。
+dsh 会给每个子代理分配 `name`（`agent-N` 或命名路径）并维护 tree；插件侧目前用 session title（`dsh subagent: <label> · <任务摘要>`）对应：`request.label` 与提示词首行摘要都写进远端会话 title（1.2.1 起 label 未包含任务时追加摘要，避免同一工具行的子会话重名），结算通知里带 session id。无需改 seam。
 
 ### 3.9 interrupt：**已覆盖**
 
