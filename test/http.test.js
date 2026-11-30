@@ -485,3 +485,10 @@ test('readJsonBody rejects malformed JSON and withInvalidBody answers 400', asyn
   assert.equal(response.status, 400)
   assert.deepEqual(await response.json(), { ok: false, error: 'invalid body' })
 })
+
+test('withInvalidBody does not rewrite unrelated 400 errors', async function () {
+  const other = new Error('server-side validation')
+  other.status = 400
+  const [guarded] = withInvalidBody([{ path: '/x', fetch: function () { return Promise.reject(other) } }])
+  await assert.rejects(guarded.fetch({}), function (error) { return error === other })
+})

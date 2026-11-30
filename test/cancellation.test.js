@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 
 import { normalizeServers } from '../lib/config.js'
-import { collectStats } from '../lib/sessions.js'
+import { collectStats, collectPending } from '../lib/sessions.js'
 import { createObservation } from '../lib/observation.js'
 import { createBoard } from '../lib/board.js'
 
@@ -83,6 +83,45 @@ test('board.refreshAll stops its scan when the request signal aborts', async fun
     const result = await board.refreshAll({ signal: controller.signal })
     assert.ok(Array.isArray(result))
     assert.ok(Date.now() - started < 1000, 'the board scan must stop with the request')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('collectPending propagates an abort instead of reporting "unsupported"', async function () {
+  const fake = await startServer(['/api/form', '/api/permission/request'])
+  try {
+    const server = makeServer(fake)
+    const controller = new AbortController()
+    abortSoon(controller, 30)
+    await assert.rejects(
+      collectPending(server, ['ses_1'], { signal: controller.signal }),
+      function (error) { return /abort|aborted/i.test(String(error !== null && error.message !== undefined ? error.message : error)) },
+    )
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an aborted board refresh keeps the pending "needs you" snapshot', async function () {
+  // Listing/status/jobs answer immediately; only the pending lists hang, so the
+  // abort lands while pending is being read.
+  const fake = await startServer(['/api/form', '/api/permission/request'])
+  try {
+    const servers = [makeServer(fake)]
+    const observation = createObservation()
+    const entry = { sessionId: 'ses_old', kind: 'form', requestId: 'f1', detail: 'answer me', at: Date.now() }
+    observation.observePendingSnapshot('cancel', [entry])
+    const board = createBoard({ servers: servers, observation: observation })
+    const controller = new AbortController()
+    abortSoon(controller, 120)
+    await board.refreshAll({ signal: controller.signal })
+    const snapshot = observation.board({ idleLimit: 0 })
+    assert.equal(
+      snapshot.needsMe.some(function (row) { return row.sessionId === 'ses_old' }),
+      true,
+      'a cancelled refresh must not clear the pending snapshot',
+    )
   } finally {
     await fake.close()
   }
