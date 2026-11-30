@@ -675,3 +675,54 @@ test('GET /board exposes a failed stream reason and marks it retryable', async f
   assert.equal(body.server, 'dead')
   assert.equal(server.sse.retried, true)
 })
+
+test('POST /sse/retry validates the target and refuses duplicate work', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  function retryRoute(servers) {
+    const routes = createRoutes({
+      servers: servers,
+      delegate: {},
+      observation: observation,
+      board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return undefined } },
+    })
+    return routes.find(function (candidate) { return candidate.path === '/api/opencode-client/sse/retry' })
+  }
+  function call(route, body) {
+    return route.fetch({ url: '/api/opencode-client/sse/retry', json: function () { return Promise.resolve(body) } })
+  }
+  function server(id, sse) {
+    return { id: id, url: 'http://127.0.0.1:4096', sse: sse }
+  }
+
+  // An unknown id with several servers configured must not silently fall back
+  // to the default remote.
+  let route = retryRoute([
+    server('a', { state: 'failed', retry: function () { return true } }),
+    server('b', { state: 'failed', retry: function () { return true } }),
+  ])
+  let response = await call(route, { server: 'nope' })
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /unknown server nope/)
+  response = await call(route, {})
+  assert.equal(response.status, 400, 'a missing id needs an explicit choice when several servers exist')
+
+  // Disposed stream (plugin reloading) and an in-flight retry are both conflicts.
+  route = retryRoute([server('a', { state: 'failed', disposed: true, retry: function () { return true } })])
+  response = await call(route, { server: 'a' })
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /disposed/)
+
+  route = retryRoute([server('a', { state: 'reconnecting', retry: function () { return false } })])
+  response = await call(route, { server: 'a' })
+  assert.equal(response.status, 409)
+  assert.match((await response.json()).error, /already reconnecting/)
+
+  // A single configured server can be retried without repeating its id.
+  let retried = 0
+  route = retryRoute([server('a', { state: 'failed', retry: function () { retried += 1 } })])
+  response = await call(route, {})
+  assert.equal(response.status, 200)
+  assert.equal(retried, 1)
+})

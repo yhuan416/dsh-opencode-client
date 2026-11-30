@@ -11,7 +11,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
-import { titleFromTask } from '../lib/session-run.js'
+import { titleFromTask, normalizeSessionTitle } from '../lib/session-run.js'
 import { sessionTitle } from '../lib/provider.js'
 import { createDelegate } from '../lib/run.js'
 
@@ -152,4 +152,30 @@ test('delegate: a new session is titled from the task, not a constant', async fu
 test('delegate: explicit title wins over the task-derived one', async function () {
   const created = await delegateWith('Implement the retry budget', { title: '  my custom title  ' })
   assert.equal(created.title, 'my custom title')
+})
+
+test('titleFromTask: marker-only lines never become the title', function () {
+  assert.equal(titleFromTask('#\n1)\n---\nReal task'), 'Real task')
+  assert.equal(titleFromTask('- [ ]\n>\n##\nDo the work'), 'Do the work')
+  assert.equal(titleFromTask('#\n1)\n---'), 'task', 'nothing usable falls back')
+})
+
+test('normalizeSessionTitle: one line, collapsed and bounded', function () {
+  assert.equal(normalizeSessionTitle('  line one\nline two\tthree  '), 'line one line two three')
+  assert.equal(normalizeSessionTitle(''), '')
+  assert.equal(normalizeSessionTitle(undefined), '')
+  const bounded = normalizeSessionTitle('x'.repeat(300), { maxLength: 20 })
+  assert.equal(bounded.length, 21, '20 chars + ellipsis')
+  assert.ok(bounded.endsWith('…'))
+})
+
+test('delegate: an explicit multi-line title is normalized before it reaches OpenCode', async function () {
+  const created = await delegateWith('task', { title: '  first line\nsecond   line  ' })
+  assert.equal(created.title, 'first line second line')
+})
+
+test('provider: the routing suffix survives a title that has to be clipped', function () {
+  const title = sessionTitle('label'.repeat(20), 'task '.repeat(40), ' @server-with-a-long-id')
+  assert.ok(title.endsWith(' @server-with-a-long-id'), 'failover attribution must not be clipped')
+  assert.ok(title.length <= 120)
 })
