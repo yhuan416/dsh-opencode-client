@@ -340,9 +340,11 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   chip (opens the GitHub repository) that turns into "可更新 vY" when a newer release exists; the
   settings section ends with an About block: version, repository link, latest / update-available /
   unavailable check, last-checked time and 重新检查. Version and repository come from this package's
-  `package.json`; the newest release comes from GitHub Releases (cached 24 h in the Host, retried
-  after 1 h on failure; the board chip, settings block and detail badge share one load, so a cold
-  start spends one GitHub request). Offline / rate-limited checks degrade only the check area and
+  `package.json`; the newest published version comes from the **npm registry** `dist-tags.latest`
+  (cached 24 h in the Host, retried after 1 h on failure; the board chip, settings block and detail
+  badge share one load, so a cold start spends one registry request). npm is the install channel, so
+  the check cannot lag behind an unpublished GitHub Release; the tag-driven publish workflow also
+  creates the matching GitHub Release. Offline / rate-limited checks degrade only the check area and
   keep the last known version. 更新 hands registry installations (an npm install counts as one) to
   DSH's own update flow; a path-linked checkout opens the release page and shows a copyable
   `git -C <dir> pull --ff-only`; git installs (plugin market) update through the release page / market.

@@ -14,7 +14,9 @@ on:
         default: false
 
 permissions:
-  contents: read
+  # `contents: write` is only used to create the matching GitHub Release after a
+  # successful publish; the tag itself is pushed by the maintainer.
+  contents: write
   # npm provenance: an OIDC token, when the package is published from a public
   # repo. `NPM_TOKEN` below is the fallback credential for classic tokens.
   id-token: write
@@ -83,3 +85,32 @@ jobs:
       - name: Dry run
         if: github.event_name == 'workflow_dispatch' && !inputs.publish
         run: npm publish --dry-run --access public
+
+      # Keep the GitHub Release in lockstep with the npm publish: the About
+      # block reads `dist-tags.latest` from npm, but the release page is the
+      # link target and the human changelog. Idempotent: re-tagging an already
+      # released version only fills the missing Release.
+      - name: Create the GitHub Release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "GitHub Release $tag already exists; skipping."
+            exit 0
+          fi
+          node - <<'NODE'
+            const fs = require('node:fs')
+            const version = require('./package.json').version
+            const changelog = fs.readFileSync('CHANGELOG.md', 'utf8')
+            const start = changelog.indexOf('## ' + version)
+            const next = start === -1 ? -1 : changelog.indexOf('\n## ', start + 3)
+            const section = start === -1 ? '' : changelog.slice(start, next === -1 ? undefined : next).trim()
+            const body = section === ''
+              ? 'See CHANGELOG.md for the changes in this release.'
+              : section + '\n\nInstall: `npm i dsh-opencode-client@' + version + '` (or let the DSH plugin update flow upgrade).'
+            fs.writeFileSync('/tmp/release-notes.md', body + '\n')
+          NODE
+          gh release create "$tag" --title "$tag" --notes-file /tmp/release-notes.md

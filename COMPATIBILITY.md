@@ -277,9 +277,11 @@ Explicitly **not** covered:
 - UI layout, copy and `localStorage` keys.
 
 Breaking changes bump **major**, additive changes **minor**, fixes **patch**. Releases go to npm
-from an annotated `v<version>` tag: `.github/workflows/publish.yml` runs the gates and publishes with
-npm trusted publishing (OIDC), so every tarball carries a provenance attestation naming the tag and
-commit it was built from.
+from an annotated `v<version>` tag: `.github/workflows/publish.yml` runs the gates, publishes with
+npm trusted publishing (OIDC) so every tarball carries a provenance attestation naming the tag and
+commit it was built from, and creates the matching GitHub Release from the CHANGELOG section. The
+plugin's update check reads npm `dist-tags.latest` (not GitHub Releases), so a release cannot be
+missed by the in-app hint even before the Release page exists.
 
 ## Versioning policy
 
