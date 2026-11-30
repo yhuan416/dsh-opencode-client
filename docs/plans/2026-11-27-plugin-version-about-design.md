@@ -77,7 +77,6 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
     "status": "latest",            // latest | update-available | unavailable
     "version": "1.0.1",
     "url": "https://github.com/yhuan416/dsh-opencode-client/releases/tag/v1.0.1",
-    "publishedAt": "2026-11-27T13:11:04Z",
     "checkedAt": 1764260000000,
     "error": "…"                   // 仅 status=unavailable
   }
@@ -189,7 +188,7 @@ listsVersions = pkg.update === 'registry'          // versions.tsx
 
 已实现，分支/工作区：`feat/plugin-about`（`git worktree` 于 `.worktrees/plugin-about`，从 `master` 迁出并 rebase 到 449e7f4，含 PR #50）。
 
-- [lib/about.js](../../lib/about.js)：包信息、仓库 URL 归一化、GitHub Releases 检查（1.4.1 前为 GitHub tags 回退；现读 npm `dist-tags.latest`）、24h/1h 缓存
+- [lib/about.js](../../lib/about.js)：包信息、仓库 URL 归一化、版本检查（读 npm `dist-tags.latest`；1.4.1 之前为 GitHub Releases/tags）、24h/1h 缓存
 - [lib/routes.js](../../lib/routes.js)：`GET /api/opencode-client/about`（`refresh=1` 绕过缓存）
 - [lib/index.js](../../lib/index.js)：组装 `createAbout`（`pluginManager.listBundles` 取安装来源）
 - [lib/client.js](../../lib/client.js)：`useAbout()`、看板 header chip、设置区「关于」块、`plugins.detail.badge`

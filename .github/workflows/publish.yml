@@ -13,8 +13,10 @@ on:
         type: boolean
         default: false
 
-# No workflow-level permissions: the publish job keeps read-only repository
-# access, and only the follow-up release job gets `contents: write`.
+# Default-deny at the workflow level: every job must ask for exactly what it
+# needs (publish: read + id-token, release: contents: write), so a future job
+# cannot silently inherit the repository/organisation default token scope.
+permissions: {}
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
@@ -165,4 +167,10 @@ jobs:
             fs.writeFileSync('/tmp/release-notes.md', body + '\n')
             fs.writeFileSync('/tmp/release-title.txt', title + '\n')
           NODE
-          gh release create "$tag" --title "$(cat /tmp/release-title.txt)" --notes-file /tmp/release-notes.md
+          # Pre-release versions must not become the repository's "Latest"
+          # release (npm keeps them on the `next` dist-tag for the same reason).
+          release_args=""
+          case "$version" in
+            *-*) release_args="--prerelease" ;;
+          esac
+          gh release create "$tag" --title "$(cat /tmp/release-title.txt)" --notes-file /tmp/release-notes.md $release_args
