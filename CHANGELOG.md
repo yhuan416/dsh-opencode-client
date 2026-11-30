@@ -65,6 +65,11 @@
   成"远端继续烧 token"；台账 `errorCode` 回退读 `error.data.code`（provider 路径不再丢 `provider_auth`
   这类身份）；`droppedFrames` 健康行改成 10 分钟窗口（不再永久显示）；宿主校验器与
   `assertSupportedJsonSchema` 绑定注入（只导出 validator 的宿主不再绕过门禁）。
+- **修复 `apply()` 激活期 TDZ**：第三轮的绑定注入把 `validateJsonSchema` 写在 `assertJsonSchema`
+  声明之前，dsh 启动时 `apply()` 抛 `Cannot access 'assertJsonSchema' before initialization`，
+  bundle 激活失败导致**全部 opencode_* 工具与路由消失**（宿主只把该 bundle 标成 failed，不阻止启动）。
+  已调整声明顺序；新增 `test/activate.test.js`：用最小 fake cordis ctx 在 boot 路径上跑 `apply()`，
+  该类接线错误今后会在 CI 失败而不是只在真机重启时才暴露。
 
 ### Tests
 
