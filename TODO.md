@@ -196,10 +196,6 @@
   的显式拒绝策略冲突）。验收：多 server 时未知/缺省 `server` 返回明确错误，不执行、不写入任何远端。
 - [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
   默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
-- [ ] **client 失败态永远 loading**（`lib/client.js` 的 `fetch().catch(function () {})`；`asyncSlot` 的 error
-  文案没有调用方）。验收：`/board` 返回 500 时显示失败文案 + 重试。
-- [ ] **看板内容去重失效**（`lib/client.js` `boardWatch.set` 序列化整包，而 `/board` 每次带新的 `at`）。
-  验收：仅 `at` 变化时不触发 listener 重渲染。
 - [ ] **参数必填性没进 schema**（`lib/tools.js` 无 `required: true`，而 dsh DSL 支持且内置工具在用）。
   验收：`task`/`session`/`command`/`path` 等在 schema 里 required，缺参在入口被拒。
 - [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。

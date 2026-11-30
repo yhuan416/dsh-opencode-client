@@ -88,7 +88,7 @@ function loadClient() {
     effect: (fn) => { fn() },
     get: () => undefined,
   })
-  return { registered, React }
+  return { registered, React, exports }
 }
 
 function renderTree(React, node, depth = 0) {
@@ -143,4 +143,31 @@ test('the board page renders its first-frame skeleton before /board lands', () =
   assert.match(flat, /OpenCode 会话/)
   assert.match(flat, /洞察/)
   assert.doesNotMatch(flat, /正在采集会话状态/)
+})
+
+test('the board dedupe key ignores server clocks but keeps content changes', () => {
+  const { exports } = loadClient()
+  const key = exports.__test.boardSerializationKey
+  const base = { ok: true, at: 100, servers: [{ id: 'n100', probe: { version: '2.4.2', at: 1 }, sessions: 2 }], needsMe: [] }
+  const later = JSON.parse(JSON.stringify(base))
+  later.at = 999
+  later.servers[0].probe.at = 999
+  assert.equal(key(later), key(base), 'a clock-only poll must not re-render the board')
+  const changed = JSON.parse(JSON.stringify(base))
+  changed.servers[0].sessions = 3
+  assert.notEqual(key(changed), key(base), 'a real content change must re-render')
+})
+
+test('a failed first /board renders a failure state with retry, not an endless skeleton', () => {
+  const { registered, React, exports } = loadClient()
+  exports.__test.boardWatch.publish({ value: null, error: 'HTTP 500 读取看板失败', lastPollAt: 0 })
+  try {
+    React.reset()
+    const tree = renderTree(React, registered.main({ subject: SUBJECT }))
+    const flat = JSON.stringify(tree)
+    assert.match(flat, /看板读取失败/)
+    assert.match(flat, /重试/)
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
 })

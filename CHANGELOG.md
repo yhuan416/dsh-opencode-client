@@ -22,6 +22,16 @@
   RFC 8594 `Sunset`（2.0.0 目标日期）；显式 `title` 仍保留 routed provider 的 ` @server` 归属后缀；
   台账在未显式选模型时记录 server 默认模型。
 
+### Fixed
+
+- **client：`/board` 失败不再永远骨架屏**。`boardWatch` 现在保存不可变快照
+  `{value, error, lastPollAt}`：轮询失败时看板显示「看板读取失败」+ **重试**；已有数据时头部显示
+  「刷新失败 · 重试」并保留上一次内容。设置页的远端列表、今日用量、近 7 天归因、委派台账也会在请求失败时
+  进入 error 态并提供重试，而不是一直停在「载入中…」。
+- **看板去重按稳定投影比较**：`/board` 每次都会变 `at`（以及 `probe.at`），之前整包序列化等于每次都不同，
+  空闲页每 5s 全量重渲染；现在只忽略这些时钟字段，真实内容变化仍触发渲染。
+- `opencode_delegations` 的文本行显示台账记录的 `model`（显式选择或 server 默认），此前只写不读。
+
 ### Deprecated
 
 - **`opencode_subagent` 与 `POST /api/opencode-client/delegate` 弃用**：目标 2.0.0 删除（#101）。在此之前
