@@ -9,6 +9,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { apply } from '../lib/index.js'
+import { loadDshTools } from '../lib/dsh-tools.js'
 
 function fakeContext(options) {
   const opts = options === undefined || options === null ? {} : options
@@ -89,8 +90,9 @@ test('apply() opens the durable delegation registry domain and registers opencod
   // is required at activation.
   await apply(harness.ctx, { servers: [{ id: 'boot', url: 'http://127.0.0.1:1', password: 'x' }] })
   // The domain open is deliberately not awaited by apply(): poll briefly.
+  const dshTools = await loadDshTools()
   const deadline = Date.now() + 5000
-  while (Date.now() < deadline && (state.domainSpecs.length === 0 || state.toolDefinitions.length === 0)) {
+  while (Date.now() < deadline && (state.domainSpecs.length === 0 || (dshTools !== undefined && state.toolDefinitions.length === 0))) {
     await new Promise(function (resolve) { setTimeout(resolve, 10) })
   }
   assert.equal(state.domainSpecs.length, 1, 'apply() opens exactly one delegation registry domain')
@@ -98,7 +100,14 @@ test('apply() opens the durable delegation registry domain and registers opencod
   assert.equal(state.domainSpecs[0].version, 1)
   assert.equal(state.domainSpecs[0].layout, 'per-record')
   assert.deepEqual(Object.keys(state.domainSpecs[0].tables), ['delegations'])
-  assert.ok(state.toolDefinitions.some(function (definition) { return definition.name === 'opencode_session_archive' }), 'the archive tool is registered at activation')
+  if (dshTools === undefined) {
+    // CI installs no dsh: the model-facing tools cannot compile, so only the
+    // registry wiring is asserted there (the tool registration is covered on a
+    // host that ships @deepseek-ai/dsh-tools, and by test/tool-contract.test.js).
+    assert.equal(state.toolDefinitions.length, 0)
+  } else {
+    assert.ok(state.toolDefinitions.some(function (definition) { return definition.name === 'opencode_session_archive' }), 'the archive tool is registered at activation')
+  }
   assert.ok(state.effects.includes('opencode-client: delegation registry storage'), 'the domain has a lifecycle effect')
   for (const dispose of state.disposers) {
     try {
