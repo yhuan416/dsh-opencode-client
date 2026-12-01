@@ -232,6 +232,14 @@ assert.match(routesSource, /swrCache\.serve\(/)
 // started instead of letting /usage and /board finish their full scans.
 assert.match(routesSource, /board\.refreshAll\(\{ signal: signal \}\)/)
 assert.match(routesSource, /collectStats\(server, \{ from: from, signal: signal \}\)/)
+// Issue #90 P3s: strict v1 fallback with its own budget, a structured retry code
+// instead of wording matching, and a transient TTL aligned with the board cadence.
+const httpSource = readFileSync(new URL('../lib/http.js', import.meta.url), 'utf8')
+assert.match(httpSource, /export const LEGACY_PROBE_TIMEOUT_MS = 2000/)
+assert.match(httpSource, /Number\.parseInt\(version, 10\) !== 1/)
+assert.match(httpSource, /export const TRANSIENT_PROBE_CACHE_MS = 15000/)
+assert.match(routesSource, /code: 'retrying'/)
+assert.match(clientSource, /payload\.code === "retrying"/)
 const sessionsSource = readFileSync(new URL('../lib/sessions.js', import.meta.url), 'utf8')
 assert.match(sessionsSource, /statsInflight/)
 const insightsSource = readFileSync(new URL('../lib/insights.js', import.meta.url), 'utf8')

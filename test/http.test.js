@@ -492,3 +492,55 @@ test('withInvalidBody does not rewrite unrelated 400 errors', async function () 
   const [guarded] = withInvalidBody([{ path: '/x', fetch: function () { return Promise.reject(other) } }])
   await assert.rejects(guarded.fetch({}), function (error) { return error === other })
 })
+
+test('a healthy v1 fallback without an explicit 1.x version stays transient', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 404, { _tag: 'NotFoundError' })
+    if (request.url === '/global/health') return replyJson(response, 200, { healthy: true })
+    return replyJson(response, 404, {})
+  })
+  try {
+    const server = makeServer({ id: 'ambiguous', url: fake.url, password: 'secret' })
+    // `{healthy:true}` alone is not proof of v1: a future v2 build could serve
+    // the same shape here, and pinning it to v1 would be permanent.
+    await assert.rejects(ensureApiVersion(server), function (error) { return error.code === 'opencode.probe_http' })
+    assert.equal(server.versionProbe, undefined)
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/global/health' }).length, 1)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the v1 fallback skips an HTML response (a v2 SPA is not a health payload)', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 404, { _tag: 'NotFoundError' })
+    if (request.url === '/global/health') {
+      response.writeHead(200, { 'content-type': 'text/html' })
+      response.end('<!doctype html><html></html>')
+      return
+    }
+    return replyJson(response, 404, {})
+  })
+  try {
+    const server = makeServer({ id: 'spa', url: fake.url, password: 'secret' })
+    await assert.rejects(ensureApiVersion(server), function (error) { return error.code === 'opencode.probe_http' })
+    assert.equal(server.versionProbe, undefined)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the v1 fallback has its own short timeout budget', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 404, { _tag: 'NotFoundError' })
+    // /global/health never answers: the fallback must not double the probe budget.
+  })
+  try {
+    const server = makeServer({ id: 'blackhole', url: fake.url, password: 'secret' })
+    const started = Date.now()
+    await assert.rejects(ensureApiVersion(server), function (error) { return error.code === 'opencode.probe_http' })
+    assert.ok(Date.now() - started < 3500, 'the 2 s fallback budget bounds the total probe time')
+  } finally {
+    await fake.close()
+  }
+})

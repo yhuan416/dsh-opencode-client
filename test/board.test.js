@@ -712,12 +712,16 @@ test('POST /sse/retry validates the target and refuses duplicate work', async fu
   route = retryRoute([server('a', { state: 'failed', disposed: true, retry: function () { return true } })])
   response = await call(route, { server: 'a' })
   assert.equal(response.status, 409)
-  assert.match((await response.json()).error, /disposed/)
+  const disposed = await response.json()
+  assert.equal(disposed.code, 'disposed')
+  assert.match(disposed.error, /disposed/)
 
   route = retryRoute([server('a', { state: 'reconnecting', retry: function () { return false } })])
   response = await call(route, { server: 'a' })
   assert.equal(response.status, 409)
-  assert.match((await response.json()).error, /already reconnecting/)
+  const retrying = await response.json()
+  assert.equal(retrying.code, 'retrying')
+  assert.match(retrying.error, /already reconnecting/)
 
   // A single configured server can be retried without repeating its id.
   let retried = 0
