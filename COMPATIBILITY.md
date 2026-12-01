@@ -31,7 +31,8 @@ never re-archives one the user restored manually under scope D (`archiveHandledA
 registry field, never cleared by unarchive). Before writing it re-reads the session: a vanished
 session is only retired (`archiveHandledAt`, never `archivedAt`), and a session whose
 `time.updated`/`time.idle` is more than a minute later than the recorded `settledAt` (i.e. the user
-continued it after the delegation finished) is deferred — no marker, no archive. `archivedAt` is only
+continued it after the delegation finished) is deferred — no marker, no archive (known trade-off: a
+deferred row still consumes one attempt per pass; a dedicated skip marker is tracked in `TODO.md`). `archivedAt` is only
 written after a `session.get` confirms `time.archived`. It is **reversible** (same
 `PATCH /session/{id} {archived:true}` as the tool; nothing is deleted and no message/history is
 modified), capped at 50 attempts per pass, pauses a whole server for a 1h cooldown on server-wide

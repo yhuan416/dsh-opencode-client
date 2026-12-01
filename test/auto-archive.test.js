@@ -81,6 +81,7 @@ async function archiveServer(options) {
   const opts = options === undefined || options === null ? {} : options
   const archived = new Map()
   const vanished = new Set()
+  const patched = new Set()
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') return reply(response, 200, { version: '2.4.2' })
     const match = /^\/api\/session\/([^/?]+)$/.exec(request.url)
@@ -95,9 +96,11 @@ async function archiveServer(options) {
         // transport error (401 is a declared error too, 405/501 are not).
         if (patchStatus === 404) return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: id, message: 'Session not found: ' + id })
         if (patchStatus === 401) return reply(response, 401, { _tag: 'UnauthorizedError', message: 'Authentication required' })
+        if (patchStatus === 403) return reply(response, 403, { _tag: 'PermissionDeniedError', message: 'Permission denied' })
         return reply(response, patchStatus, { error: 'patch rejected with ' + String(patchStatus) })
       }
       if (typeof opts.onPatch === 'function') opts.onPatch(id)
+      patched.add(id)
       let body = {}
       try { body = JSON.parse(request.body === '' ? '{}' : request.body) } catch (error) {}
       if (typeof opts.ignoreArchive === 'function' && opts.ignoreArchive(id)) return reply(response, 204)
@@ -106,6 +109,11 @@ async function archiveServer(options) {
       return reply(response, 204)
     }
     if (request.method === 'GET') {
+      // A confirmation read that fails after the PATCH was accepted: transient
+      // 5xx / network-ish failure, distinct from "GET says not archived".
+      if (patched.has(id) && typeof opts.failGetAfterPatch === 'function' && opts.failGetAfterPatch(id)) {
+        return reply(response, 500, { error: 'confirmation read failed for ' + id })
+      }
       if (vanished.has(id)) return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: id, message: 'Session not found: ' + id })
       if (typeof opts.gone === 'function' && opts.gone(id)) return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: id, message: 'Session not found: ' + id })
       const preArchived = typeof opts.preArchived === 'function' && opts.preArchived(id) === true
@@ -318,6 +326,37 @@ test('an unconfirmed PATCH never writes archivedAt or a permanent handled marker
   }
 })
 
+test('a confirmation session.get that errors after the PATCH takes the failure + server-cooldown path', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ failGetAfterPatch: function (id) { return id === 'ses_readfail' } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_readfail', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const warnings = []
+    const { archiver } = makeArchiver({
+      hours: 72,
+      registry: registry,
+      servers: [makeServer(fake.url)],
+      logger: { info: function () {}, warn: function (message) { warnings.push(String(message)) } },
+    })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(snapshot.lastArchived, 0)
+    assert.equal(snapshot.lastFailed, 1, 'the confirmation-read failure is observable as a failed attempt')
+    assert.equal(snapshot.pausedServers.length, 1, 'it pauses the server rather than poisoning the row')
+    const row = registry.get('v2', 'ses_readfail')
+    assert.equal(row.archivedAt, null, 'no confirmation means no archivedAt')
+    assert.equal(row.archiveHandledAt, null, 'and no permanent handled marker (retryable after the cooldown)')
+    assert.equal(row.archiveFailures, 1, 'the row keeps a retry backoff')
+    assert.match(String(row.lastArchiveError), /confirmation read failed|session.get failed/)
+    assert.equal(warnings.some(function (message) { return /pausing v2/.test(message) }), true)
+    // Paused: the next pass does not PATCH again.
+    const before = fake.requests.filter(function (request) { return request.method === 'PATCH' }).length
+    await archiver.sweepNow()
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, before)
+  } finally {
+    await fake.close()
+  }
+})
+
 test('PATCH 404 with a session that still exists means "endpoint unsupported": pause, keep the row retryable', async function () {
   resetOcClients()
   const fake = await archiveServer({ patchStatus: function () { return 404 } })
@@ -358,8 +397,8 @@ test('PATCH 404 followed by a 404 session.get retires the row (no archivedAt, no
   }
 })
 
-test('401/405/501 (auth or no archive endpoint) pause the server and leave rows retryable', async function () {
-  for (const status of [401, 405, 501]) {
+test('401/403/405/501 (auth or no archive endpoint) pause the server and leave rows retryable', async function () {
+  for (const status of [401, 403, 405, 501]) {
     resetOcClients()
     const fake = await archiveServer({ patchStatus: function () { return status } })
     try {

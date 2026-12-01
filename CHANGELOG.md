@@ -59,7 +59,8 @@
   `archiveHandledAt`（`lib/delegation-registry.js` 新增 additive 可选字段，老记录缺省按
   `archivedAt` 推断），sweep 不「追着」再归档。**只在持久化账本可用时生效**：
   `storage-domain` 未挂载 / 打开失败（内存模式）时 sweep 暂停并记 `lastSkipped`——内存账本无法
-  跨重启识别委派来源，猜着归档不可接受。
+  跨重启识别委派来源，猜着归档不可接受。**已知取舍**：deferred 行（完成后续聊/查看）目前每轮仍
+  占 1 个 attempted 名额（应改成单独 skip 标记、不占名额），本轮有意未做，记在 `TODO.md`。
 
 ### Changed
 
@@ -105,12 +106,13 @@
   （stopReason=error）、从未建会话则零登记。
 - `test/paging.test.js` 增 1 项：默认列表请求（含 cursor 后续页）必须带 `archived=false`，
   防止「省略即包含归档」的服务端语义让归档悄悄失效。
-- 新增 `test/auto-archive.test.js`（28 项）：`0` 完全惰性（无定时器、零请求）；`72` 只归档
+- 新增 `test/auto-archive.test.js`（29 项）：`0` 完全惰性（无定时器、零请求）；`72` 只归档
   完成 ≥72h 的 completed（边界含等号），`error/aborted/max-tokens/新完成/已归档/无 settledAt`
   全部跳过；内存账本与 `isDurable` 默认判据都暂停 sweep（且每生命周期只 warn 一次）；重复
   sweep 幂等、手动 unarchive 不被追归档；单轮 50 条上限 + 下一轮排空剩余 10 条；并发
   `sweepNow` 共享同一 in-flight；单条失败不阻塞其它行、失败行按 1h→2h→4h 退避且不占满名额；
-  **写前活性校验**（续聊过 → deferred 不写标记）；**PATCH 404 + session.get 404 → retire、
+  **写前活性校验**（续聊过 → deferred 不写标记）；**PATCH 后确认 GET 报错 → markArchiveFailure +
+  server 冷却**（与「GET 否认归档」分开覆盖）；**PATCH 403 也暂停 server**；**PATCH 404 + session.get 404 → retire、
   PATCH 404 + session.get 仍存在 → 暂停 server**；**PATCH 被接受但 session.get 否认 → 不写
   `archivedAt`/`archiveHandledAt`、记 failed、暂停 server**；405/501 暂停 server；坏 server
   不阻塞健康 server 拿到名额；server 未配置跳过；`dispose` 在行间打断在途轮次；第一轮
@@ -128,7 +130,7 @@
   失败 reject 且不缓存（下次重试成功）。`test/board.test.js` 三个截断用例改为分页 fake（1500 行
   的 prune/floor/无 floor 语义）；`test/tool-contract.test.js` 断言 `opencode_board` 的
   sessions/truncated 行；`test/client-render.test.js` 断言卡片与页面提示。
-- 全量 `npm run check`：551 项测试全绿。
+- 全量 `npm run check`：552 项测试全绿。
 
 ### Fixed
 

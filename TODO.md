@@ -247,6 +247,10 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   非委派明确拒绝且零请求；`PATCH /session/{id} {archived}`（SDK 2.4.2 已透传）+ `session.get`
   校验；不删除。工具数 29→30，文档/门禁同步。范围 D（`autoArchiveAfterHours`，默认 0 关闭；每小时 sweep、完成 ≥N 小时的 completed 委派、可逆归档、写前活性校验、server 冷却与失败退避）已实现，见
   docs/plans/2026-12-02-2.3.0-session-lifecycle.md
+  - **已知取舍（范围 D，未做）**：deferred 行（完成之后被手动续聊/查看、`time.updated`/`idle`
+    晚于 `settledAt` 1 分钟以上）每轮仍会各消耗 1 次 attempted 名额；正确做法是「首次 deferred 后
+    写一个单独 skip 标记（不写 `archiveHandledAt`、不写 `archivedAt`），后续轮次直接跳过、不占
+    名额」，本轮有意保持保守未做（避免新增第三种状态与语义），先记在这。
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地

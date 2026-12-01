@@ -119,7 +119,8 @@ test('markArchiveHandled / markArchiveFailure never claim archivedAt, and a succ
   const registry = createDelegationRegistry({ now: function () { return 5000 } })
   registry.recordStart({ serverId: 'n100', sessionId: 'ses_sweep' })
   registry.recordSettle('n100', 'ses_sweep', { stopReason: 'completed' })
-  // A vanished session / unconfirmed write: handled marker + diagnostic only.
+  // A vanished session (or one already archived): handled marker + diagnostic only.
+  // An unconfirmed PATCH never uses this entry point (it goes through markArchiveFailure).
   assert.equal(registry.markArchiveHandled('n100', 'ses_sweep', { at: 6000, error: 'session.get 404' }), true)
   let row = registry.get('n100', 'ses_sweep')
   assert.equal(row.archiveHandledAt, 6000)
