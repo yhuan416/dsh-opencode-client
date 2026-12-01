@@ -766,3 +766,34 @@ test('POST /seen answers 502 instead of rejecting when the probe cannot reach th
   assert.equal(body.supported, false)
   assert.match(body.error, /cannot reach|opencode\.network/i)
 })
+
+test('collectPending falls back to the per-session lists via the generated client', async function () {
+  // Older v2 builds lack the location-level `/api/permission/request` and
+  // `/api/form` lists (both 404 here). The fallback is now the SDK's
+  // `permission.list` / `session.form.list`, not the hand-written transport.
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session/ses_running/permission': function () {
+      return { data: [{ id: 'perm_fb', sessionID: 'ses_running', permission: 'bash', patterns: ['echo x'] }] }
+    },
+    '/api/session/ses_running/form': function () {
+      return { data: [{ id: 'form_fb', sessionID: 'ses_running', title: 'Questions', fields: [{ key: 'q0', type: 'string', description: '继续吗？' }] }] }
+    },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'fallback', url: fake.url, password: 'secret' }])
+    const pending = await collectPending(servers[0], ['ses_running'])
+    assert.equal(pending.length, 2)
+    const byKind = {}
+    for (const item of pending) byKind[item.kind] = item
+    assert.equal(byKind.permission.requestId, 'perm_fb')
+    assert.match(byKind.permission.detail, /bash/)
+    assert.equal(byKind.form.requestId, 'form_fb')
+    assert.equal(byKind.form.detail, 'form: 继续吗？')
+    assert.ok(fake.requests.includes('/api/permission/request'), 'the global list is tried first')
+    assert.ok(fake.requests.includes('/api/session/ses_running/permission'))
+    assert.ok(fake.requests.includes('/api/session/ses_running/form'))
+  } finally {
+    await fake.close()
+  }
+})

@@ -257,6 +257,20 @@ assert.doesNotMatch(sessionsSource, deprecatedStatsCall)
 assert.match(sessionsSource, /client\.experimental\.session\.stats\(/)
 assert.match(sessionsSource, /client\.session\.active\(/)
 assert.doesNotMatch(sessionsSource, /opencodeValue\(server, '\/session\/active'/)
+// SDK Phase 2: the SSE wire is parsed by the generated client (no hand-written
+// `GET /api/event` parser / reconnect loop), and neither the probe route nor the
+// per-session pending fallback may re-introduce a second transport for the same
+// URL. The supervisor keeps its own health/reconnect state.
+const sseSource = readFileSync(new URL('../lib/sse.js', import.meta.url), 'utf8')
+assert.match(sseSource, /client\.event\.subscribe\(/)
+assert.doesNotMatch(sseSource, /transport\.transport\.request\(/)
+assert.doesNotMatch(sseSource, /function handleEventBlock\(/)
+// The frame guard is the one remaining wire-level protection; it must stay.
+assert.match(sseSource, /limitEventFrames\(/)
+assert.match(sseSource, /droppedFrames/)
+assert.doesNotMatch(routesSource, /opencodeValue\(/)
+assert.match(sessionsSource, /client\.permission\.list\(/)
+assert.match(sessionsSource, /client\.session\.form\.list\(/)
 const insightsSource = readFileSync(new URL('../lib/insights.js', import.meta.url), 'utf8')
 assert.match(insightsSource, /dailyActivityCache/)
 assert.ok(existsSync(new URL('../lib/warm.js', import.meta.url)), 'lib/warm.js must exist')

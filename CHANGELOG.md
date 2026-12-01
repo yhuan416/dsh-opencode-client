@@ -62,6 +62,35 @@
   COMPATIBILITY / ARCHITECTURE ×2 / TODO §2.1+§7 / `docs/chat-ui-proposal.md` 与
   `opencode_progress` 工具描述改为「仅工具面提供 / 已在 2.1.0 裁剪」；TODO §2.1 标注
   「已执行（2026-12-01）」。
+- **SDK 化（Phase 2，`feat/2.1.0-sdk-phase2`）**：把剩余「裸 HTTP / 手写 wire」收进
+  `@opencode/client@2.4.2`（先做可行性 spike，结论见
+  `docs/plans/2026-12-01-sdk-phase2-event-subscribe-spike.md`；本地协议 13 项 + 真机 e5/n100 各 15 项全过）：
+  - **SSE 传输** `lib/sse.js`：自建 `GET /api/event` 帧解析（CR/LF/CRLF、帧上限、重连 supervisor）→
+    `client.event.subscribe({ signal })` 的 `AsyncIterable`。SDK 只负责 wire 解码与事件 JSON 解析；
+    插件保留原有对外语义：版本探测门槛、`sse.state`/`phase`/`attempts`/`connects`/`lastError*` 健康模型、
+    指数退避 + 10 分钟/20 次放弃 + 手动 `retry()`/`dispose()`、40s 心跳 idle 看门狗、10s 连接看门狗、
+    `subscribeIdle`、事件归一化（`normalizeEvent` 输出不变，board/observation/SSE 消费者零改动）。
+    对 SDK 未提供的两处保护做等价替代：**单帧上限**（SDK 的解析器遇到 >16 MiB 帧会终止整条订阅，
+    现在由公开的 `ClientOptions.fetch` 钩子在 body 层整帧丢弃，`droppedFrames`/`lastDroppedAt`/
+    `skipping` 语义与旧实现一致，一条超大事件不再拆掉所有 session 的流）与 **HTTP 诊断**
+    （401 的 SDK 声明错误不带 status；403/404/非 SSE 200 用钩子记录的 status/content-type 分类，
+    错误码/文案保持 `unauthorized`/`not-found`/`http-NNN`/`bad-content-type`）。
+    **语义变化**：坏 JSON 帧从「跳过该帧」变为「重连」（JSON 解码已归 SDK）；`types` 过滤未使用
+    （实测是纯客户端过滤、不省带宽，board/observation 需要全集）。重连仍由插件 supervisor 做
+    （实测 SDK 不自动重连：服务端侧断流后迭代以 `ClientError(Transport)` 结束，重新 `subscribe()` 即恢复）。
+  - **`/probe` 路由** `lib/routes.js`：去掉第二次手写 `/info`（`opencodeValue`）——版本串已由 Phase 1 的
+    `client.server.info()` 探测结果 `detail` 带出，同一 URL 不再有两种传输。
+  - **per-session permission/form 回退** `lib/sessions.js`：`opencodeValue(...)` → 生成 client 的
+    `client.permission.list({ sessionID })` / `client.session.form.list({ sessionID })`；全局列表端点
+    缺失时的回退语义（`unsupported` → 逐会话）不变。
+  - **保留的裸 HTTP**：只剩 v1 `/global/health` 诊断兜底（Phase 1 已决定保留，本轮不动）。
+  - 测试：`test/sse.test.js` +7 条 SDK supervisor 用例（迭代抛错→重连恢复、dispose 取消待重连、
+    dispose 关闭在连流、403 终态、非 SSE 200 重试恢复、完整超大帧丢弃、坏帧重连）；
+    `test/board.test.js` +1 条 per-session 回退（锁定走 SDK 方法）；`test/probe-route.test.js` 改为锁定
+    「版本来自单次 SDK 探测、无第二次 `/info`」；`scripts/check.mjs` 增加 Phase 2 源码门禁
+    （必须 `client.event.subscribe`，禁止 `transport.transport.request`/`handleEventBlock`，
+    保留 `limitEventFrames`/`droppedFrames`，`/probe` 禁止 `opencodeValue`，回退必须走 SDK 方法）。
+  - 文档：ARCHITECTURE ×2 的 SSE 管道/进程树、TODO §6 决策记录与 §8 已修摘要同步。
 
 ## 2.0.0 (2026-12-01) — [breaking] 删除阻塞派发链路
 

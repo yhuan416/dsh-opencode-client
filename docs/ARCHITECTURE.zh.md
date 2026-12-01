@@ -29,7 +29,7 @@ dsh web 宿主进程
 │   ├── lib/links.js            OpenCode Web UI 深链（/server/<base64url>/session/<id>），用于工具返回与完成通知
 │   ├── lib/provider.js          原生 dsh subagent provider（外部后端）
 │   ├── lib/interactions.js      远端 permission/form → dsh approval / userQuestions
-│   ├── lib/sse.js               每台 server 的 SSE（/api/event）；progress、idle 监听、events 环形缓冲
+│   ├── lib/sse.js               每台 server 的 SSE（`client.event.subscribe`）；supervisor（重连/健康）、帧守卫、idle 监听、events 环形缓冲
 │   ├── lib/observation.js       (server, session) 登记表：running/待办/后台任务/SSE/未读合并成一份状态
 │   │                            （未读不自己记：取 OpenCode 的 time.idle > time.viewed）
 │   ├── lib/jobs.js              v2 后台任务（`/experimental/job`）：活过回合的工作（脚本还在跑、会话已 idle）
@@ -85,8 +85,8 @@ HTTP 路由调用 ──▶ lib/routes.js ─┘
 `/api/info` 探测（自建最小 `@opencode/client` 实例的 `client.server.info()`，用公开 `fetch` 钩子记录
 状态码做诊断，并恢复手工传输的保证：不跟随重定向、先解析 JSON 再看 content-type、8 MiB 上限；
 避免 import `oc-client.js` 造成 `requireV2` 循环/自等待）、少量诊断调用的 Basic 认证与 v1 拒绝。
-手工 `requestRaw` 仍用于 v1 `/global/health` 兜底、`/probe` 路由的二次 `/info` 校验与
-per-session permission/form 回退，其余调用都走生成的 client。tools / routes 不感知版本；
+手工 `requestRaw` 现在只用于 v1 `/global/health` 诊断兜底（2.1.0 已把 SSE、`/probe` 的 info 校验与
+per-session permission/form 回退迁到生成的 client），其余调用都走生成的 client。tools / routes 不感知版本；
 不支持的端点或参数在模块内转成明确的 `OpenCodeError` 或工具错误文本，不会退化成空数据。
 
 直接调用从不经过远端模型：shell 命令、文件读取、git status/diff、目录列举、搜索、abort、
@@ -125,9 +125,11 @@ id，之后可用 `opencode_prompt(session=)` 续聊。自 1.4.1 起异步路径
 ### SSE 管道
 
 ```text
-GET /api/event（Basic），每台 server，重连/退避
-  → 健康：当前状态（connecting|open|reconnecting|failed）+ lastError；终身计数只作诊断
-    （200 后立即断开算失败；连续失败到阈值进 failed 终态，可手动重试）
+每台 server：client.event.subscribe({signal})（@opencode/client）
+  → SDK 负责 wire：GET /api/event（Basic）、SSE 帧解析、JSON 解码、共享连接
+  → 插件负责 SDK 不提供的 supervisor：重连/退避、「200 后立即断开算失败」、放弃阈值 + 手动重试、
+    心跳/连接看门狗、abort/dispose，以及 ClientOptions.fetch 钩子里的 body 帧守卫
+    （单帧 >16 MiB 时整帧丢弃而不是终止整条流）；钩子同时保留 SDK 折掉的 HTTP status/content-type 诊断
   → normalizeEvent（lib/events.js）：session.text / reasoning / tool / step / execution.* /
     permission.* / form.* → canonical event
   → completionKind：仅 session.execution.*
@@ -138,6 +140,10 @@ GET /api/event（Basic），每台 server，重连/退避
   → 同一 canonical 事件也交给 run 作用域的 watchInteractions 轮询兜底
     （session 级 /session/{sid}/permission、/form）
 ```
+
+手写 `GET /api/event` 解析与重连循环已在 2.1.0（SDK Phase 2）删除；SDK 本身不自动重连，
+上面的 supervisor 仍然必须保留。可行性证据见
+`docs/plans/2026-12-01-sdk-phase2-event-subscribe-spike.md`。
 
 `GET /list` 的 `running` 计数不是 SSE 状态：路由自己用 `collectStatus`（`/session/active`）加
 `server.progress` 计算。`lib/sse.js` 里的 `server.sessionState` 只写不读（`/board` 与 `/list` 都不读它）。
@@ -164,7 +170,7 @@ GET /api/event（Basic），每台 server，重连/退避
 | 读面在 `sessions` / `catalog` / `workspace` 归一化 | 所有工具只消费统一形状，API 差异集中、可测试，不会泄漏到工具定义 |
 | `@opencode/client` 锁定精确版本 | 升级是刻意行为：先验证兼容性，再单独发版抬高 pin |
 | 探测一次并记录失败原因 | 401 表示密码错误；其它失败可在启动日志与 `server.versionProbe` 诊断，而不是静默 |
-| 探测走 `@opencode/client`（`client.server.info()`），`requestRaw` 仅留兜底 | 探测用 `fetch` 钩子保留按状态的诊断（不跟随重定向、先解析 JSON、8 MiB 上限），最小实例避免 `oc-client` → `requireV2` 的循环/自等待；剩余手工调用都是生成 client 覆盖不到的诊断兜底 |
+| 探测走 `@opencode/client`（`client.server.info()`），`requestRaw` 仅留 v1 健康兜底 | 探测用 `fetch` 钩子保留按状态的诊断（不跟随重定向、先解析 JSON、8 MiB 上限），最小实例避免 `oc-client` → `requireV2` 的循环/自等待；2.1.0 又把 SSE、`/probe` 的 info 校验与 per-session pending 回退迁到生成 client |
 | 传输失败一律抛 `OpenCodeError`，不降级为空数据 | 401、HTML/SPA、非 JSON、非 2xx、超时都是显式错误，避免“0 条结果”掩盖真实故障 |
 | v2 无对应端点的能力：能补则补，不能补才显式失败 | 文本 find / session todo 用 v2 原生能力补回；share、tool ids 没有替代端点，返回明确错误/提示 |
 | 结构化输出用 prompt 约束，而非 `format=` | schema 跨模型可移植，结果在本地校验 |
