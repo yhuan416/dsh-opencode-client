@@ -849,8 +849,9 @@ test('collectPending fallback parses a bare array from an older per-session list
     assert.match(byKind.permission.detail, /bash/)
     assert.equal(byKind.form.requestId, 'form_bare')
     assert.equal(byKind.form.detail, 'form: 继续吗？')
-    // Generated client first, then the parse-first fallback on the same path.
+    // Generated client first, then the parse-first fallback on both paths.
     assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/permission' }).length, 2)
+    assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/form' }).length, 2)
   } finally {
     await fake.close()
   }
@@ -877,6 +878,7 @@ test('collectPending fallback parses valid JSON under a non-JSON content type', 
     assert.equal(byKind.form.requestId, 'form_text')
     assert.equal(byKind.form.detail, 'form: 继续吗？')
     assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/permission' }).length, 2)
+    assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/form' }).length, 2)
   } finally {
     await fake.close()
   }

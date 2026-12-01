@@ -1070,6 +1070,40 @@ test('sdk: a complete oversized frame is dropped without entering skip mode', as
   }
 })
 
+test('sdk: a 200 without content-type is bad-content-type and recovers', async function () {
+  let opens = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      if (opens === 1) {
+        // No content-type header at all (old/odd proxy): same branch as HTML.
+        response.writeHead(200)
+        response.end('')
+        return
+      }
+      openSse(response)
+      stream = response
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 300, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-no-content-type', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.lastErrorCode === 'bad-content-type' }, 3000)
+    assert.match(server.sse.lastError, /no content-type instead of text\/event-stream/)
+    assert.equal(server.sse.connects, 0, 'a header-less 200 must never count as a healthy open')
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 && stream !== undefined }, 4000)
+    assert.equal(server.sse.lastErrorCode, undefined)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
 test('sdk: a 3xx redirect is not followed and backs off instead of failing', async function () {
   let opens = 0
   let redirectTarget = 0

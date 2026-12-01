@@ -48,7 +48,8 @@
     `client.session.active()`（#18/#23 早已迁移，仓库内无裸 `/session/active`），本轮未改实现；
     失败仍报错、绝不降级成空 map，并加门禁防回退。
   - **保留的裸 HTTP（`requestRaw`，Phase 2 再收）**：v1 `/global/health` 兜底、`/probe` 路由的
-    二次 `/info` 校验、per-session permission/form 回退。
+    二次 `/info` 校验、per-session permission/form 回退。（Phase 2 已收口后两项的传输，见下条
+    Phase 2；`parse-first` 补读与 v1 兜底仍保留。）
 - 测试：`test/http.test.js` 新增探测侧 3xx/HTML/non-JSON/无版本/401-非JSON/invalid-url/
   非 http(s) scheme/网络内层 cause/body 挂起超时用例，以及**真实走非 JSON content-type 的
   parse-first 用例**（裸 `writeHead(200)`、显式 `text/plain`，两种都会在移除 parse-first 后失败）、
@@ -97,9 +98,11 @@
     缺失时的回退语义（`unsupported` → 逐会话）不变。生成 client 强制 `application/json` 且只解
     `{data}`，旧版可能回裸数组或 `text/plain` + 合法 JSON——这两种「SDK 解不开」的结果按旧语义用
     parse-first 的 `opencodeValue` 补读一次（合规 server 仍只发一次请求），不静默报「无待办」。
-  - **保留的裸 HTTP**：只剩 v1 `/global/health` 诊断兜底（Phase 1 已决定保留，本轮不动）。
-  - 测试：`test/sse.test.js` +13 条 SDK supervisor 用例（迭代抛错→重连恢复、dispose 取消待重连、
-    dispose 关闭在连流、403/404 终态、非 SSE 200 重试恢复且锁 `bad-content-type`、完整超大帧丢弃不置
+  - **尚未 SDK 化的裸 HTTP**：v1 `/global/health` 诊断兜底（Phase 1 已决定保留）、per-session
+    permission/form 回退里的 parse-first 补读（仅旧构建裸数组 / 非 JSON 时触发，见上一条）、
+    `scripts/e2e-live.mjs` 的 `/config/providers`。
+  - 测试：`test/sse.test.js` +14 条 SDK supervisor 用例（迭代抛错→重连恢复、dispose 取消待重连、
+    dispose 关闭在连流、403/404 终态、非 SSE 200（HTML / 无 content-type）重试恢复且锁 `bad-content-type`、完整超大帧丢弃不置
     `skipping`、坏帧重连、3xx 不跟随、近上限帧+尾随小帧不重连、连接失败保留 cause code、
     心跳窗口内不被 idle 看门狗误杀、长命流坏帧最终 `gave-up`、SSE 请求带 `accept`）；
     `test/board.test.js` +3 条 per-session 回退（SDK 方法、裸数组、`text/plain` + 合法 JSON）；

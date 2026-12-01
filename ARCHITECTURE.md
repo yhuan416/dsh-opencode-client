@@ -93,9 +93,10 @@ envelopes. `http.js` probes `/api/info` through its own minimal generated client
 diagnosis and restores the hand-written transport's guarantees (no redirect following, parse-first
 JSON, an 8 MiB response cap). The probe instance is created locally instead of imported from
 `oc-client.js`: that module awaits `requireV2` (→ `ensureApiVersion` → probe), so reusing it here
-would self-deadlock and close an import cycle. The hand-written `requestRaw` is now only the v1 `/global/health` diagnostic fallback (2.1.0
-moved SSE, `/probe`'s info check and the per-session permission/form fallback onto the generated
-client); every other call is a generated-client call. tools/routes are version agnostic; an
+would self-deadlock and close an import cycle. Hand-written `requestRaw` calls now only back the
+v1 `/global/health` diagnostic fallback, the parse-first re-read in the per-session
+permission/form fallback (old builds answering a bare array or non-JSON), and
+`scripts/e2e-live.mjs`'s `/config/providers`; every other call is a generated-client call. tools/routes are version agnostic; an
 unsupported endpoint or argument becomes an explicit `OpenCodeError` or tool error text, never
 empty data.
 
@@ -214,7 +215,7 @@ assembled per field `key` into `{key: value}`, and dismissal (reject / user clos
 | Normalize read surfaces in `sessions` / `catalog` / `workspace` | all tools consume one shape; API differences stay centralized and testable instead of leaking into tool definitions |
 | Pin `@opencode/client` to an exact version | upgrades are deliberate: compatibility is verified, then the pin is bumped and released independently |
 | Probe once and record failures | a 401 means a bad password; other failures are diagnosable (startup log + `server.versionProbe`) instead of silent |
-| Probe through `@opencode/client` (`client.server.info()`) while `requestRaw` remains only for the v1 health fallback | the probe keeps its status-based diagnosis via a `fetch` hook (no redirects, parse-first JSON, 8 MiB cap), and a local instance avoids the `oc-client` → `requireV2` cycle/self-wait; 2.1.0 also moved SSE, `/probe`'s info check and the per-session pending fallback onto the generated client |
+| Probe through `@opencode/client` (`client.server.info()`) while `requestRaw` remains only for three documented fallbacks | the probe keeps its status-based diagnosis via a `fetch` hook (no redirects, parse-first JSON, 8 MiB cap), and a local instance avoids the `oc-client` → `requireV2` cycle/self-wait; 2.1.0 also moved SSE, `/probe`'s info check and the per-session pending transport onto the generated client (its parse-first re-read for malformed old builds remains) |
 | Transport failures raise `OpenCodeError`, never degrade to empty data | 401, HTML/SPA, non-JSON, non-2xx and timeouts are explicit errors, so "0 results" cannot mask a real failure |
 | Capabilities without a v2 endpoint fail explicitly | share, tool ids, text find and session todos have no replacement endpoint; return a clear error/hint |
 | Structured output is prompt-enforced, not `format=` | schemas stay portable across models; result is validated locally |

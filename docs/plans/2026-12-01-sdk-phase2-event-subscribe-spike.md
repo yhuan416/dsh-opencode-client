@@ -152,7 +152,7 @@ spike 结论判定「可安全替换」，`lib/sse.js` 已按 A.7 实施，并�
 
 | 验证项 | 结果 |
 | --- | --- |
-| `npm run check` | **383/383 通过**（含原有 sse 测试原样通过 + 新增 13 条 SDK supervisor 用例；board 3 条回退用例） |
+| `npm run check` | **384/384 通过**（含原有 sse 测试原样通过 + 新增 14 条 SDK supervisor 用例；board 3 条回退用例） |
 | 真机 e2e（`scripts/e2e-live.mjs`） | e5 **11/11**、n100 **11/11**（probe / 读面 / 建会话+异步委派 / 结构化 / follow-up / shell / workspace / fork+compact / abort / v1 unsupported） |
 | 插件级 SSE（e5/n100） | `state=open, connects=1, healthy=true`；真实 prompt 后 `subscribeIdle` 收到 `succeeded`、`server.progress.status=idle`、events 环形缓冲记录到 `session.execution.succeeded`、`droppedFrames=0`；`dispose()` 后连接关闭、无重连 |
 | 真机 board 读面（e5/n100） | `scripts/probe-observation.mjs` 正常输出（探测 v2、sessions 250/401、running/pending 计数） |
