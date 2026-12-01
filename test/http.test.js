@@ -659,14 +659,31 @@ test('a 3xx probe answer is a transient failure and never writes versionProbe', 
   }
 })
 
-test('a JSON probe body without a JSON content-type is accepted (parse-first)', async function () {
-  // Some front proxies mislabel JSON as text/plain; the hand-written probe
+test('a valid JSON probe body with no content-type is accepted (parse-first)', async function () {
+  // Real request: `writeHead(200)` adds no content-type, so the generated
+  // client's `json()` would raise UnsupportedContentType. The hand-written probe
   // parsed the body itself, so a valid 2.4.2 answer must still be detected.
   const fake = await startServer(function (request, response) {
-    reply(response, 200, { version: '2.4.2', pid: 42 })
+    response.writeHead(200)
+    response.end(JSON.stringify({ version: '2.4.2', pid: 42 }))
   })
   try {
     const server = makeServer({ id: 'no-content-type', url: fake.url, password: 'secret' })
+    const info = await ensureApiVersion(server)
+    assert.equal(info.version, '2')
+    assert.equal(info.reason, 'probe-ok')
+    assert.equal(info.detail, '2.4.2')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a valid JSON probe body served as text/plain is accepted (parse-first)', async function () {
+  const fake = await startServer(function (request, response) {
+    reply(response, 200, JSON.stringify({ version: '2.4.2', pid: 42 }), 'text/plain')
+  })
+  try {
+    const server = makeServer({ id: 'text-plain-json', url: fake.url, password: 'secret' })
     const info = await ensureApiVersion(server)
     assert.equal(info.version, '2')
     assert.equal(info.reason, 'probe-ok')
@@ -722,20 +739,64 @@ test('a probe whose response body hangs is a timeout, not a version decision', a
   }
 })
 
-test('an oversized probe response is rejected instead of buffered', async function () {
-  const oversized = '{"version":"2.4.2","pid":1,"pad":"' + 'x'.repeat(9 * 1024 * 1024) + '"}'
+test('an oversized chunked probe body is cancelled at the cap, not buffered whole', async function () {
+  // No Content-Length: Node answers with chunked encoding. The probe must count
+  // chunks as they arrive, cancel the reader at 8 MiB and never buffer the whole
+  // (here 64 MiB) body. `finished` would flip only if the body were read to the end.
+  const chunk = 'x'.repeat(256 * 1024)
+  let finished = false
+  let cancelled = false
   const fake = await startServer(function (request, response) {
-    reply(response, 200, oversized, 'application/json')
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.on('error', function () {})
+    response.on('finish', function () { finished = true })
+    response.on('close', function () { if (finished !== true) cancelled = true })
+    response.write('{"version":"2.4.2","pid":1,"pad":"')
+    let sent = 0
+    function pump() {
+      while (sent < 64 * 1024 * 1024) {
+        sent += chunk.length
+        if (response.write(chunk) !== true) {
+          response.once('drain', pump)
+          return
+        }
+      }
+      response.end('"}')
+    }
+    pump()
   })
   try {
-    const server = makeServer({ id: 'oversized', url: fake.url, password: 'secret' })
+    const server = makeServer({ id: 'chunked-oversized', url: fake.url, password: 'secret' })
+    await assert.rejects(ensureApiVersion(server), function (error) {
+      assert.ok(error instanceof OpenCodeError)
+      assert.equal(error.code, 'opencode.response_too_large')
+      return true
+    })
+    await new Promise(function (resolve) { setTimeout(resolve, 100) })
+    assert.equal(finished, false, 'the oversized body was not read to completion')
+    assert.equal(cancelled, true, 'the client cancelled the body at the cap')
+    assert.equal(server.versionProbe, undefined)
+    assert.equal(server.versionProbeTransient.code, 'opencode.response_too_large')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an oversized Content-Length is rejected before reading the body', async function () {
+  const fake = await startServer(function (request, response) {
+    // Declare 9 MiB, send only a prefix: the header alone must reject the probe,
+    // and the body stream is cancelled instead of being read.
+    response.writeHead(200, { 'content-type': 'application/json', 'content-length': String(9 * 1024 * 1024) })
+    response.write('{"version":"2.4.2"')
+  })
+  try {
+    const server = makeServer({ id: 'declared-oversized', url: fake.url, password: 'secret' })
     await assert.rejects(ensureApiVersion(server), function (error) {
       assert.ok(error instanceof OpenCodeError)
       assert.equal(error.code, 'opencode.response_too_large')
       return true
     })
     assert.equal(server.versionProbe, undefined)
-    assert.equal(server.versionProbeTransient.code, 'opencode.response_too_large')
   } finally {
     await fake.close()
   }

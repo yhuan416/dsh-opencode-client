@@ -29,8 +29,10 @@
     `http.js → @opencode/client`。生成 client 把 HTTP 状态折进类型化错误，因此用公开的
     `ClientOptions.fetch` 钩子记录 status/content-type，按状态映射原有诊断，并恢复旧手工传输
     的三条保证：**不跟随重定向**（`redirect: 'manual'`；否则 3xx 可能被跟成 200 HTML，把一次
-    瞬态跳转钉成永久 v1）、**先解析 JSON 再看 content-type**（合法 JSON 配 text/plain 也能识别）、
-    **8 MiB 响应上限**（`opencode.response_too_large`）。请求带 `accept: application/json`；
+    瞬态跳转钉成永久 v1）、**先解析 JSON 再看 content-type**（200 响应先读 body 并 `JSON.parse`，
+    合法 JSON 即使没有 content-type 或配 `text/plain` 也能识别，不再误记 `non-json`）、
+    **8 MiB 响应上限**（`opencode.response_too_large`：有 `Content-Length` 提前拒绝，chunked 体按
+    reader 逐块计数、超限立即 `cancel()`，不整包缓冲）。请求带 `accept: application/json`；
     网络错误保留内层 cause（如 `ECONNREFUSED`）；非 http(s) scheme 在发请求前报
     `opencode.invalid_url`。**错误语义**：探测只写 `versionProbe`（`probe-ok`/`version-1`/
     `unauthorized`/`forbidden`/`html-response`/`non-json`/`invalid-response`），或抛瞬态的
@@ -47,8 +49,11 @@
     失败仍报错、绝不降级成空 map，并加门禁防回退。
   - **保留的裸 HTTP（`requestRaw`，Phase 2 再收）**：v1 `/global/health` 兜底、`/probe` 路由的
     二次 `/info` 校验、per-session permission/form 回退。
-- 测试：`test/http.test.js` 新增探测侧 3xx/HTML/non-JSON/无 content-type 的 JSON/无版本/
-  401-非JSON/invalid-url/非 http(s) scheme/网络内层 cause/body 挂起超时/8 MiB 上限用例，
+- 测试：`test/http.test.js` 新增探测侧 3xx/HTML/non-JSON/无版本/401-非JSON/invalid-url/
+  非 http(s) scheme/网络内层 cause/body 挂起超时用例，以及**真实走非 JSON content-type 的
+  parse-first 用例**（裸 `writeHead(200)`、显式 `text/plain`，两种都会在移除 parse-first 后失败）、
+  **8 MiB 上限用例**（无 Content-Length 的 chunked 超限必须被 cancel 而不是读完整包 + 声明
+  Content-Length 的提前拒绝），
   新增 `test/sdk-phase1.test.js` 锁定探测/统计/活跃的成功路径与失败不降级；`scripts/check.mjs`
   增加源码锚点（探测必须 `client.server.info()` 且 `redirect: 'manual'`、统计必须
   `client.experimental.session.stats`、拦截 deprecated `session.stats` 的引号/方括号变体、禁止裸
