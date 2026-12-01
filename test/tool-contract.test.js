@@ -69,6 +69,13 @@ function makeHarness(options) {
     collectMcpStatus: spy('collectMcpStatus'),
     getSubagents: function () { return undefined },
     delegations: opts.delegations !== undefined ? opts.delegations : { list: function () { return { rows: [], summary: { total: 0, ok: 0, failed: 0, aborted: 0, running: 0, steps: 0, cost: 0, byServer: [] } } } },
+    // The durable delegation registry gates opencode_session_archive; a fake
+    // that answers "not a delegation" keeps the tool registered for the drift gate.
+    delegationRegistry: opts.delegationRegistry !== undefined ? opts.delegationRegistry : {
+      has: function () { return false },
+      list: function () { return { rows: [], total: 0 } },
+      describeStorage: function () { return { mode: 'memory', rows: 0, lastPersistError: null } },
+    },
     toolsService: {
       register: function (definition) {
         definitions.push(definition)
@@ -112,9 +119,9 @@ const REQUIRED = {
   opencode_inbox: ['session'],
 }
 
-test('all 29 tool definitions are registered (count drift gate, runs without dsh-tools too)', function () {
+test('all 30 tool definitions are registered (count drift gate, runs without dsh-tools too)', function () {
   const harness = makeHarness()
-  assert.equal(harness.raws.length, 29, 'all 29 tool definitions must compile')
+  assert.equal(harness.raws.length, 30, 'all 30 tool definitions must compile')
 })
 
 test('every tool definition compiles under the real dsh DSL (required params included)', function (t) {
@@ -122,7 +129,7 @@ test('every tool definition compiles under the real dsh DSL (required params inc
   const harness = makeHarness()
   // In an environment that *does* have dsh-tools, lock that every one of the
   // definitions survives real-DSL compilation (not just the raw authoring objects).
-  assert.equal(harness.compiled.length, 29, 'all 29 definitions must compile under the real dsh DSL')
+  assert.equal(harness.compiled.length, 30, 'all 30 definitions must compile under the real dsh DSL')
   // The authoring annotation must survive compilation: dsh turns
   // `required: true` on a property into the wire-level `parameters.required`.
   for (const name of Object.keys(REQUIRED)) {

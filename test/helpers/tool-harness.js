@@ -21,6 +21,14 @@ export function makeToolHarness(servers, options) {
       },
     },
     dshTools: { defineTool: function (definition) { return definition } },
+    // Every registered tool must stay registered: the durable delegation
+    // registry gates opencode_session_archive, so provide a "no delegation"
+    // stub unless the test injects a real one.
+    delegationRegistry: extra.delegationRegistry !== undefined ? extra.delegationRegistry : {
+      has: function () { return false },
+      list: function () { return { rows: [], total: 0 } },
+      describeStorage: function () { return { mode: 'memory', rows: 0, lastPersistError: null } },
+    },
     effect: function (fn) {
       const dispose = fn()
       return function () { try { if (typeof dispose === 'function') dispose() } catch (error) {} }

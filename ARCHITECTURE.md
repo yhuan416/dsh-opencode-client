@@ -39,6 +39,10 @@ dsh web host process
 │   ├── lib/insights.js          windowed fleet insights + 30-day daily activity (sessions/tokens/steps)
 │   ├── lib/skills.js            per-skill counts: walks messages for `skill` input.id (lazy, cached)
 │   ├── lib/ledger.js            delegation ledger: one bounded row per delegated run (in-process ring)
+│   ├── lib/delegation-registry.js durable registry of plugin-created sessions (ctx.storageDomain) —
+│   │                            archive eligibility, minimal fields, fail-open
+│   ├── lib/session-archive.js   reversible archive: PATCH /session/{id} {archived}, archive-state
+│   │                            reads for delegated sessions, 401/404/405 diagnostics
 │   ├── lib/run-usage.js         per-session token/cost counters fed by `session.step.ended`
 │   ├── lib/structured.js        JSON-schema subset (type/required/properties/items/enum) for structured output
 │   ├── lib/version.js          "is a newer OpenCode out?" via the official update service (1 h cache)
@@ -46,7 +50,7 @@ dsh web host process
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
 │   ├── lib/routes.js            /api/opencode-client/* host routes (15: 14 UI + /list, in the 1.x promise until 3.0.0)
-│   └── lib/tools.js             29 model-facing opencode_* tools
+│   └── lib/tools.js             30 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
 remote machines
@@ -66,6 +70,7 @@ remote machines
 | Interactions | session-scoped `/session/{sid}/permission/{rid}/reply {decision}`, `/session/{sid}/form` + `/reply {answer}` / `DELETE`; SSE events, with run-scoped polling as the fallback | `interactions.js` |
 | Workspace | async `/shell` → `/shell/{id}` → `/shell/{id}/output`, `/vcs/*` (`mode=working` / `branch` / `committed`), raw `/fs/read`, `/fs/find` (files only) | `workspace.js` |
 | Management | `/fork {before}`, `/compact`, built-in `init` command, `/session?parentID=` | `manage.js` |
+| Session lifecycle | `PATCH /session/{id} {archived:true\|false}` (204) + `session.get` `time.archived` / `archived=true` listing; reversible, delegated sessions only | `session-archive.js`, `delegation-registry.js` |
 | Insights (board top area) | windowed aggregates from `/experimental/session/stats` (tools=detail) + session counts; daily series is steps-only | `insights.js` |
 | Skill usage | walks session messages for `skill` calls and their `input.id` (lazy endpoint, 10-min cache, `truncated` flag) | `skills.js` |
 | Upgrade hint | latest release from the official update service (the local API has no check endpoint); startup + daily, 24 h cache, failures hide the badge | `version.js` |

@@ -318,6 +318,23 @@ assert.match(toolsSource, /serverId: wanted/)
 assert.doesNotMatch(toolsSource, /name: 'opencode_subagent'/)
 assert.doesNotMatch(readFileSync(new URL('../lib/routes.js', import.meta.url), 'utf8'), /api\/opencode-client\/delegate'/)
 
+// Tool count drift gate: the number the code registers, the tool-contract test,
+// the README flow diagram and docs/TOOLS must agree. A tool added without the
+// docs (or a doc count left behind) fails here instead of shipping a lie.
+const registeredToolCount = (toolsSource.match(/name: 'opencode_[a-z_]+'/g) || []).length
+  + (toolsSource.match(/catalogTool\('opencode_[a-z_]+'/g) || []).length
+assert.equal(registeredToolCount, 30, 'the registered tool definitions are the source of the documented count')
+const toolCountSources = [
+  ['README.md', readFileSync(new URL('../README.md', import.meta.url), 'utf8'), /tools<br\/>30 × opencode_\*/],
+  ['README.md', readFileSync(new URL('../README.md', import.meta.url), 'utf8'), /30 model-facing `opencode_\*` tools/],
+  ['README.zh.md', readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8'), /tools<br\/>30 × opencode_\*/],
+  ['README.zh.md', readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8'), /30 个面向模型的 `opencode_\*` 工具/],
+  ['docs/TOOLS.zh.md', readFileSync(new URL('../docs/TOOLS.zh.md', import.meta.url), 'utf8'), /本插件的 30 个面向模型的工具/],
+]
+for (const entry of toolCountSources) assert.match(entry[1], entry[2], entry[0] + ' must advertise the current tool count')
+const contractTest = readFileSync(new URL('../test/tool-contract.test.js', import.meta.url), 'utf8')
+assert.match(contractTest, /assert\.equal\(harness\.raws\.length, 30,/, 'test/tool-contract.test.js count must match')
+
 // Observation registry: key shape, precedence, and the board projection.
 assert.equal(observationKey('server-a', 'ses_1'), 'server-a\u0000ses_1')
 assert.deepEqual(OBSERVATION_STATUSES.slice(0, 2), ['waiting-permission', 'waiting-question'])

@@ -121,6 +121,70 @@ test('a start rejected by the duplicate-run guard leaves no failed ledger row', 
   await fake.close()
 })
 
+test('a provider start records the created session in the durable delegation registry', async function () {
+  const fake = await startFakeServer(function (request, response) {
+    if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
+    if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+    if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: 'ses_reg_1', title: 'x', location: { directory: '/tmp' } } })
+    if (request.path === '/api/session/ses_reg_1/message') return jsonReply(response, { data: [] })
+    if (request.path === '/api/session/ses_reg_1/prompt') return jsonReply(response, { data: {} })
+    return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+  })
+  const servers = normalizeServers([{ id: 'reg', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const { createDelegationRegistry } = await import('../lib/delegation-registry.js')
+  const registry = createDelegationRegistry()
+  const provider = createProvider(servers[0], {
+    pathMap: [],
+    ledger: createLedger(),
+    activeRuns: new Map(),
+    subscribeIdle: function () { return function () {} },
+    delegationRegistry: registry,
+  })
+  const run = await provider.start({ prompt: [{ type: 'text', text: 'register me' }], label: 'reg' })
+  try {
+    // The session id only exists after `ensureSession`; that is exactly where
+    // the registry learns the session is plugin-created (archive eligibility).
+    assert.equal(registry.has('reg', 'ses_reg_1'), true)
+    assert.equal(registry.get('reg', 'ses_reg_1').stopReason, null, 'the run is still open')
+    assert.equal(registry.has('reg', 'ses_handmade'), false)
+  } finally {
+    await run.dispose()
+    await fake.close()
+  }
+})
+
+test('a duplicate-guard rejection keeps the created session registered with the error outcome', async function () {
+  const fake = await startFakeServer(function (request, response) {
+    if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
+    if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+    if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: 'ses_reg_busy', title: 'x', location: { directory: '/tmp' } } })
+    return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+  })
+  const servers = normalizeServers([{ id: 'regbusy', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const { createDelegationRegistry } = await import('../lib/delegation-registry.js')
+  const registry = createDelegationRegistry()
+  const activeRuns = new Map([[runKey({ id: 'regbusy' }, 'ses_reg_busy'), { serverId: 'regbusy', directory: '/tmp' }]])
+  const provider = createProvider(servers[0], { pathMap: [], ledger: createLedger(), activeRuns: activeRuns, delegationRegistry: registry })
+  try {
+    await assert.rejects(provider.start({ prompt: [{ type: 'text', text: 'dup' }], label: 'dup' }), /already has a run in flight/)
+    // The run never became a dsh child, but the remote session does exist and
+    // was created by this plugin: the registry keeps it (with its real outcome).
+    assert.equal(registry.has('regbusy', 'ses_reg_busy'), true)
+    assert.equal(registry.get('regbusy', 'ses_reg_busy').stopReason, 'error')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a start that never creates a session records nothing in the delegation registry', async function () {
+  const servers = normalizeServers([{ id: 'deadreg', url: 'http://127.0.0.1:1', password: 'secret', apiVersion: '2' }])
+  const { createDelegationRegistry } = await import('../lib/delegation-registry.js')
+  const registry = createDelegationRegistry()
+  const provider = createProvider(servers[0], { pathMap: [], ledger: createLedger(), activeRuns: new Map(), delegationRegistry: registry })
+  await assert.rejects(provider.start({ prompt: [{ type: 'text', text: 'never runs' }], label: 'dead' }))
+  assert.equal(registry.size(), 0, 'no session id, so there is nothing to archive and nothing to record')
+})
+
 test('applyOutputSchema returns the value, or the failure the parent must see', function () {
   const schema = { type: 'object', required: ['word'], properties: { word: { type: 'string', enum: ['pong'] } } }
   assert.deepEqual(applyOutputSchema('{"word":"pong"}', schema), { structured: { word: 'pong' } })

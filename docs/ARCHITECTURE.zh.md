@@ -36,12 +36,15 @@ dsh web 宿主进程
 │   ├── lib/insights.js          看板洞察（7/30 天）+ 30 天活跃度（会话/Token/Steps 按日聚合）
 │   ├── lib/skills.js            技能加载明细：扫消息取 skill 的 input.id（懒加载、缓存）
 │   ├── lib/ledger.js            委派台账：每次委派一行（进程内有界环形缓冲）
+│   ├── lib/delegation-registry.js 持久化委派账本：本插件创建的会话（ctx.storageDomain），
+│   │                            归档资格、最小字段、fail-open
+│   ├── lib/session-archive.js   可逆归档：PATCH /session/{id} {archived}、归档状态读取、401/404/405 诊断
 │   ├── lib/run-usage.js         按会话累计 token/成本（来自 `session.step.ended`）
 │   ├── lib/structured.js        JSON Schema 子集校验（type/required/properties/items/enum）
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
 │   ├── lib/routes.js            /api/opencode-client/* 宿主路由（15 条：14 条 UI + /list，1.x 兼容承诺内，随 3.0.0 再评估）
-│   └── lib/tools.js             29 个面向模型的 opencode_* 工具
+│   └── lib/tools.js             30 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
 远端机器
@@ -61,6 +64,7 @@ dsh web 宿主进程
 | 交互 | 会话作用域 `/session/{sid}/permission/{rid}/reply {decision}`、`/session/{sid}/form` + `/reply {answer}` / `DELETE`；SSE 事件驱动 + run 作用域轮询兜底 | `interactions.js` |
 | 工作区 | 异步 `/shell` → `/shell/{id}` → `/shell/{id}/output`、`/vcs/*`（`mode=working` / `branch` / `committed`）、原始 `/fs/read`、`/fs/find`（仅文件） | `workspace.js` |
 | 管理 | `/fork {before}`、`/compact`、内置 `init` 命令、`/session?parentID=` | `manage.js` |
+| 会话生命周期 | `PATCH /session/{id} {archived:true\|false}`（204）+ `session.get` 的 `time.archived` / `archived=true` 列表；可逆，仅委派会话 | `session-archive.js`、`delegation-registry.js` |
 | 看板洞察 | `/experimental/session/stats`（tools=detail）+ 会话计数的窗口聚合；日序列只含 steps | `insights.js` |
 | 技能使用 | 扫会话消息里的 `skill` 调用与 `input.id`（懒加载端点、10 分钟缓存、`truncated` 标记） | `skills.js` |
 | 升级提示 | 官方更新服务（本地 API 没有检查端点）；启动 + 每天一次、24 小时缓存，失败隐藏徽标 | `version.js` |

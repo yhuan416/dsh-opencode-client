@@ -116,7 +116,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>board page · settings section"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>29 × opencode_*"]
+        TOOLS["tools<br/>30 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -153,7 +153,7 @@ More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHI
 
 ## Features
 
-29 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
+30 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
 same tool names. **OpenCode 2 is the only supported generation**: v1 was frozen in 0.7.2 and
 removed in **1.0.0**; a v1 server is rejected at the transport with an actionable error ([policy](COMPATIBILITY.md#v1-policy-removed)).
 
@@ -238,7 +238,9 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   data from `GET /api/opencode-client/board`. The per-server listing is aggregated across up to
   three 500-row cursor pages (~1500 sessions); a server above that cap is reported as `truncated`
   on its card and in `opencode_board` instead of silently losing sessions, while a server below a
-  full page still costs exactly one listing request. A completed delegation clears OpenCode's own
+  full page still costs exactly one listing request. The listing pins `archived: false`: on
+  OpenCode 2.4.2 an omitted flag also returns archived sessions, so the archive tool's hiding only
+  reaches this default view with the explicit filter. A completed delegation clears OpenCode's own
   read marker when dsh consumes it, so it does not linger in "finished, not looked at"; failed and
   aborted runs stay there until you open them.
 - **Session listing** — tool `opencode_sessions`; rows include
@@ -261,6 +263,15 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Session management** — `opencode_fork`, `opencode_children`, `opencode_summarize` (mutating;
   v2 maps it to `compact`, where the session's own model is used and `model` is optional),
   `opencode_init` (writes AGENTS.md, requires `confirm=true`; runs the built-in `init` command).
+- **Session archive (reversible)** — tool `opencode_session_archive`: `action=list` shows at most 50
+  sessions **this plugin created by delegation** (server/session/title/createdAt/stopReason/archive
+  state; never message bodies), and `action=archive|unarchive` hides/restores one through
+  `PATCH /session/{id}` `{archived:true|false}` (OpenCode ≥ 2.4; the installed client forwards the
+  field). Eligibility comes from a small durable registry persisted through the host's
+  `storageDomain` (minimal server/session/timestamps/reason fields, no prompts or credentials); a
+  session created by hand is refused with the reason and **no request is sent**, and deleting a
+  session is not supported. A profile without `storage-domain` keeps the registry in memory and the
+  list says so — sessions delegated before the restart stay unknown instead of being guessed.
 - **Session search & diagnostics** — `opencode_search` (session search through the list endpoint's
   `search` filter), `opencode_mcp` (MCP server status).
 - **Delegation ledger** — every delegated run (native `opencode-<id>` provider and
@@ -512,7 +523,7 @@ multiple servers, `opencode-auto` routes each child (see above).
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：30 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting

@@ -9,9 +9,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { apply } from '../lib/index.js'
+import { loadDshTools } from '../lib/dsh-tools.js'
+import { loadHostStorageModules } from '../lib/delegation-registry.js'
 
-function fakeContext() {
-  const state = { routes: [], warnings: [], effects: [], disposers: [] }
+function fakeContext(options) {
+  const opts = options === undefined || options === null ? {} : options
+  const state = { routes: [], warnings: [], effects: [], disposers: [], toolDefinitions: [], domainSpecs: [], domainClosed: 0 }
+  const services = { storageDomain: opts.storageDomain, tools: opts.tools }
   const ctx = {
     config: {},
     logger: {
@@ -20,7 +24,7 @@ function fakeContext() {
       error: function () {},
       debug: function () {},
     },
-    get: function () { return undefined },
+    get: function (name) { return Object.prototype.hasOwnProperty.call(services, name) ? services[name] : undefined },
     inject: function (names, callback) { callback(ctx) },
     effect: function (fn, label) {
       state.effects.push(String(label))
@@ -54,6 +58,79 @@ test('apply() mounts with an empty server list (boot path does not throw)', asyn
   for (const dispose of state.disposers) {
     try { dispose() } catch (error) {}
   }
+})
+
+test('apply() wires the durable delegation registry domain and the archive tool', async function () {
+  // CI installs no dsh: the storage packages and @deepseek-ai/dsh-tools are not
+  // resolvable there, and the registry correctly falls back to memory. Assert
+  // the full wiring where the host ships it, and the safe fallback otherwise.
+  const hostStorage = await loadHostStorageModules()
+  const dshTools = await loadDshTools()
+  const domain = {
+    table: function () {
+      return {
+        entries: function () { return [][Symbol.iterator]() },
+        put: function () { return Promise.resolve() },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () { harness.state.domainClosed += 1; return Promise.resolve() },
+  }
+  const harness = fakeContext({
+    storageDomain: {
+      open: function (spec) {
+        harness.state.domainSpecs.push(spec)
+        return Promise.resolve(domain)
+      },
+    },
+    tools: {
+      register: function (definition) {
+        harness.state.toolDefinitions.push(definition)
+        return function () {}
+      },
+    },
+  })
+  const state = harness.state
+  // A single (dead) server is enough for the tools block to run; no remote call
+  // is required at activation.
+  await apply(harness.ctx, { servers: [{ id: 'boot', url: 'http://127.0.0.1:1', password: 'x' }] })
+  try {
+    // The domain open is deliberately not awaited by apply(): poll briefly.
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const domainReady = hostStorage === null || state.domainSpecs.length > 0
+      const toolsReady = hostStorage === null || dshTools === undefined || state.toolDefinitions.length > 0
+      if (domainReady && toolsReady) break
+      await new Promise(function (resolve) { setTimeout(resolve, 10) })
+    }
+    if (hostStorage === null) {
+      // No storage stack on this host: the registry stays in memory (fail-open)
+      // and must not even try to open a domain.
+      assert.equal(state.domainSpecs.length, 0)
+    } else {
+      assert.equal(state.domainSpecs.length, 1, 'apply() opens exactly one delegation registry domain')
+      assert.equal(state.domainSpecs[0].name, 'opencode_client_delegations')
+      assert.equal(state.domainSpecs[0].version, 1)
+      assert.equal(state.domainSpecs[0].layout, 'per-record')
+      assert.deepEqual(Object.keys(state.domainSpecs[0].tables), ['delegations'])
+    }
+    if (hostStorage !== null && dshTools !== undefined) {
+      assert.ok(state.toolDefinitions.some(function (definition) { return definition.name === 'opencode_session_archive' }), 'the archive tool is registered at activation')
+    } else {
+      assert.equal(state.toolDefinitions.length, 0)
+    }
+    assert.ok(state.effects.includes('opencode-client: delegation registry storage'), 'the domain has a lifecycle effect')
+  } finally {
+    // Always dispose: apply() starts SSE supervisors and timers, and a leaked
+    // handle after a failed assertion would stall this test process for minutes.
+    for (const dispose of state.disposers) {
+      try {
+        const result = dispose()
+        if (result !== null && typeof result === 'object' && typeof result.then === 'function') await result
+      } catch (error) {}
+    }
+  }
+  assert.equal(state.domainClosed, hostStorage === null ? 0 : 1, 'the opened domain is closed when the plugin is disposed')
 })
 
 test('apply() with a configured server still activates its per-server routes', async function () {

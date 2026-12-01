@@ -211,6 +211,24 @@ test('a session that shifts across the page boundary is counted once', async fun
   }
 })
 
+test('the default listing pins archived=false (OpenCode 2.4.2 returns archived rows when the flag is omitted)', async function () {
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [] } },
+    '/api/session': pagedSessions([rows(0, PAGE_LIMIT), rows(PAGE_LIMIT, 100)]),
+  })
+  try {
+    await collect(fake)
+    const sessionUrls = fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 })
+    assert.equal(sessionUrls.length, 2)
+    for (const url of sessionUrls) {
+      assert.match(url, /archived=false/, 'the board listing must not silently include archived sessions: ' + url)
+    }
+  } finally {
+    await fake.close()
+  }
+})
+
 test('a failed follow-up page rejects the snapshot instead of caching a partial page', async function () {
   let failNext = true
   const second = rows(PAGE_LIMIT, 100)

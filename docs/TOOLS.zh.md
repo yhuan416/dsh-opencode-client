@@ -1,6 +1,6 @@
 # 工具总览 — dsh-opencode-client
 
-本插件的 29 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
+本插件的 30 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
 `ctx.tools.register(defineTool(...))` 注册，工具名统一以 `opencode_*` 开头。本文按主题列出每个
 工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；以源码为准，不包含未实现的工具。
 可用性与行为差异；以源码为准，不包含未实现的工具。
@@ -19,7 +19,7 @@
 - **server 参数（单目标工具）**：`opencode_messages` / `opencode_session_info` / `opencode_session_context` / `opencode_command` /
   `opencode_shell` / `opencode_git_status` / `opencode_git_diff` / `opencode_read_file` /
   `opencode_find` / `opencode_fork` / `opencode_summarize` / `opencode_init` / `opencode_children` /
-  `opencode_abort` / `opencode_prompt` / `opencode_inbox` / `opencode_delegate` 只操作一台 server：只配置一台时可以省略
+  `opencode_abort` / `opencode_prompt` / `opencode_inbox` / `opencode_session_archive` / `opencode_delegate` 只操作一台 server：只配置一台时可以省略
   `server=`；配置了多台时**必须显式给出**。**未知 id 一律报错并列出已配置的 server**，不再静默回落到
   第一台（与 `opencode_delegate` 的显式选机策略一致）。
 - **server 参数（聚合工具）**：`opencode_sessions` / `opencode_search` / `opencode_agents` /
@@ -73,6 +73,7 @@
 | `opencode_children` | 列出某会话派生的子会话（例如远端 subagent 创建的） | `server`、`session`（必填） | 只读 | `GET /session?parentID=&limit=200` | 无 `/children`，改用列表过滤。  |
 | `opencode_summarize` | 压缩/总结会话历史（更新会话 summary） | `session`（必填）、`model`（可选，`provider/model`）、`server` | 可变 | `POST /session/{id}/compact`（无 body） | 映射为 `compact`，使用会话自身的 agent/model，`model` 可省略。  |
 | `opencode_init` | 运行远端 `/init` 流程（写/更新 AGENTS.md） | `session`（必填）、`model`（可选）、`confirm=true`（必填）、`server` | 可变（写文件） | `POST /session/{id}/command {name:"init",text:""}` 并等待本轮 | 通过内置 `init` 命令异步执行并等待该轮结束；`confirm=true` 强制。  |
+| `opencode_session_archive` | **可逆归档**：`action=list` 列出本插件委派创建的会话（最多 50 行：server/session/标题/创建时间/stopReason/归档状态）；`action=archive|unarchive` 归档/恢复（唯一允许的远端写是 `PATCH /session/{id} {archived}`，**不删除**） | `server`、`action`（`list` 默认 / `archive` / `unarchive`）、`session`（archive/unarchive 必填；list 可选过滤） | 只读（list）／可变（archive/unarchive） | `GET /session` + `GET /session?archived=true`（列状态）；`GET /session/{id}`（归档后校验）；`PATCH /session/{id}` `{archived:true|false}`（需 OpenCode ≥ 2.4） | 资格来自**持久化委派账本**（`ctx.storageDomain`，最小字段 server/session/时间/reason，不含消息正文/凭据）：只允许账本里登记过的会话，非委派会话明确拒绝且**不发任何请求**；归档后 `session.get` 的 `time.archived` 出现、默认会话列表不再返回，unarchive 恢复。账本未挂载 storage-domain 时退化为内存并提示（重启前的委派不可识别）。404 同时提示"会话不存在或该 OpenCode 版本无归档端点"；401 提示凭据。  |
 
 ## 4. 目录与工具发现
 
