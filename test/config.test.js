@@ -8,11 +8,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { AUTO_ARCHIVE_DEFAULT_HOURS, AUTO_ARCHIVE_MAX_HOURS, normalizeAutoArchiveHours, normalizeDelegateOptions } from '../lib/config.js'
+import { AUTO_ARCHIVE_DEFAULT_HOURS, AUTO_ARCHIVE_MAX_HOURS, AUTO_ARCHIVE_MIN_HOURS, normalizeAutoArchiveHours, normalizeDelegateOptions } from '../lib/config.js'
 
 test('autoArchiveAfterHours defaults to 0 (off) for missing / invalid values', function () {
   assert.equal(AUTO_ARCHIVE_DEFAULT_HOURS, 0)
-  for (const raw of [undefined, null, 0, -1, -72, '72', 'abc', true, {}, [], NaN, Infinity, -Infinity]) {
+  for (const raw of [undefined, null, 0, -1, -72, '72', 'abc', true, {}, [], NaN, Infinity, -Infinity, 1e-9, 1e-6]) {
     assert.equal(normalizeAutoArchiveHours(raw), 0, 'invalid value ' + String(raw) + ' must mean off')
   }
 })
@@ -21,6 +21,8 @@ test('autoArchiveAfterHours keeps a positive number of hours (fractional allowed
   assert.equal(normalizeAutoArchiveHours(72), 72)
   assert.equal(normalizeAutoArchiveHours(1), 1)
   assert.equal(normalizeAutoArchiveHours(0.5), 0.5)
+  assert.equal(normalizeAutoArchiveHours(AUTO_ARCHIVE_MIN_HOURS), AUTO_ARCHIVE_MIN_HOURS, 'one minute is the smallest accepted threshold')
+  assert.equal(normalizeAutoArchiveHours(AUTO_ARCHIVE_MIN_HOURS / 2), 0, 'a sub-minute positive value would mean "archive immediately", so it falls back to off')
   assert.equal(normalizeAutoArchiveHours(AUTO_ARCHIVE_MAX_HOURS + 1), AUTO_ARCHIVE_MAX_HOURS, 'a typo must not overflow the threshold arithmetic')
 })
 

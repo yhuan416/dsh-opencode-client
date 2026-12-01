@@ -21,15 +21,37 @@ sessions too, so archiving only truly leaves the default view with the explicit 
 count keeps using `archived: true`). No new host route; scope A's pagination/`truncated` behavior is
 unchanged apart from that filter.
 **Scope D — opt-in automatic archiving**: `delegate.autoArchiveAfterHours` (number, **default `0` =
-off**; `72` = completed delegations are archived three days after they finished). The sweep runs at
-most once an hour (timer cleaned up through `ctx.effect` on dispose), touches **only `completed`
-delegations** proven by the durable registry, never `error`/`aborted`/`running` rows, never a session
-already archived, and never re-archives one the user restored manually (`archiveHandledAt` is a new
-optional registry field, never cleared by unarchive). It is **reversible** (same
+off**; it must be a YAML number — a quoted `"72"` falls back to `0`; `72` = completed delegations are
+archived three days after they finished; sub-minute positive values also fall back to `0`). The timer
+runs a first pass about 2 minutes after activation (so profiles that reload more often than the hourly
+interval still sweep), then at most once an hour; it is unref'd, cleaned up through `ctx.effect`, and
+`dispose` stops an in-flight pass between rows. It touches **only `completed` delegations** proven by
+the durable registry, never `error`/`aborted`/`running` rows, never a session already archived, and
+never re-archives one the user restored manually under scope D (`archiveHandledAt` is a new optional
+registry field, never cleared by unarchive). Before writing it re-reads the session: a vanished
+session is only retired (`archiveHandledAt`, never `archivedAt`), and a session whose
+`time.updated`/`time.idle` is more than a minute later than the recorded `settledAt` (i.e. the user
+continued it after the delegation finished) is deferred — no marker, no archive. `archivedAt` is only
+written after a `session.get` confirms `time.archived`. It is **reversible** (same
 `PATCH /session/{id} {archived:true}` as the tool; nothing is deleted and no message/history is
-modified), capped at 50 sessions per pass, and paused when the profile has no durable registry
-(`storage-domain` missing/opened in memory) because pre-restart delegations cannot be identified.
-Last-pass status is exposed on `/board` (`autoArchive`) and logged; no new host route or tool.
+modified), capped at 50 attempts per pass, pauses a whole server for a 1h cooldown on server-wide
+failures (missing archive endpoint 401/403/405/501, PATCH 404 while the session exists, PATCH accepted
+but not confirmed) instead of poisoning rows, retries row-level 5xx/network failures with exponential
+backoff (1h→24h), and is paused when the profile has no durable registry (`storage-domain`
+missing/opened in memory) because pre-restart delegations cannot be identified. Last-pass status is
+exposed on `/board` (`autoArchive`, always present with `enabled:false` when off) and logged; no new
+host route or tool.
+
+**Scope D upgrade/rollback notes**: the new registry fields (`archiveHandledAt`,
+`lastArchiveAttemptAt`, `archiveFailures`, `lastArchiveError`) are *additive and optional*, so a
+domain written by this build stays readable by the scope-B/C build (zod strips unknown fields) and the
+domain version stays `1` — bumping it would make a rollback fall back to a memory registry. One
+one-time migration limit: a session the user manually unarchived *before* upgrading has
+`archivedAt: null` and no `archiveHandledAt`, so the sweep cannot tell it apart from a never-archived
+session and may auto-archive it once after the upgrade; the user can unarchive it again, after which
+it is respected. Row-level state written by earlier scope-B/C builds is loaded with the retry fields
+defaulted (`archiveFailures: 0`), and a row that was already archived before scope D counts as
+handled.
 
 **2.2.0 (unreleased)**: **thin, read-only additions.** New tool `opencode_session_context`
 (read-only model-context summary from `/api/session/{id}/context`, **requires OpenCode ≥ 2.4** — a

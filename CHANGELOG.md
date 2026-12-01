@@ -40,17 +40,26 @@
   OpenCode 版本无归档端点（需 ≥ 2.4）」，401 指向凭据。**不做删除**。
 - **自动归档 `delegate.autoArchiveAfterHours`（范围 D，默认 `0` 关闭）**：配置
   `delegate.autoArchiveAfterHours: 72` 表示「completed 的委派会话在完成 3 天后自动归档」。
-  插件激活时（`apply`）若 `>0` 就挂一个定时器，每小时最多扫一次（定时器 unref，不阻塞激活；
-  `ctx.effect` 在 dispose 时清理）。候选条件只认账本里的 `stopReason === 'completed'` 且
-  `settledAt + N 小时 <= now`、且 `archivedAt` / `archiveHandledAt` 都为空的行，
-  `error/aborted/max-tokens/refusal/running` 与 `settledAt` 缺失的行一律跳过；每个候选走现有
-  归档 helper（`PATCH {archived:true}` + `session.get` 校验），成功后回写 `archivedAt` 与
-  `archiveHandledAt`。单次 sweep 上限 `50` 条（积压分多轮排空，避免一次打爆远端），逐条串行；
-  单条失败只记日志/`lastError` 并继续其它行，下一轮再试。**幂等**：已归档的不再 PATCH；用户手动
-  `unarchive` 会清 `archivedAt`，但 `archiveHandledAt`（`lib/delegation-registry.js` 新增的
-  additive 可选字段，老记录缺省按 `archivedAt` 推断）保留，所以自动 sweep 不会「追着」再归档。
-  **只在持久化账本可用时生效**：`storage-domain` 未挂载 / 打开失败（内存模式）时 sweep 暂停并
-  记 `lastSkipped: 'memory-registry'`——内存账本无法跨重启识别委派来源，猜着归档不可接受。
+  插件激活时若 `>0`：先等 2 分钟跑**第一轮**（profile 重启比 1 小时更频繁也不会永远不 sweep），
+  之后每小时最多一轮；定时器 unref、不阻塞 `apply`，`ctx.effect` 在 dispose 时清理，且 dispose
+  会**在行与行之间**打断在途轮次（最多再完成 1 条，不会把 50 条 backlog 打完）。
+  候选条件：账本 `stopReason === 'completed'`、`settledAt + N 小时 <= now`、
+  `archivedAt`/`archiveHandledAt` 为空、server 仍配置、不在失败退避/server 冷却中；
+  `error/aborted/max-tokens/refusal/running` 与 `settledAt` 缺失的行一律跳过。
+  **写前远端活性校验**：先 `session.get`——会话已消失 → 只 retire（写 `archiveHandledAt`，
+  绝不写 `archivedAt`，与「确认已归档」区分）；`time.updated`/`time.idle` 比 `settledAt`
+  晚超过 1 分钟（用户手动续聊/查看）→ 本轮 deferred、不写任何标记；再
+  `PATCH {archived:true}` 并用 `session.get` 校验，**只有确认 `time.archived`** 才回写
+  `archivedAt` + `archiveHandledAt`。单轮最多 **50 条**（按 attempted 计数、逐条串行）；
+  单条 5xx/网络失败记日志 + `lastError`，并按**指数退避** 1h/2h/4h…（封顶 24h）重试，不再
+  每小时占满名额。**server 级失败**（401/403/405/501、PATCH 404 但 `session.get` 仍存在、
+  PATCH 被接受但 `session.get` 否认归档）**不毒化单行**（不写 `archivedAt`/`archiveHandledAt`），
+  而是暂停该 server 冷却 1h（`pausedServers`），本轮名额让给健康 server，修复/升级后的 server
+  下一轮仍会归档该行。**幂等**：已归档不再 PATCH；用户手动 `unarchive` 清 `archivedAt` 但保留
+  `archiveHandledAt`（`lib/delegation-registry.js` 新增 additive 可选字段，老记录缺省按
+  `archivedAt` 推断），sweep 不「追着」再归档。**只在持久化账本可用时生效**：
+  `storage-domain` 未挂载 / 打开失败（内存模式）时 sweep 暂停并记 `lastSkipped`——内存账本无法
+  跨重启识别委派来源，猜着归档不可接受。
 
 ### Changed
 
@@ -66,12 +75,15 @@
   完整走完的列表（例如 500+100）不再误报截断；旧行为在 500 条整时会误报、且拿不到第 501 条。
 - `board.serverInfo` 增加 `sessions` / `truncated`，`/board` 与 `opencode_board` 直接复用，
   不额外扫描会话树。
-- **自动归档可观测**：`GET /api/opencode-client/board` 顶层新增 `autoArchive`
-  （`{enabled, afterHours, intervalMs, storage, lastSweepAt, lastArchived, lastCandidates,
-  lastFailed, lastSkipped, lastError, archivedTotal, sweeps, …}`）；`opencode_board` 与
-  `opencode_session_archive`（list）在开启时各多一行 `auto-archive: …`。每次归档/失败都写
-  host 日志（server / session / 时间 / 结果），无需翻远端即可回答「上次 sweep 何时跑、归档了
-  几条、为什么失败」。默认关闭时不加任何输出。
+- **自动归档可观测**：`GET /api/opencode-client/board` 顶层**始终**返回 `autoArchive`
+  （默认关闭时 `enabled:false`；字段含 `afterHours/intervalMs/initialDelayMs/maxPerSweep/
+  storage/active/nextSweepAt/lastSweepAt/lastArchived/lastSelected/lastEligible/lastFailed/
+  lastDeferred/lastMissing/lastSkipped/lastError/pausedServers/archivedTotal/sweeps/interrupted`，
+  `lastError` 截断 300 字符——`/board` 每 5s 轮询）。`opencode_board` 与
+  `opencode_session_archive`（list）仅在开启时各多一行 `auto-archive: …`（默认关闭不加行）。
+  `lastSkipped` 同时保留多个原因（`backoff:N` / `server-paused:N` / `server-not-configured:N` /
+  `capped:N`，不再一个盖掉另一个）；归档数按「archived N of M selected (K eligible)」口径与
+  工具文案一致。每次归档/失败都写 host 日志（server / session / 时间 / 结果）。
 - **配置规范化（`lib/config.js`）**：新增 `normalizeDelegateOptions()` / `normalizeAutoArchiveHours()`；
   `delegate.autoArchiveAfterHours` 非法值（负数 / 非数字 / NaN / Infinity）一律回落 `0`（关闭，
   绝不解释成「立刻全归档」），极大值上限 10 年以防阈值算术溢出；小数小时（如 `0.5`）保留，便于
@@ -79,10 +91,11 @@
 
 ### Tests
 
-- 新增 `test/delegation-registry.test.js`（13 项）：键编码/最小 schema/容量淘汰/重复 start/
+- 新增 `test/delegation-registry.test.js`（14 项）：键编码/最小 schema/容量淘汰/重复 start/
   settle-without-start/attach 前写入缓冲、写失败 fail-open、domain 打开失败与无 storage-host
-  的内存回退，以及**真实 `dsh-storage-domain` + JSON backend** 的重启重载、损坏文档跳过、
-  「只落最小字段」落盘形状断言（host 缺包时集成用例 skip）。
+  的内存回退、`markArchiveHandled`/`markArchiveFailure` 的「不写 `archivedAt`、成功清退避」
+  语义，以及**真实 `dsh-storage-domain` + JSON backend** 的重启重载、损坏文档跳过、「只落最小
+  字段」落盘形状断言、**旧 schema 仍能解析新落盘记录**（回滚兼容，host 缺包时集成用例 skip）。
 - 新增 `test/session-archive.test.js`（11 项）：archive 成功（fake 断言 PATCH body 恰为
   `{"archived":true}` + registry `archivedAt` 回写）、非委派拒绝（**零请求**）、unarchive
   （`{"archived":false}` + 清账本标记）、list 50 行上限/标题/时间/状态、缺失会话显示
@@ -92,16 +105,22 @@
   （stopReason=error）、从未建会话则零登记。
 - `test/paging.test.js` 增 1 项：默认列表请求（含 cursor 后续页）必须带 `archived=false`，
   防止「省略即包含归档」的服务端语义让归档悄悄失效。
-- 新增 `test/auto-archive.test.js`（11 项）：`0` 完全惰性（无定时器、零请求）；`72` 只归档
-  完成 ≥72h 的 completed（边界含等号）、`error/aborted/max-tokens/新完成/已归档/无 settledAt`
-  全部跳过；内存账本与 `isDurable` 默认判据都暂停 sweep；重复 sweep 幂等且手动 unarchive 不被
-  追归档；单轮 50 条上限 + 下一轮排空剩余 10 条；单条 PATCH 失败不影响其它行（失败行留待下轮）；
-  定时器触发一次后自续、dispose 清定时器且陈旧回调不再发请求；`describeAutoArchive` 文案；
-  `/board` 顶层 `autoArchive` 暴露最近一次 sweep。
-- 新增 `test/config.test.js`（3 项）：`autoArchiveAfterHours` 缺省/负数/字符串/NaN/Infinity → 0，
-  正数与小数保留，`delegate` 块规范化。
+- 新增 `test/auto-archive.test.js`（28 项）：`0` 完全惰性（无定时器、零请求）；`72` 只归档
+  完成 ≥72h 的 completed（边界含等号），`error/aborted/max-tokens/新完成/已归档/无 settledAt`
+  全部跳过；内存账本与 `isDurable` 默认判据都暂停 sweep（且每生命周期只 warn 一次）；重复
+  sweep 幂等、手动 unarchive 不被追归档；单轮 50 条上限 + 下一轮排空剩余 10 条；并发
+  `sweepNow` 共享同一 in-flight；单条失败不阻塞其它行、失败行按 1h→2h→4h 退避且不占满名额；
+  **写前活性校验**（续聊过 → deferred 不写标记）；**PATCH 404 + session.get 404 → retire、
+  PATCH 404 + session.get 仍存在 → 暂停 server**；**PATCH 被接受但 session.get 否认 → 不写
+  `archivedAt`/`archiveHandledAt`、记 failed、暂停 server**；405/501 暂停 server；坏 server
+  不阻塞健康 server 拿到名额；server 未配置跳过；`dispose` 在行间打断在途轮次；第一轮
+  `initialDelayMs`、之后按 interval 自续、unref、dispose 清定时器且陈旧回调不发请求、`start()`
+  幂等；`describeAutoArchive` 口径、`/board` 快照（含默认关闭时仍返回 `enabled:false`）。
+- 新增 `test/config.test.js`（3 项）：`autoArchiveAfterHours` 缺省/负数/字符串/NaN/Infinity/
+  `1e-9` → 0，正数与小数保留、`< 1/60` 回落 0，`delegate` 块规范化。
 - `test/activate.test.js` 增 1 项：`apply()` 在 `delegate.autoArchiveAfterHours > 0` 时挂
-  auto-archive 生命周期 effect、默认配置不挂。增 1 项：`apply()` 用 fake `storageDomain` 打开
+  auto-archive 生命周期 effect、默认配置不挂，并从 `/board` 快照断言 `afterHours/intervalMs/
+  initialDelayMs/maxPerSweep` 确实由配置传入（不是只把 effect 打开）。增 1 项：`apply()` 用 fake `storageDomain` 打开
   `opencode_client_delegations` domain、注册 `opencode_session_archive`、dispose 时关闭 domain
   （覆盖只在宿主启动时执行的接线）。
 - 新增 `test/paging.test.js`：500+100 两页聚合（顺序/去重/2 次请求）、4 页→前 3 页 + `truncated`
@@ -109,7 +128,7 @@
   失败 reject 且不缓存（下次重试成功）。`test/board.test.js` 三个截断用例改为分页 fake（1500 行
   的 prune/floor/无 floor 语义）；`test/tool-contract.test.js` 断言 `opencode_board` 的
   sessions/truncated 行；`test/client-render.test.js` 断言卡片与页面提示。
-- 全量 `npm run check`：533 项测试全绿。
+- 全量 `npm run check`：551 项测试全绿。
 
 ### Fixed
 

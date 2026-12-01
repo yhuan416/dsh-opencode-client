@@ -146,6 +146,16 @@ test('apply() arms the auto-archive timer only when delegate.autoArchiveAfterHou
   const on = fakeContext()
   await apply(on.ctx, { servers: [], delegate: { autoArchiveAfterHours: 72 } })
   assert.ok(on.state.effects.includes('opencode-client: auto-archive sweep'), 'the sweep has a lifecycle effect')
+  // The configured hours must reach the service (not just switch its effect on):
+  // the board route reports the live snapshot built from that config.
+  const boardRoute = on.state.routes.find(function (route) { return route.path === '/api/opencode-client/board' })
+  assert.ok(boardRoute !== undefined, 'the board route is registered')
+  const payload = await (await boardRoute.fetch({ url: '/api/opencode-client/board?refresh=0' })).json()
+  assert.equal(payload.autoArchive.enabled, true)
+  assert.equal(payload.autoArchive.afterHours, 72)
+  assert.equal(payload.autoArchive.intervalMs, 60 * 60 * 1000)
+  assert.equal(payload.autoArchive.initialDelayMs, 2 * 60 * 1000)
+  assert.equal(payload.autoArchive.maxPerSweep, 50)
   for (const dispose of on.state.disposers) {
     try {
       const result = dispose()

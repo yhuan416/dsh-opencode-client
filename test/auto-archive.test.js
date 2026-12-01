@@ -5,8 +5,11 @@
  * model/tool call, so the tests pin the safety rules rather than the plumbing:
  * `0` is inert, only `completed` rows past the threshold are candidates, an
  * `error`/`aborted` row is never touched, a repeated pass is idempotent (a
- * manual unarchive is respected), the per-pass cap is honoured, a failure does
- * not stop the other rows, the timer only runs while the plugin is mounted, and
+ * manual unarchive is respected), a session continued after completion is
+ * deferred, a vanished session or an unconfirmed write never gets a false
+ * `archivedAt`, a failure backs off instead of monopolising the quota, the
+ * per-pass cap is honoured, `dispose()` stops an in-flight pass between rows,
+ * the timer only runs while the plugin is mounted (with a first short pass), and
  * an in-memory registry pauses the sweep (it cannot prove pre-restart identity).
  */
 import { test } from 'node:test'
@@ -16,7 +19,18 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { createDelegationRegistry } from '../lib/delegation-registry.js'
-import { createAutoArchiver, DEFAULT_INTERVAL_MS, DEFAULT_MAX_PER_SWEEP, describeAutoArchive } from '../lib/auto-archive.js'
+import {
+  ACTIVITY_GRACE_MS,
+  createAutoArchiver,
+  DEFAULT_INITIAL_DELAY_MS,
+  DEFAULT_INTERVAL_MS,
+  DEFAULT_MAX_PER_SWEEP,
+  describeAutoArchive,
+  FAILURE_BACKOFF_BASE_MS,
+  FAILURE_BACKOFF_MAX_MS,
+  failureBackoffMs,
+} from '../lib/auto-archive.js'
+import { readSessionState, setSessionArchived } from '../lib/session-archive.js'
 import { createRoutes } from '../lib/routes.js'
 import { createObservation } from '../lib/observation.js'
 
@@ -50,32 +64,54 @@ function reply(response, status, value) {
   response.end(value === undefined ? '' : JSON.stringify(value))
 }
 
-function sessionBody(id, archivedAt) {
-  const time = { created: 1000, updated: 2000 }
-  if (archivedAt !== undefined) time.archived = archivedAt
+function sessionBody(id, options) {
+  const value = options === undefined || options === null ? {} : options
+  const time = { created: 1000, updated: value.updated === undefined ? 2000 : value.updated }
+  if (value.archivedAt !== undefined) time.archived = value.archivedAt
   return { id: id, title: 'delegated ' + id, time: time }
 }
 
 /**
- * A fake OpenCode 2 server that archives on PATCH and confirms through GET.
- * `failPatch(id)` can veto a session to exercise failure isolation.
+ * A fake OpenCode 2 server that archives/unarchives on PATCH and confirms
+ * through GET. Options exercise the sweep safety branches:
+ * `failPatch(id)`, `ignoreArchive(id)`, `gone(id)`, `preArchived(id)`,
+ * `updatedAt(id)`, `onPatch(id)`.
  */
 async function archiveServer(options) {
   const opts = options === undefined || options === null ? {} : options
   const archived = new Map()
+  const vanished = new Set()
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') return reply(response, 200, { version: '2.4.2' })
-    const patch = /^\/api\/session\/([^/?]+)$/.exec(request.url)
-    if (patch !== null) {
-      const id = patch[1]
-      if (request.method === 'PATCH') {
-        if (typeof opts.failPatch === 'function' && opts.failPatch(id)) return reply(response, 500, { error: 'boom ' + id })
-        archived.set(id, Date.now())
-        return reply(response, 204)
+    const match = /^\/api\/session\/([^/?]+)$/.exec(request.url)
+    if (match === null) return reply(response, 404, { error: 'not found' })
+    const id = match[1]
+    if (request.method === 'PATCH') {
+      if (typeof opts.failPatch === 'function' && opts.failPatch(id)) return reply(response, 500, { error: 'boom ' + id })
+      const patchStatus = typeof opts.patchStatus === 'function' ? opts.patchStatus(id) : undefined
+      if (patchStatus !== undefined) {
+        if (patchStatus === 404 && typeof opts.vanishesOn404 === 'function' && opts.vanishesOn404(id)) vanished.add(id)
+        // Declared SDK errors need their `_tag`; bare statuses become a generic
+        // transport error (401 is a declared error too, 405/501 are not).
+        if (patchStatus === 404) return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: id, message: 'Session not found: ' + id })
+        if (patchStatus === 401) return reply(response, 401, { _tag: 'UnauthorizedError', message: 'Authentication required' })
+        return reply(response, patchStatus, { error: 'patch rejected with ' + String(patchStatus) })
       }
-      if (request.method === 'GET') {
-        return reply(response, 200, { data: sessionBody(id, archived.has(id) ? archived.get(id) : undefined) })
-      }
+      if (typeof opts.onPatch === 'function') opts.onPatch(id)
+      let body = {}
+      try { body = JSON.parse(request.body === '' ? '{}' : request.body) } catch (error) {}
+      if (typeof opts.ignoreArchive === 'function' && opts.ignoreArchive(id)) return reply(response, 204)
+      if (body.archived === false) archived.delete(id)
+      else archived.set(id, Date.now())
+      return reply(response, 204)
+    }
+    if (request.method === 'GET') {
+      if (vanished.has(id)) return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: id, message: 'Session not found: ' + id })
+      if (typeof opts.gone === 'function' && opts.gone(id)) return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: id, message: 'Session not found: ' + id })
+      const preArchived = typeof opts.preArchived === 'function' && opts.preArchived(id) === true
+      const archivedAt = archived.has(id) ? archived.get(id) : (preArchived ? 4242 : undefined)
+      const updated = typeof opts.updatedAt === 'function' ? opts.updatedAt(id) : (archivedAt === undefined ? 2000 : archivedAt)
+      return reply(response, 200, { data: sessionBody(id, { archivedAt: archivedAt, updated: updated }) })
     }
     return reply(response, 404, { error: 'not found' })
   })
@@ -89,19 +125,17 @@ function makeServer(url) {
   return servers[0]
 }
 
-/** Registry with rows: {sessionId, stopReason, settledAt, archivedAt?}. */
+/** Registry with rows: {sessionId, serverId?, stopReason?, settledAt?, archivedAt?}. */
 function makeRegistry(rows, options) {
   const opts = options === undefined || options === null ? {} : options
   const registry = createDelegationRegistry({ now: typeof opts.now === 'function' ? opts.now : function () { return NOW } })
   for (const row of rows) {
-    registry.recordStart({ serverId: row.serverId === undefined ? 'v2' : row.serverId, sessionId: row.sessionId, createdAt: row.createdAt === undefined ? NOW - 200 * HOUR : row.createdAt })
+    const serverId = row.serverId === undefined ? 'v2' : row.serverId
+    registry.recordStart({ serverId: serverId, sessionId: row.sessionId, createdAt: row.createdAt === undefined ? NOW - 200 * HOUR : row.createdAt })
     if (row.stopReason !== undefined || row.settledAt !== undefined) {
-      registry.recordSettle(row.serverId === undefined ? 'v2' : row.serverId, row.sessionId, {
-        stopReason: row.stopReason,
-        settledAt: row.settledAt,
-      })
+      registry.recordSettle(serverId, row.sessionId, { stopReason: row.stopReason, settledAt: row.settledAt })
     }
-    if (row.archivedAt !== undefined) registry.markArchived(row.serverId === undefined ? 'v2' : row.serverId, row.sessionId, row.archivedAt)
+    if (row.archivedAt !== undefined) registry.markArchived(serverId, row.sessionId, row.archivedAt)
   }
   return registry
 }
@@ -116,9 +150,11 @@ function makeArchiver(options) {
     registry: opts.registry,
     servers: opts.servers,
     logger: opts.logger,
-    now: function () { return NOW },
+    now: opts.now === undefined ? function () { return NOW } : opts.now,
     intervalMs: opts.intervalMs,
+    initialDelayMs: opts.initialDelayMs,
     maxPerSweep: opts.maxPerSweep,
+    serverCooldownMs: opts.serverCooldownMs,
     isDurable: typeof opts.isDurable === 'function' ? opts.isDurable : function () { return true },
     setTimer: function (fn, ms) {
       const handle = { fn: fn, ms: ms, cleared: false }
@@ -191,11 +227,10 @@ test('72 archives only completed rows finished at least 72h ago', async function
     const snapshot = await archiver.sweepNow()
     assert.deepEqual(patchedIds(fake), ['ses_boundary', 'ses_old_completed'], 'error/aborted/max-tokens/fresh/already-archived/unsettled are skipped')
     assert.equal(snapshot.lastArchived, 2)
-    assert.equal(snapshot.lastCandidates, 2)
+    assert.equal(snapshot.lastEligible, 2)
+    assert.equal(snapshot.lastSelected, 2)
     assert.equal(snapshot.lastFailed, 0)
     assert.equal(snapshot.lastError, null)
-    // (`snapshot.storage` reflects the real registry mode; these unit tests inject
-    // the durability seam, so the registry itself is still in-memory here.)
     const rows = rowsById(registry)
     for (const id of ['ses_old_completed', 'ses_boundary']) {
       assert.equal(typeof rows.get(id).archivedAt, 'number', 'a verified archive records archivedAt')
@@ -204,9 +239,214 @@ test('72 archives only completed rows finished at least 72h ago', async function
     for (const id of ['ses_error', 'ses_aborted', 'ses_fresh', 'ses_archived']) {
       assert.equal(rows.get(id).archivedAt, id === 'ses_archived' ? 4242 : null, id + ' must not be archived by the sweep')
     }
-    // The PATCH carries exactly the archive flag.
     const patch = fake.requests.find(function (request) { return request.method === 'PATCH' })
     assert.deepEqual(JSON.parse(patch.body), { archived: true })
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a session continued after completion is deferred: no PATCH, no marker', async function () {
+  resetOcClients()
+  const updatedAt = NOW - 30 * HOUR
+  const fake = await archiveServer({ updatedAt: function () { return updatedAt } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_continued', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.deepEqual(patchedIds(fake), [], 'a manually continued session must not be hidden automatically')
+    assert.equal(snapshot.lastArchived, 0)
+    assert.equal(snapshot.lastDeferred, 1)
+    const row = registry.get('v2', 'ses_continued')
+    assert.equal(row.archivedAt, null)
+    assert.equal(row.archiveHandledAt, null, 'deferred rows are re-checked next pass, so no marker is written')
+    // A session whose activity predates the settle time (or is within the 1 min
+    // grace) is still eligible.
+    const quiet = await archiveServer({ updatedAt: function () { return NOW - 100 * HOUR + ACTIVITY_GRACE_MS } })
+    try {
+      const quietRegistry = makeRegistry([{ sessionId: 'ses_quiet', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+      const quietArchiver = makeArchiver({ hours: 72, registry: quietRegistry, servers: [makeServer(quiet.url)] }).archiver
+      assert.equal((await quietArchiver.sweepNow()).lastArchived, 1)
+    } finally {
+      await quiet.close()
+    }
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a vanished session is retired with archiveHandledAt only (no PATCH, no archivedAt)', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ gone: function (id) { return id === 'ses_gone' } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_gone', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(patchedIds(fake).length, 0, 'a 404 pre-check must not PATCH')
+    assert.equal(snapshot.lastMissing, 1)
+    assert.equal(snapshot.lastArchived, 0)
+    const row = registry.get('v2', 'ses_gone')
+    assert.equal(row.archivedAt, null, 'a vanished session must never be recorded as archived')
+    assert.equal(typeof row.archiveHandledAt, 'number', 'but the row is retired so it is not retried forever')
+    assert.match(String(row.lastArchiveError), /404/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an unconfirmed PATCH never writes archivedAt or a permanent handled marker; the server cools down', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ ignoreArchive: function (id) { return id === 'ses_unverified' } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_unverified', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(patchedIds(fake).length, 1, 'the PATCH was sent')
+    assert.equal(snapshot.lastArchived, 0)
+    assert.equal(snapshot.lastFailed, 1, 'unverified counts as failed in the observable counters')
+    assert.match(String(snapshot.lastError), /did not confirm time\.archived/)
+    assert.equal(snapshot.pausedServers.length, 1, 'a server that ignores the archive field is paused instead of hit 50x/hour')
+    const row = registry.get('v2', 'ses_unverified')
+    assert.equal(row.archivedAt, null, 'only a session.get confirmation may write archivedAt')
+    assert.equal(row.archiveHandledAt, null, 'a contradictory write must stay retryable (an upgraded server can archive it later)')
+    assert.equal(row.archiveFailures, 1, 'the row carries the retry bookkeeping, not a permanent handled marker')
+    // A second pass right away does not touch the paused server again.
+    assert.equal((await archiver.sweepNow()).lastArchived, 0)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('PATCH 404 with a session that still exists means "endpoint unsupported": pause, keep the row retryable', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ patchStatus: function () { return 404 } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_notfound', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(snapshot.lastArchived, 0)
+    assert.equal(snapshot.pausedServers.length, 1)
+    const row = registry.get('v2', 'ses_notfound')
+    assert.equal(row.archivedAt, null)
+    assert.equal(row.archiveHandledAt, null, 'the session still exists; it must not be retired as "gone"')
+    assert.equal(row.archiveFailures, 0, 'a server-wide unsupported endpoint is not charged to the row')
+    const before = fake.requests.length
+    const second = await archiver.sweepNow()
+    assert.equal(fake.requests.length, before, 'a paused server is not retried until the cooldown expires')
+    assert.match(String(second.lastSkipped), /server-paused:1/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('PATCH 404 followed by a 404 session.get retires the row (no archivedAt, no pause)', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ patchStatus: function () { return 404 }, vanishesOn404: function () { return true } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_vanished', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(snapshot.lastArchived, 0)
+    assert.equal(snapshot.lastMissing, 1)
+    assert.equal(snapshot.pausedServers.length, 0, 'a vanished session is a row-level outcome, not a server problem')
+    const row = registry.get('v2', 'ses_vanished')
+    assert.equal(row.archivedAt, null, 'a vanished session is gone, never "archived"')
+    assert.equal(typeof row.archiveHandledAt, 'number', 'but it is retired so it is not retried forever')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('401/405/501 (auth or no archive endpoint) pause the server and leave rows retryable', async function () {
+  for (const status of [401, 405, 501]) {
+    resetOcClients()
+    const fake = await archiveServer({ patchStatus: function () { return status } })
+    try {
+      const registry = makeRegistry([
+        { sessionId: 'ses_a', stopReason: 'completed', settledAt: NOW - 100 * HOUR },
+        { sessionId: 'ses_b', stopReason: 'completed', settledAt: NOW - 99 * HOUR },
+      ])
+      const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+      const snapshot = await archiver.sweepNow()
+      assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1, 'HTTP ' + status + ': only the first row probes the endpoint; the rest are skipped')
+      assert.equal(snapshot.pausedServers.length, 1, 'HTTP ' + status + ': the server is paused')
+      for (const id of ['ses_a', 'ses_b']) {
+        assert.equal(registry.get('v2', id).archivedAt, null)
+        assert.equal(registry.get('v2', id).archiveHandledAt, null)
+        assert.equal(registry.get('v2', id).archiveFailures, 0, 'HTTP ' + status + ': server-wide failures are not charged to rows')
+      }
+    } finally {
+      await fake.close()
+    }
+  }
+})
+
+test('a bad server does not block a healthy server from its share of the pass', async function () {
+  resetOcClients()
+  const badFake = await archiveServer({ patchStatus: function () { return 405 } })
+  const goodFake = await archiveServer()
+  try {
+    const bad = normalizeServers([{ id: 'bad', url: badFake.url, password: 'secret' }])[0]
+    const good = normalizeServers([{ id: 'v2', url: goodFake.url, password: 'secret' }])[0]
+    const registry = makeRegistry([
+      { serverId: 'bad', sessionId: 'ses_bad1', stopReason: 'completed', settledAt: NOW - 103 * HOUR },
+      { serverId: 'bad', sessionId: 'ses_bad2', stopReason: 'completed', settledAt: NOW - 102 * HOUR },
+      { serverId: 'bad', sessionId: 'ses_bad3', stopReason: 'completed', settledAt: NOW - 101 * HOUR },
+      { serverId: 'v2', sessionId: 'ses_good', stopReason: 'completed', settledAt: NOW - 90 * HOUR },
+    ])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [bad, good], maxPerSweep: 2 })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(badFake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1, 'the bad server is probed once, then paused')
+    assert.equal(goodFake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1, 'the healthy server still gets its slot in the same pass')
+    assert.equal(snapshot.lastArchived, 1)
+    assert.equal(snapshot.lastFailed, 1)
+    assert.equal(registry.get('v2', 'ses_good').archivedAt !== null, true)
+    assert.equal(registry.get('bad', 'ses_bad2').archivedAt, null)
+    assert.match(String(snapshot.lastSkipped), /server-paused:2/)
+  } finally {
+    await badFake.close()
+    await goodFake.close()
+  }
+})
+
+test('a completed row without settledAt is never guessed into the sweep', async function () {
+  resetOcClients()
+  const fake = await archiveServer()
+  try {
+    // Registry rows are normally written with settledAt, but a legacy/corrupt
+    // record may say "completed" without a completion time; the sweep must skip
+    // it instead of inventing a threshold.
+    const rows = [{ serverId: 'v2', sessionId: 'ses_legacy', stopReason: 'completed', settledAt: null, archivedAt: null, archiveHandledAt: null }]
+    const registry = {
+      list: function () { return { rows: rows, total: 1 } },
+      describeStorage: function () { return { mode: 'storage-domain', rows: 1, lastPersistError: null } },
+      markArchived: function () { throw new Error('must not archive without a settle time') },
+      markArchiveHandled: function () { throw new Error('must not handle without a settle time') },
+      markArchiveFailure: function () { throw new Error('must not fail without a settle time') },
+    }
+    const archiver = createAutoArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)], isDurable: function () { return true }, now: function () { return NOW } })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(fake.requests.length, 0)
+    assert.equal(snapshot.lastEligible, 0)
+    assert.equal(snapshot.lastArchived, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a session already archived on the server is marked handled without a PATCH', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ preArchived: function (id) { return id === 'ses_pre' } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_pre', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(patchedIds(fake).length, 0)
+    assert.equal(snapshot.lastArchived, 0)
+    const row = registry.get('v2', 'ses_pre')
+    assert.equal(row.archivedAt, null, 'the sweep does not claim an archive it did not perform')
+    assert.equal(typeof row.archiveHandledAt, 'number')
   } finally {
     await fake.close()
   }
@@ -227,6 +467,22 @@ test('an in-memory registry pauses the sweep (cannot prove pre-restart identity)
   } finally {
     await fake.close()
   }
+})
+
+test('the in-memory pause warns once, not once per pass', async function () {
+  const warnings = []
+  const registry = makeRegistry([{ sessionId: 'ses_old', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+  const archiver = createAutoArchiver({
+    hours: 72,
+    registry: registry,
+    servers: [makeServer('http://127.0.0.1:1')],
+    now: function () { return NOW },
+    logger: { info: function () {}, warn: function (message) { warnings.push(String(message)) } },
+  })
+  await archiver.sweepNow()
+  await archiver.sweepNow()
+  assert.equal(warnings.length, 1, 'one clear warning per plugin lifetime is enough')
+  assert.match(warnings[0], /in-memory/)
 })
 
 test('the default durability check reads the registry mode (a plain in-memory registry pauses)', async function () {
@@ -263,17 +519,20 @@ test('a repeated sweep is idempotent and a manual unarchive is not chased', asyn
     assert.deepEqual(patchedIds(fake), ['ses_a', 'ses_b'])
     assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 2)
 
-    // Manual unarchive through the scope-B path: archivedAt goes back to null,
-    // but the once-only marker survives so the sweep must leave it alone.
+    // Real manual unarchive (scope-B path): the remote flag goes back to false
+    // and archivedAt is cleared, but the once-only marker survives so the sweep
+    // must leave it alone even though it is no longer archived.
+    await setSessionArchived(makeServer(fake.url), 'ses_a', false)
     registry.markArchived('v2', 'ses_a', null)
     assert.equal(registry.get('v2', 'ses_a').archivedAt, null)
     assert.equal(typeof registry.get('v2', 'ses_a').archiveHandledAt, 'number')
 
+    const patchesAfterRestore = fake.requests.filter(function (request) { return request.method === 'PATCH' }).length
     const second = await archiver.sweepNow()
     assert.equal(second.lastArchived, 0)
-    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 2, 'already-archived / unarchived rows are never PATCHed again')
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, patchesAfterRestore, 'already-archived / unarchived rows are never PATCHed again')
     await archiver.sweepNow()
-    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 2)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, patchesAfterRestore)
   } finally {
     await fake.close()
   }
@@ -291,6 +550,8 @@ test('a per-pass cap bounds the fan-out and the rest drains on the next pass', a
     const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
     const first = await archiver.sweepNow()
     assert.equal(first.lastArchived, DEFAULT_MAX_PER_SWEEP, 'one pass archives at most the configured cap')
+    assert.equal(first.lastEligible, 60)
+    assert.equal(first.lastSelected, 50)
     assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 50)
     assert.equal(first.lastSkipped, 'capped:10')
     const second = await archiver.sweepNow()
@@ -301,7 +562,79 @@ test('a per-pass cap bounds the fan-out and the rest drains on the next pass', a
   }
 })
 
-test('a failing archive is logged and does not block the other candidates', async function () {
+test('concurrent sweepNow calls share one in-flight pass', async function () {
+  resetOcClients()
+  const fake = await archiveServer()
+  try {
+    const registry = makeRegistry([
+      { sessionId: 'ses_a', stopReason: 'completed', settledAt: NOW - 100 * HOUR },
+      { sessionId: 'ses_b', stopReason: 'completed', settledAt: NOW - 99 * HOUR },
+    ])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const first = archiver.sweepNow()
+    const second = archiver.sweepNow()
+    assert.equal(first, second, 'the second caller shares the in-flight promise')
+    const [left, right] = await Promise.all([first, second])
+    assert.equal(left.lastArchived, 2)
+    assert.equal(right.lastArchived, 2)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 2, 'no duplicated PATCHes')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a failing row backs off so other rows are still scheduled', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ failPatch: function (id) { return id === 'ses_fail' } })
+  try {
+    let clock = NOW
+    const registry = makeRegistry([
+      { sessionId: 'ses_fail', stopReason: 'completed', settledAt: NOW - 100 * HOUR },
+      { sessionId: 'ses_ok', stopReason: 'completed', settledAt: NOW - 90 * HOUR },
+    ])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)], now: function () { return clock } })
+    const first = await archiver.sweepNow()
+    assert.equal(first.lastArchived, 1)
+    assert.equal(first.lastFailed, 1, 'the oldest row failed')
+    assert.deepEqual(patchedIds(fake), ['ses_fail', 'ses_ok'], 'the failure did not block the newer row')
+    assert.equal(registry.get('v2', 'ses_fail').archiveFailures, 1)
+    assert.equal(registry.get('v2', 'ses_fail').archivedAt, null)
+
+    // Immediately again: the failed row is in its 1h backoff, so the pass has
+    // nothing to do instead of PATCHing it every hour.
+    const patchesAfterFirst = fake.requests.filter(function (request) { return request.method === 'PATCH' }).length
+    const second = await archiver.sweepNow()
+    assert.equal(second.lastFailed, 0)
+    assert.equal(second.lastSkipped, 'backoff:1')
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, patchesAfterFirst)
+
+    // Exactly one hour later it is retried once (and fails again -> 2h backoff).
+    clock += FAILURE_BACKOFF_BASE_MS
+    await archiver.sweepNow()
+    assert.equal(registry.get('v2', 'ses_fail').archiveFailures, 2)
+    clock += FAILURE_BACKOFF_BASE_MS * 2 - 1
+    assert.equal((await archiver.sweepNow()).lastSkipped, 'backoff:1')
+    clock += 1
+    await archiver.sweepNow()
+    assert.equal(registry.get('v2', 'ses_fail').archiveFailures, 3)
+    assert.match(String(registry.get('v2', 'ses_fail').lastArchiveError), /HTTP 500/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('failureBackoffMs grows exponentially and is capped at 24h', function () {
+  assert.equal(failureBackoffMs(1), FAILURE_BACKOFF_BASE_MS)
+  assert.equal(failureBackoffMs(2), 2 * FAILURE_BACKOFF_BASE_MS)
+  assert.equal(failureBackoffMs(3), 4 * FAILURE_BACKOFF_BASE_MS)
+  assert.equal(failureBackoffMs(4), 8 * FAILURE_BACKOFF_BASE_MS)
+  assert.equal(failureBackoffMs(5), 16 * FAILURE_BACKOFF_BASE_MS)
+  assert.equal(failureBackoffMs(6), FAILURE_BACKOFF_MAX_MS)
+  assert.equal(failureBackoffMs(1e9), FAILURE_BACKOFF_MAX_MS)
+  assert.equal(failureBackoffMs(undefined), FAILURE_BACKOFF_BASE_MS, 'legacy rows start at the 1h step')
+})
+
+test('a failure is logged and does not block the other candidates', async function () {
   resetOcClients()
   const fake = await archiveServer({ failPatch: function (id) { return id === 'ses_bad' } })
   try {
@@ -322,25 +655,78 @@ test('a failing archive is logged and does not block the other candidates', asyn
     assert.equal(snapshot.lastFailed, 1)
     assert.match(String(snapshot.lastError), /HTTP 500/)
     assert.deepEqual(patchedIds(fake), ['ses_a', 'ses_b', 'ses_bad'], 'the pass continues after the failure')
-    assert.equal(registry.get('v2', 'ses_bad').archivedAt, null, 'a failed PATCH stays unarchived for the next sweep')
+    assert.equal(registry.get('v2', 'ses_bad').archivedAt, null, 'a failed PATCH stays unarchived for a later retry')
     assert.equal(registry.get('v2', 'ses_bad').archiveHandledAt, null)
     assert.equal(warnings.length, 1)
     assert.match(warnings[0], /could not archive v2\/ses_bad/)
-    assert.match(warnings[0], /continuing; retried next sweep/)
+    assert.match(warnings[0], /retried with backoff/)
   } finally {
     await fake.close()
   }
 })
 
-test('the timer runs one sweep per interval and is cleared on dispose', async function () {
+test('a row for a server that is no longer configured is skipped without requests', async function () {
+  resetOcClients()
+  const fake = await archiveServer()
+  try {
+    const registry = makeRegistry([{ serverId: 'gone', sessionId: 'ses_orphan', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(fake.requests.length, 0)
+    assert.equal(snapshot.lastEligible, 0)
+    assert.equal(snapshot.lastSkipped, 'server-not-configured:1')
+    assert.equal(registry.get('gone', 'ses_orphan').archivedAt, null)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('dispose stops an in-flight pass between rows', async function () {
+  resetOcClients()
+  let archiver = null
+  const fake = await archiveServer({
+    onPatch: function () {
+      // The profile reload/close lands while the first row is being written.
+      if (archiver !== null) archiver.dispose()
+    },
+  })
+  try {
+    const rows = []
+    for (let index = 0; index < 5; index += 1) {
+      rows.push({ sessionId: 'ses_' + String(index), stopReason: 'completed', settledAt: NOW - (100 + index) * HOUR })
+    }
+    const registry = makeRegistry(rows)
+    const made = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    archiver = made.archiver
+    const snapshot = await archiver.sweepNow()
+    assert.equal(snapshot.interrupted, true, 'the pass reports that dispose stopped it')
+    const patches = fake.requests.filter(function (request) { return request.method === 'PATCH' })
+    assert.equal(patches.length, 1, 'at most the one in-flight row completes; the backlog is not touched')
+    assert.equal(snapshot.nextSweepAt, null, 'a disposed sweep never re-arms')
+    // Candidates are ordered oldest-settled first: ses_4 is the in-flight row
+    // when dispose lands, the rest of the backlog is untouched.
+    assert.equal(registry.get('v2', 'ses_4').archivedAt !== null, true, 'the in-flight row still lands consistently')
+    assert.equal(registry.get('v2', 'ses_0').archivedAt, null)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the timer waits initialDelayMs first, then runs once per interval and is cleared on dispose', async function () {
   resetOcClients()
   const fake = await archiveServer()
   try {
     const registry = makeRegistry([{ sessionId: 'ses_old', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
-    const { archiver, scheduled, cleared } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)], intervalMs: 60000 })
+    const { archiver, scheduled, cleared } = makeArchiver({
+      hours: 72,
+      registry: registry,
+      servers: [makeServer(fake.url)],
+      intervalMs: 60000,
+      initialDelayMs: 5000,
+    })
     assert.equal(archiver.start(), true)
     assert.equal(scheduled.length, 1)
-    assert.equal(scheduled[0].ms, 60000, 'the interval is the configured one (one hour by default)')
+    assert.equal(scheduled[0].ms, 5000, 'the first pass comes after the short initial delay (profile reloads still sweep)')
     assert.equal(scheduled[0].cleared, false)
 
     // Fire the timer: one sweep, then the next interval is armed.
@@ -348,6 +734,7 @@ test('the timer runs one sweep per interval and is cleared on dispose', async fu
     await waitFor(function () { return fake.requests.some(function (request) { return request.method === 'PATCH' }) })
     await waitFor(function () { return scheduled.length === 2 })
     assert.equal(scheduled.length, 2, 'a fired timer re-arms itself')
+    assert.equal(scheduled[1].ms, 60000, 'follow-up passes use the hourly interval')
     assert.equal(archiver.snapshot().lastArchived, 1)
 
     const before = fake.requests.length
@@ -364,26 +751,79 @@ test('the timer runs one sweep per interval and is cleared on dispose', async fu
   }
 })
 
-test('describeAutoArchive reports off/on/memory and the last pass for model-facing output', function () {
-  assert.equal(describeAutoArchive({ enabled: false }), undefined, 'the default off state adds no line anywhere')
+test('start() is idempotent, including the window where the timer callback is running', async function () {
+  resetOcClients()
+  const fake = await archiveServer()
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_old', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    const { archiver, scheduled } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)], intervalMs: 60000, initialDelayMs: 5000 })
+    assert.equal(archiver.start(), true)
+    assert.equal(archiver.start(), false, 'a second start() must not arm a second timer')
+    assert.equal(scheduled.length, 1)
+    // Fire the timer and race start() against the now-null timer handle: the
+    // pass is still in flight, so a second timer must not be armed.
+    scheduled[0].fn()
+    assert.equal(archiver.start(), false, 'start() during an in-flight pass is a no-op')
+    await waitFor(function () { return scheduled.length === 2 })
+    assert.equal(scheduled.length, 2, 'exactly one follow-up timer is armed')
+    archiver.dispose()
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the default timer is unref\'d so it never holds the process open', function () {
+  const original = globalThis.setTimeout
+  let unrefs = 0
+  globalThis.setTimeout = function (fn, ms) {
+    const handle = original(fn, ms)
+    const originalUnref = handle.unref.bind(handle)
+    handle.unref = function () { unrefs += 1; return originalUnref() }
+    return handle
+  }
+  const registry = makeRegistry([{ sessionId: 'ses_old', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+  const archiver = createAutoArchiver({
+    hours: 72,
+    registry: registry,
+    servers: [],
+    now: function () { return NOW },
+    initialDelayMs: 60 * 60 * 1000,
+  })
+  try {
+    assert.equal(archiver.start(), true)
+    assert.equal(unrefs, 1, 'the sweep timer handle is unref\'d')
+  } finally {
+    archiver.dispose()
+    globalThis.setTimeout = original
+  }
+})
+
+test('describeAutoArchive reports off/on/memory and the aligned last-pass counters', function () {
+  assert.equal(describeAutoArchive({ enabled: false }), undefined, 'the default off state adds no tool line')
   const line = describeAutoArchive({
     enabled: true,
     afterHours: 72,
     storage: 'storage-domain',
     lastSweepAt: NOW,
     lastArchived: 2,
-    lastCandidates: 3,
-    lastError: null,
+    lastSelected: 3,
+    lastEligible: 5,
+    lastFailed: 1,
+    lastDeferred: 1,
+    lastError: 'HTTP 500: boom',
   })
   assert.match(line, /completed delegations finished more than 72h ago/)
   assert.match(line, /swept at most hourly/)
-  assert.match(line, /last sweep 2026-12-02 12:00 UTC, archived 2 of 3 candidate\(s\)/)
+  assert.match(line, /last sweep 2026-12-02 12:00 UTC: archived 2 of 3 selected \(5 eligible\)/)
+  assert.match(line, /failed 1/)
+  assert.match(line, /deferred \(recent activity\) 1/)
+  assert.match(line, /last error: HTTP 500: boom/)
   const paused = describeAutoArchive({ enabled: true, afterHours: 1, storage: 'memory' })
   assert.match(paused, /paused: the delegation registry is in-memory/)
   assert.match(paused, /no sweep has run yet/)
 })
 
-test('/board exposes the last sweep status for operators', async function () {
+test('/board exposes the last sweep status for operators (even when off)', async function () {
   const routes = createRoutes({
     servers: [],
     observation: createObservation(),
@@ -393,9 +833,23 @@ test('/board exposes the last sweep status for operators', async function () {
   const route = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/board' })
   const payload = await (await route.fetch({ url: '/api/opencode-client/board' })).json()
   assert.deepEqual(payload.autoArchive, { enabled: true, afterHours: 72, lastArchived: 2, lastError: null })
+
+  // Default install: the field is still present so the API shape is stable; it
+  // just says disabled.
+  const offRoutes = createRoutes({
+    servers: [],
+    observation: createObservation(),
+    board: { refreshAll: function () { return Promise.resolve() }, serverInfo: function () { return undefined } },
+    autoArchive: { snapshot: function () { return { enabled: false, afterHours: 0 } } },
+  })
+  const offRoute = offRoutes.find(function (candidate) { return candidate.path === '/api/opencode-client/board' })
+  const offPayload = await (await offRoute.fetch({ url: '/api/opencode-client/board' })).json()
+  assert.deepEqual(offPayload.autoArchive, { enabled: false, afterHours: 0 })
 })
 
-test('the default interval and cap match the documented contract', function () {
-  assert.equal(DEFAULT_INTERVAL_MS, HOUR, 'at most one sweep per hour')
+test('the default interval, initial delay and cap match the documented contract', function () {
+  assert.equal(DEFAULT_INTERVAL_MS, HOUR, 'follow-up passes run at most once an hour')
+  assert.equal(DEFAULT_INITIAL_DELAY_MS, 2 * 60 * 1000, 'first pass comes a couple of minutes after activation')
   assert.equal(DEFAULT_MAX_PER_SWEEP, 50)
+  assert.equal(ACTIVITY_GRACE_MS, 60 * 1000)
 })
