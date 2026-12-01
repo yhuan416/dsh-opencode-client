@@ -1,3 +1,35 @@
+## 2.1.2 (unreleased) — [delegate] 委派完成自动已读
+
+异步委派（`opencode-<id>` / `opencode-auto` provider 与 `opencode_delegate` 工具）完成后，一旦
+dsh 消费该轮结果就自动清掉远端会话的「未读」标记，不再把每个完成的子代理留在看板
+「刚完成 · 未查看」里；历史与台账里的「委派」chip 不变。
+
+### Added
+
+- **委派完成自动已读**（`lib/provider.js`）：provider 的 `settle()` 在 dsh 即将消费结果时，对
+  `stopReason === 'completed'` 的 run 先读该会话的 `session.time.idle`（`readIdleTransition`），
+  再调用 `markSessionViewed(server, sessionId, <该 idle>)`——与 OpenCode 自身 UI 同一端点
+  （`POST /session/{id}/view`），随后 `invalidateSnapshot(server)` 丢掉 10 s 的会话列表缓存，
+  让下一次看板轮询就重新读 `time.viewed`。写入是 **fire-and-forget**：失败被吞掉，不改变
+  `settle()` 的返回值/时序；台账 chip 来自进程内台账，和远端 read marker 无关，因此「委派」
+  chip 仍在。
+  **不能用 `Date.now()`**：OpenCode 2.4.2 的 `session.view` 只把「与该会话 idle 转换完全相等的
+  `idle`」标记为已读，`Date.now()` 会拿到 204 但静默 no-op（真机验证：同一会话先用 `Date.now()`
+  view，`time.viewed` 仍缺失；改用 `time.idle` 后写入 `viewed == idle`）。这也解释了为什么此前
+  「完成即已读」在真机上没有生效。
+- **`autoSeenDelegations` server 级开关**（`lib/config.js`）：可选布尔，默认 `true`；设为
+  `false` 时该 server 上完成的委派不自动点掉。`opencode-auto` 复用 per-server
+  `createProvider`，服务端字段自动透传，无需额外配置。
+
+### Changed
+
+- **失败 / 中止的委派保持未读**：`error` / `aborted` / `max-tokens` / `refusal` 不写 read
+  marker，继续留在「刚完成 · 未查看」供用户关注（该分区本来就是为这些 run 存在的）。
+- **provider 路径的已读写入从等待层移到结算层**（`lib/delegate.js`）：`waitAssistant` /
+  `asyncPrompt` 新增 `markViewed: false` 选项；provider 用它跳过共享完成钩子，由 `settle()`
+  统一打标记（只有结算层知道最终 `stopReason`，也能顺带刷新看板快照）。同一 turn 因此仍然
+  **只写一次** `view`，同步 / 工具路径行为不变。
+
 ## 2.1.1 (2026-12-01) — [fix] 稳健性 P3
 
 修复 2.1.0 review（`TODO.md` §8）留下的 11 条 P3，并处理 PR #125 两轮 review（deepseek 1 个

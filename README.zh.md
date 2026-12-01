@@ -202,7 +202,9 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   `server=` 每次显式选机——一个工具服务任意多台远端，不自动路由、不需要每台一行工具行。支持
   `schema=`（结果校验后以 `Structured result:` 出现在完成通知里）与远端 `agent=`/`model=`/`title=`
   选择；附件暂不支持。它是一次性的，之后可用 `opencode_prompt(session=)` 继续那个远端会话。
-  异步路径不支持附件：把文件放进远端工作区、让远端读取。阻塞工具与 `POST /delegate` 已在 2.0 移除。工具结果与完成通知里带 OpenCode Web UI 深链
+  异步路径不支持附件：把文件放进远端工作区、让远端读取。阻塞工具与 `POST /delegate` 已在 2.0 移除。
+  **已完成**的委派在 dsh 消费结果后会自动把远端标记为已读（看板「刚完成 · 未查看」只留给失败/中止的
+  运行）；某台 server 设 `autoSeenDelegations: false` 可让完成的委派继续保持未读。工具结果与完成通知里带 OpenCode Web UI 深链
   （`/server/<base64url>/session/<id>`）——dsh 子智能体列表对 `mode: external` 条目是禁用点击的，
   深链和插件看板卡片才是打开远端会话的入口；`sessionLink: false` 可关掉通知里那行 provenance。
 - **回合制续聊** — `opencode_prompt` 向已有远端会话发一条消息（默认 fire-and-forget，
@@ -226,7 +228,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   保留到 3.0.0 再评估。
 - **看板工具** — 工具 `opencode_board`（needs-you / running / background / idle 分区，以及
   `health:` 行：探测状态、事件流当前状态与最后错误）；Web 看板从
-  `GET /api/opencode-client/board` 读同一份数据。
+  `GET /api/opencode-client/board` 读同一份数据。完成的委派在 dsh 消费结果后会自动点掉远端未读，
+  不再滞留在「刚完成 · 未查看」；失败/中止的运行仍留在那里，直到你打开它。
 - **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
   model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
   `cursor`/`nextCursor` 可翻过首屏 500 条快照。
@@ -376,6 +379,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
         # directory: /home/user/workspace   # 调用方未给目录时的默认远端目录
         # agent: plan            # 委派默认 agent
         # model: deepseek/deepseek-chat      # 默认模型 "provider/model"
+        # autoSeenDelegations: true          # 委派完成被 dsh 消费后自动标记已读（默认开）
     permission: ask              # ask（默认，审批卡）| allow | reject
     question: ignore             # ignore（默认：挂起 + 看板「需要你」+ 通知）| reject（无人值守时直接 dismiss）
     pathMap:                     # 本地/远端路径布局不同时

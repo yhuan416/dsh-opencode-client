@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic, createProvider } from '../lib/provider.js'
+import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic, createProvider, createRoutedProvider } from '../lib/provider.js'
 import { runKey } from '../lib/session-run.js'
 import { extractAssistant } from '../lib/delegate.js'
 import { createLedger } from '../lib/ledger.js'
@@ -248,5 +248,233 @@ test('provider settles a structured-output mismatch as error with diagnostic + l
   } finally {
     await run.dispose()
     await fake.close()
+  }
+})
+
+// ---------------------------------------------------------------- auto-seen
+// Async delegation must clear OpenCode's unread marker once dsh consumes the
+// result, so a completed child does not land in the board's "finished, not
+// looked at" section. Failures stay unread (that section exists for them), the
+// write is fire-and-forget, and `autoSeenDelegations: false` opts out.
+
+/** The finished run's remote idle transition the fake server reports. */
+const SEEN_IDLE = 1_760_000_542_000
+
+/** 204 with no body (OpenCode answers `session.view` without a payload). */
+function endNoContent(response) {
+  response.writeHead(204)
+  response.end()
+}
+
+function viewsOf(fixture) {
+  return fixture.fake.requests.filter(function (entry) { return entry.path === '/api/session/' + fixture.sessionId + '/view' })
+}
+
+/**
+ * One provider run against a fake OpenCode 2 server whose turn settles through
+ * the subscribed completion listener (the same seam the real provider uses), so
+ * the read-marker write can be counted.
+ */
+async function startAutoSeenFixture(options) {
+  const opts = options === undefined ? {} : options
+  const sessionId = typeof opts.sessionId === 'string' ? opts.sessionId : 'ses_seen_1'
+  const completion = opts.completion !== undefined ? opts.completion : { kind: 'succeeded', data: { sessionID: sessionId } }
+  const state = { promptSeen: false, idleListener: undefined }
+  const fake = await startFakeServer(function (request, response) {
+    const prefix = '/api/session/' + sessionId
+    if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
+    if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+    if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: sessionId, title: 'x', location: { directory: '/tmp' } } })
+    // The provider reads `time.idle` before writing the read marker: OpenCode's
+    // `view` only marks an idle transition it can match exactly.
+    if (request.method === 'GET' && request.path === prefix) {
+      const time = { created: 1, updated: 2, busy: 3 }
+      if (opts.omitIdle !== true) time.idle = SEEN_IDLE
+      return jsonReply(response, { data: { id: sessionId, title: 'x', location: { directory: '/tmp' }, time: time } })
+    }
+    if (request.method === 'POST' && request.path === prefix + '/prompt') {
+      state.promptSeen = true
+      return jsonReply(response, { data: {} })
+    }
+    if (request.path === prefix + '/message') {
+      if (String(request.url).indexOf('type=idle') !== -1) {
+        // Baseline read (before the prompt) has no previous idle message.
+        if (state.promptSeen !== true) return jsonReply(response, { data: [] })
+        const outcome = completion.kind === 'succeeded' ? 'succeeded' : 'failed'
+        return jsonReply(response, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: outcome, time: { created: 11 } }] })
+      }
+      return jsonReply(response, { data: [{ type: 'assistant', finish: 'stop', content: [{ type: 'text', text: 'done' }] }] })
+    }
+    if (request.method === 'POST' && request.path === prefix + '/view') {
+      if (opts.viewFails === true) return jsonReply(response, { _tag: 'UnknownError', message: 'view unavailable' }, 500)
+      return endNoContent(response)
+    }
+    if (request.method === 'POST' && request.path === prefix + '/interrupt') return jsonReply(response, { data: {} })
+    return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+  })
+  const serverConfig = Object.assign({ id: opts.serverId !== undefined ? opts.serverId : 'auto', url: fake.url, password: 'secret', apiVersion: '2' }, opts.serverConfig)
+  const server = normalizeServers([serverConfig])[0]
+  const ledger = createLedger()
+  const providerOptions = {
+    pathMap: [],
+    ledger: ledger,
+    activeRuns: new Map(),
+    subscribeIdle: function (s, id, listener) { state.idleListener = listener; return function () {} },
+  }
+  // `build` lets a test drive the same fixture through another provider (the
+  // routed `opencode-auto`), which is expected to inherit auto-seen unchanged.
+  const provider = typeof opts.build === 'function' ? opts.build(server, providerOptions) : createProvider(server, providerOptions)
+  const run = await provider.start({ prompt: [{ type: 'text', text: 'do it' }], label: 'auto-seen' })
+  return {
+    fake: fake,
+    server: server,
+    ledger: ledger,
+    run: run,
+    state: state,
+    sessionId: sessionId,
+    completion: completion,
+    close: async function () {
+      try { await run.dispose() } catch (error) {}
+      await fake.close()
+    },
+  }
+}
+
+/** Drive the fake turn to completion and return the provider result. */
+async function settleAutoSeenRun(fixture) {
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline && !(fixture.state.promptSeen === true && typeof fixture.state.idleListener === 'function')) {
+    await new Promise(function (resolve) { setTimeout(resolve, 20) })
+  }
+  assert.equal(fixture.state.promptSeen, true, 'the prompt was sent')
+  assert.equal(typeof fixture.state.idleListener, 'function', 'the provider subscribed to completion')
+  fixture.state.idleListener(fixture.completion.kind, fixture.completion.data, { at: Date.now() })
+  return Promise.race([
+    fixture.run.result,
+    new Promise(function (_, reject) { const timer = setTimeout(function () { reject(new Error('provider result timed out')) }, 5000); timer.unref() }),
+  ])
+}
+
+async function waitFor(check, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check() === true) return true
+    await new Promise(function (resolve) { setTimeout(resolve, 20) })
+  }
+  return check() === true
+}
+
+test('normalizeServers defaults autoSeenDelegations on and keeps an explicit false', function () {
+  assert.equal(normalizeServers([{ id: 's', url: 'http://x' }])[0].autoSeenDelegations, true)
+  assert.equal(normalizeServers([{ id: 's', url: 'http://x', autoSeenDelegations: true }])[0].autoSeenDelegations, true)
+  assert.equal(normalizeServers([{ id: 's', url: 'http://x', autoSeenDelegations: false }])[0].autoSeenDelegations, false)
+})
+
+test('a completed async delegation clears the remote unread marker exactly once', async function () {
+  const fixture = await startAutoSeenFixture()
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(await waitFor(function () { return viewsOf(fixture).length > 0 }, 5000), true, 'the read marker was pushed')
+    const views = viewsOf(fixture)
+    assert.equal(views.length, 1, 'one view write per completed turn (the shared wait hook is disabled for provider runs)')
+    assert.equal(views[0].method, 'POST')
+    assert.equal(views[0].path, '/api/session/' + fixture.sessionId + '/view')
+    const body = JSON.parse(views[0].body)
+    assert.equal(body.idle, SEEN_IDLE, 'the marker carries the session\'s own idle transition (Date.now() marks nothing on 2.4.2)')
+    // Two invalidations: the tracked run ending, then the read-marker refresh
+    // (which is what makes the next board poll re-read `time.viewed`).
+    assert.equal(await waitFor(function () { return fixture.server.snapshotEpoch >= 2 }, 5000), true, 'the cached listing is invalidated so the board re-reads time.viewed')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('an errored async delegation stays unread', async function () {
+  const fixture = await startAutoSeenFixture({
+    completion: { kind: 'failed', data: { error: { name: 'ProviderAuthError', message: 'invalid api key' } } },
+  })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'error')
+    // Give any (incorrect) fire-and-forget write a chance to reach the fake.
+    await new Promise(function (resolve) { setTimeout(resolve, 200) })
+    assert.equal(viewsOf(fixture).length, 0, 'a failed run must stay in the unread section')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('an aborted async delegation stays unread', async function () {
+  const fixture = await startAutoSeenFixture({ completion: { kind: 'interrupted', data: { sessionID: 'ses_seen_2' } } })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'aborted')
+    await new Promise(function (resolve) { setTimeout(resolve, 200) })
+    assert.equal(viewsOf(fixture).length, 0, 'an aborted run stays visible for the user')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('autoSeenDelegations: false keeps a completed delegation unread', async function () {
+  const fixture = await startAutoSeenFixture({ serverConfig: { autoSeenDelegations: false } })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed')
+    await new Promise(function (resolve) { setTimeout(resolve, 200) })
+    assert.equal(viewsOf(fixture).length, 0)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('a failing view write never changes the run result', async function () {
+  const fixture = await startAutoSeenFixture({ viewFails: true })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed', 'the marker write failure is swallowed')
+    assert.equal(result.output[0].text, 'done')
+    assert.equal(await waitFor(function () { return viewsOf(fixture).length > 0 }, 5000), true, 'the marker write was attempted')
+    assert.equal(await waitFor(function () { return fixture.server.snapshotEpoch >= 2 }, 5000), true, 'the listing is still invalidated after a failed write')
+    assert.equal(fixture.ledger.list().rows[0].status, 'ok')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('the routed provider inherits auto-seen through createProvider', async function () {
+  // `opencode-auto` is just a router over per-server createProvider instances:
+  // one server keeps the routing decision trivial while proving the flag and
+  // the settle-time write travel with the per-server provider.
+  const fixture = await startAutoSeenFixture({
+    serverId: 'routed',
+    build: function (server, providerOptions) {
+      return createRoutedProvider([server], Object.assign({}, providerOptions, {
+        routing: { policies: ['round-robin'], failover: false },
+      }))
+    },
+  })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(await waitFor(function () { return viewsOf(fixture).length > 0 }, 5000), true, 'the routed provider marks the completed run read')
+    assert.equal(viewsOf(fixture).length, 1)
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('a completed run with no readable idle transition never guesses a marker', async function () {
+  // The endpoint matches an idle transition exactly; guessing `Date.now()` would
+  // write nothing (and a missing idle must never mark a later turn read).
+  const fixture = await startAutoSeenFixture({ omitIdle: true })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed')
+    await new Promise(function (resolve) { setTimeout(resolve, 200) })
+    assert.equal(viewsOf(fixture).length, 0, 'no marker without a known idle transition')
+  } finally {
+    await fixture.close()
   }
 })

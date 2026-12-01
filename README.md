@@ -198,6 +198,9 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   It is one-shot; `opencode_prompt(session=...)` continues the remote session later.
   Attachments are not supported on the async path: put the files in the remote workspace and let the
   remote read them. The blocking tool and `POST /delegate` were removed in 2.0.
+  A **completed** delegation is marked read on the remote as soon as dsh consumes its result (the
+  board's "finished, not looked at" section is reserved for failed/aborted runs); a server's
+  `autoSeenDelegations: false` keeps completed delegations unread.
   The tool result and the completion notice carry an OpenCode web-UI deep link
   (`/server/<base64url>/session/<id>`) — the dsh subagent list renders `mode: external` rows as
   unclickable (no local dsh session), so the link and the plugin board are the ways to open the
@@ -228,7 +231,9 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `/list` is part of the 1.x compatibility promise, so it is kept until 3.0.0.
 - **Board** — tool `opencode_board` (needs-you / running / background / idle partitions plus the
   `health:` line: probe state, current SSE state and last error); the Web board reads the same
-  data from `GET /api/opencode-client/board`.
+  data from `GET /api/opencode-client/board`. A completed delegation clears OpenCode's own read
+  marker when dsh consumes it, so it does not linger in "finished, not looked at"; failed and
+  aborted runs stay there until you open them.
 - **Session listing** — tool `opencode_sessions`; rows include
   the model (with `#variant`), agent, outcome and cost when the server reports them. `archived=true`
   lists archived sessions, and `cursor`/`nextCursor` page past the first 500-row snapshot.
@@ -402,6 +407,7 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
         # directory: /home/user/workspace   # default remote dir when the caller does not give one
         # agent: plan            # default OpenCode agent for delegation
         # model: deepseek/deepseek-chat      # default model "provider/model"; v2 also "provider/model#variant"
+        # autoSeenDelegations: true          # mark a completed delegation read once dsh consumes it (default on)
     permission: ask              # ask (default, dsh approval card) | allow | reject
     question: ignore             # ignore (default: keep pending on the board + notify) | reject (dismiss, unattended)
     pathMap:                     # only when local and remote path layouts differ
