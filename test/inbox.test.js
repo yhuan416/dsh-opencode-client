@@ -198,6 +198,7 @@ test('fire-and-forget prompt prints the inbox id for steer and queue without ano
       assert.equal(JSON.parse(fake.requests[0].body).delivery, delivery)
       assert.match(text, new RegExp('inboxId=inbox_1, delivery=' + delivery))
       assert.match(text, /opencode_inbox\(action=steer\|queue\|cancel, id=inbox_1\)/)
+      assert.match(text, /while the message is still unconsumed/)
       assert.match(text, /opencode_messages or opencode_progress/)
     } finally {
       await fake.close()
@@ -212,6 +213,23 @@ test('fire-and-forget prompt without an inbox id keeps the old output and says s
     const text = await promptTool([makeServer(fake.url)]).execute({ server: 'v2', session: 'ses_1', message: 'hello' })
     assert.match(text, /^sent to ses_1 on v2 \(no inbox id returned by this server\);/)
     assert.doesNotMatch(text, /inboxId=/)
+    assert.match(text, /read the reply with opencode_messages or opencode_progress/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an inbox id without an echoed delivery does not invent a delivery or a cancel hint', async function () {
+  resetOcClients()
+  const fake = await startServer(function (request, response) {
+    // No `delivery` in the payload: 2.4 echoes it, but never assume it.
+    return reply(response, 200, { data: { id: 'inbox_2', sessionID: 'ses_1', type: 'user', time: { created: 1 }, payload: { text: 'x' } } })
+  })
+  try {
+    const text = await promptTool([makeServer(fake.url)]).execute({ server: 'v2', session: 'ses_1', message: 'hello', delivery: 'queue' })
+    assert.match(text, /inboxId=inbox_2/)
+    assert.doesNotMatch(text, /delivery=/)
+    assert.doesNotMatch(text, /opencode_inbox/)
     assert.match(text, /read the reply with opencode_messages or opencode_progress/)
   } finally {
     await fake.close()

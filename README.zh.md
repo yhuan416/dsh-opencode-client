@@ -241,9 +241,12 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。
 - **会话信息** — 工具 `opencode_session_info`（title/summary/todos/diff、model#variant、agent、
   parent/fork 来源与时间；无 model 时显示 `(server default)`；todo 从 `todowrite` 推导）。
-- **上下文占用** — 工具 `opencode_session_context`（**只读**）：远端模型当前实际携带的上下文——
-  总消息数、按类型计数、token 合计、成本、最早/最新消息时间与前几个消息 id。**不返回消息正文与
-  tool 输出**（端点返回的是整个上下文窗口）；续聊前可用它判断会话有多满。
+- **上下文占用** — 工具 `opencode_session_context`（**只读**，需 OpenCode ≥ 2.4；更老的 server 会
+  得到版本提示而不是裸 404）：远端模型当前实际携带的上下文——总消息数、按类型计数、最早/最新时间、
+  成本、最新几个消息 id，以及两种 token 口径：逐条 assistant 求和 = **消耗量**，不是当前窗口
+  （缓存上下文会重复、会高估窗口）；`window:` 行用「最后一条 assistant 的 input + cache.read」
+  近似当前窗口。**不返回消息正文与 tool 输出**（端点
+  返回的是整个上下文窗口）；续聊前可用它判断会话有多满。
 - **委派台账** — 每次委派（原生 `opencode-<id>` provider）在本进程留一行：
   server、任务、目录、耗时、结果、失败身份（`errorName`/`errorCode`）、该会话的 tokens/成本与父会话。
   用 `opencode_delegations` 或 `GET /api/opencode-client/delegations` 读（`DELETE` 清空），设置页显示最近 5 条。

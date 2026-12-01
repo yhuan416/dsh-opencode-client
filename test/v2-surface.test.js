@@ -23,6 +23,7 @@ import { forkSession, summarize, sessionChildren, initSession } from '../lib/man
 import { ensureSession, sendSessionMessage, prepareTurn, modelRef, trackRun, runKey } from '../lib/session-run.js'
 import { buildPrompt, captureTurnBaseline, extractAssistant, v2PromptBody, asyncPrompt, waitAssistant } from '../lib/delegate.js'
 import { createInteractions, questionPolicyOf } from '../lib/interactions.js'
+import { registerTools } from '../lib/tools.js'
 
 const SESSION = {
   id: 'ses_1',
@@ -490,6 +491,39 @@ test('wait=true returns the turn text and no inbox id', async function () {
     assert.equal(sent.text, 'WAITED ANSWER')
     assert.equal('inboxId' in sent, false, 'a waited turn settles on the next execution; no inbox item is surfaced')
     assert.equal('delivery' in sent, false)
+  } finally {
+    await fake.close()
+  }
+})
+
+/** Register the real tool set (opencode_prompt uses its real transport). */
+function promptTool(servers) {
+  const definitions = []
+  registerTools({
+    servers: servers,
+    toolsService: {
+      register: function (definition) {
+        definitions.push(definition)
+        return function () {}
+      },
+    },
+    dshTools: { defineTool: function (definition) { return definition } },
+    effect: function (fn) {
+      const dispose = fn()
+      return function () { try { if (typeof dispose === 'function') dispose() } catch (error) {} }
+    },
+  })
+  const tool = definitions.find(function (definition) { return definition.name === 'opencode_prompt' })
+  assert.ok(tool !== undefined, 'opencode_prompt must be registered')
+  return tool
+}
+
+test('opencode_prompt(wait=true) tool text returns the turn text and no inbox id', async function () {
+  const fake = await startServer()
+  try {
+    const text = await promptTool([makeServer(fake)]).execute({ server: 'v2', session: 'ses_waited', message: 'x', wait: true })
+    assert.match(text, /^server v2 session ses_waited:\n\nWAITED ANSWER$/)
+    assert.doesNotMatch(text, /inboxId/)
   } finally {
     await fake.close()
   }

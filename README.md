@@ -247,11 +247,14 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   Useful to decide whether a session is the right one to continue.
 - **Session info** — tool `opencode_session_info` (title/summary/todos/diff; the todo list is derived from the last `todowrite` call, and
   outcome/cost/tokens plus the changed-file diff are reported).
-- **Session context** — tool `opencode_session_context` (**read-only**): the model context the remote
-  session is actually carrying — total messages, counts by message type, token sums, cost, earliest/
-  latest message time and the first few ids. Message text and tool output are deliberately not
-  returned (the endpoint answers with the whole window); use it to judge how full a session is
-  before continuing it.
+- **Session context** — tool `opencode_session_context` (**read-only**, requires OpenCode ≥ 2.4; an
+  older server gets a version hint instead of a bare 404): the model context the remote session is
+  actually carrying — total messages, counts by message type, earliest/latest time, cost, the newest
+  few ids and two token views: per-step sums measure **consumption**, not the current window (cached
+  context repeats, so they over-count), while `window` approximates the current window from the last
+  assistant step's `input + cache.read`. Message text and tool output are deliberately not returned
+  (the endpoint answers with the whole window); use it to judge how full a session is before
+  continuing it.
 - **Session management** — `opencode_fork`, `opencode_children`, `opencode_summarize` (mutating;
   v2 maps it to `compact`, where the session's own model is used and `model` is optional),
   `opencode_init` (writes AGENTS.md, requires `confirm=true`; runs the built-in `init` command).

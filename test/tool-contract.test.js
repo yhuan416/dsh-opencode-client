@@ -113,6 +113,9 @@ test('every tool definition compiles under the real dsh DSL (required params inc
   if (realTools === undefined) return t.skip('dsh-tools is not resolvable on this host')
   const harness = makeHarness()
   assert.equal(harness.raws.length, 29, 'all 29 tool definitions must compile')
+  // In an environment that *does* have dsh-tools, also lock that every one of
+  // them survives real-DSL compilation (not just the raw authoring objects).
+  assert.equal(harness.compiled.length, 29, 'all 29 definitions must compile under the real dsh DSL')
   // The authoring annotation must survive compilation: dsh turns
   // `required: true` on a property into the wire-level `parameters.required`.
   for (const name of Object.keys(REQUIRED)) {

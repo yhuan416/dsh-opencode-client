@@ -7,29 +7,43 @@
 
 ### Added
 
-- **新工具 `opencode_session_context`（只读；工具数 28 → 29）**：读远端会话的模型上下文
-  （SDK `client.session.context` → `GET /api/session/{id}/context`，OpenCode 2.4 起可用）。
+- **新工具 `opencode_session_context`（只读；工具数 28 → 29；需 OpenCode ≥ 2.4）**：读远端会话的
+  模型上下文（SDK `client.session.context` → `GET /api/session/{id}/context`，2.4 新增）。
   输出紧凑摘要，**不返回消息正文 / tool 输出**（端点回的是整个上下文窗口，长的会话可达数百 KB）：
-  总消息数、按消息类型计数、token 合计（逐条 assistant 的 token 之和；按步统计、缓存上下文会
-  重复，文本里已注明）、成本合计、最早/最新消息时间与跨度、前 5 条消息 id。空上下文输出
-  `messages: 0 (empty context)`。单目标工具（`server=` 走共享 `resolveTarget`，`session=` 必填）。
-  错误映射：未知会话（SDK 声明的 404 `SessionNotFoundError`）回
+  总消息数、按消息类型计数、最早/最新消息时间与跨度、成本合计、**最新 5 条**消息 id，以及两种
+  token 口径——逐条 assistant 的 token 之和（按步统计、缓存上下文会重复，会高估窗口）与
+  `window:` 行（最后一条 assistant 的 `input + cache.read` ≈ 当前窗口）。空上下文输出
+  `messages: 0 (empty context)`；响应不是数组时按**形状错误**明确报错（带实际类型），不静默当空
+  上下文。单目标工具（`server=` 走共享 `resolveTarget`，`session=` 必填）。
+  **2.0–2.3 兼容**：复用 `inbox` 同款版本提示机制（`lib/http.js` 的 `endpointVersionHint`），
+  先用探测结果回答 `requires OpenCode >= 2.4`（不发 context 请求），避免老 server 的裸 404 被
+  误报成「会话不存在」。错误映射：未知会话（SDK 声明的 404 `SessionNotFoundError`）回
   `opencode: session <id> not found on server <id> (HTTP 404)`，401 沿用探测的凭据错误，
-  工具统一输出 `opencode_session_context failed: …`；只读、不写远端。
+  工具统一输出 `opencode_session_context failed: …`。**端点自身 401**（探测已缓存 v2 后，SDK 回声明式
+  `UnauthorizedError`、无 HTTP status）特判成 `HTTP 401` + Basic auth/`OPENCODE_SERVER_PASSWORD`
+  提示；**非 JSON 响应**（老构建/SPA 的 HTML 页，`UnsupportedContentType`）也带「requires >= 2.4」
+  版本提示，避免只报 content-type。只读、不写远端。
 - **`opencode_prompt` fire-and-forget 返回 inbox id**：`sendSessionMessage` 的 `wait=false` 分支
   捕获 `client.session.prompt` 返回的 `SessionInboxUser`，返回形状新增 `inboxId`（有 id 时）与
-  `delivery`（服务端回显 `steer|queue` 时），原有字段不变。工具输出带 `inboxId=…, delivery=…`，
-  并提示用 `opencode_inbox(action=steer|queue|cancel, id=…)` 改投递或取消；**不新增任何请求**。
+  `delivery`（服务端回显 `steer|queue` 时），原有字段不变。工具输出：回显 `delivery` 时带
+  `inboxId=…, delivery=…` 并提示**仅在该消息未被消费前**可用
+  `opencode_inbox(action=steer|queue|cancel, id=…)` 改投递/取消；未回显时只打 `inboxId=…`，
+  不臆造 delivery、也不提示 cancel；**不新增任何请求**。
   服务端没回 id（非 inbox 路径 / 旧构建）时保持原输出并注明「no inbox id」，不报错；
   `wait=true` 行为不变（等本轮结束、不返回 inbox id）。
 
 ### Changed
 
 - `@opencode/client` 的声明式错误（如 `SessionNotFoundError`）经 `ocCall` 包装后现在保留
-  `opencodeName`，能拿到 HTTP 状态时也带 `status`；工具错误文本因此能区分「会话不存在（404）」
-  与传输失败。调用语义不变。
-- 文档同步：README 两版 / `docs/TOOLS.zh.md` / `docs/ARCHITECTURE.zh.md` 工具数 28 → 29，
-  `opencode_prompt` / `opencode_session_context` 的说明与只读属性；COMPATIBILITY 记 2.2.0 工具面。
+  `opencodeName`——只认 SDK 的 `_tag`（不掺 `TimeoutError`/`AbortError`/`TypeError` 等 JS/DOM
+  名字）；`UnexpectedStatus` 的 HTTP 状态从 `cause.status` 取出，且只在 SDK 文案尚未包含该数字时
+  追加（不再出现 `UnexpectedStatus: 404 · status 404`）。工具错误文本因此能区分「会话不存在
+  （404）」「端点 401」与传输失败。调用语义与错误 `code` 分类不变；但委派台账的 `errorName` 可能
+  从 `OpenCodeError` 变为声明式错误名（如 `SessionNotFoundError`），排查时更精确。
+- `opencode_prompt` 的工具 description 精简，并写明 inbox id 的「消费前可管理」语义。
+- 文档同步：README 两版 / `ARCHITECTURE.md` / `docs/ARCHITECTURE.zh.md` / `docs/TOOLS.zh.md` /
+  `CONTRIBUTING.md` 工具数 28 → 29，`opencode_prompt` / `opencode_session_context` 的说明与只读属性；
+  COMPATIBILITY 记 2.2.0 工具面与 `session.context` 的 2.4 版本门槛。
 
 ## 2.1.2 (2026-12-01) — [delegate] 委派/等待完成后自动已读
 
