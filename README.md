@@ -40,7 +40,7 @@ See [Compatibility & versioning](#compatibility--versioning).
 
 > **Primary role**: register OpenCode as a native dsh subagent backend
 > (`opencode_subagent_<server>`) and expose remote sessions/workspaces as tools
-> (`opencode_subagent`, `opencode_prompt`, shell/git/read/find, catalogs). The embedded OpenCode
+> (`opencode_prompt`, shell/git/read/find, catalogs). The embedded OpenCode
 > Web UI is an optional convenience for full-fidelity work, not a replacement for the OpenCode
 > client.
 
@@ -116,7 +116,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>board page · settings section"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>29 × opencode_*"]
+        TOOLS["tools<br/>28 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -152,7 +152,7 @@ More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHI
 
 ## Features
 
-29 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
+28 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
 same tool names. **OpenCode 2 is the only supported generation**: v1 was frozen in 0.7.2 and
 removed in **1.0.0**; a v1 server is rejected at the transport with an actionable error ([policy](COMPATIBILITY.md#v1-policy-removed)).
 
@@ -188,12 +188,6 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 
 - **Native subagent** — provider `opencode-<serverId>`; pair with `@deepseek-ai/dsh-tool-subagent`
   to expose one-shot `opencode_subagent_<server>` tools.
-- **Delegation (deprecated)** — tool `opencode_subagent` (new session, or continue with `session=`; optional
-  `agent`, `model` and prompt-enforced `schema`); uses `session.prompt` + message polling with a
-  blocking wait, and returns the final answer plus the session id. The prompt is `{text, files}`
-  and `agent`/`model` are applied as session state. A new session is titled from the task
-  (`dsh delegate: <first line>`, capped) or an explicit `title=`, so parallel delegations stay
-  distinguishable in OpenCode's list and on the board.
 - **Async delegation (recommended)** — tool `opencode_delegate` starts the remote agent as a native
   dsh subagent and returns immediately: the child runs in the background, dsh delivers the completion
   notice (waking an idle session), and several calls in one message run concurrently. Pick the
@@ -201,8 +195,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   per-server tool rows. It takes `schema=` (validated result `Structured result:` in the completion
   notice) and the remote `agent=`/`model=`/`title=` selection; attachments are not supported yet.
   It is one-shot; `opencode_prompt(session=...)` continues the remote session later.
-  **The blocking `opencode_subagent` and `POST /delegate` are deprecated and will be removed in 2.0**
-  (they remain until then for attachments and same-turn waiting).
+  Attachments are not supported on the async path: put the files in the remote workspace and let the
+  remote read them. The blocking tool and `POST /delegate` were removed in 2.0.
   The tool result and the completion notice carry an OpenCode web-UI deep link
   (`/server/<base64url>/session/<id>`) — the dsh subagent list renders `mode: external` rows as
   unclickable (no local dsh session), so the link and the plugin board are the ways to open the
@@ -219,9 +213,9 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Abort** — `opencode_abort` stops a running remote session (`session.interrupt`); a
   waiting delegation returns an abort error instead of hanging. Call it from another dsh
   session/agent: tool calls inside one turn are serialized, so it cannot preempt a blocking
-  `opencode_subagent` in the same turn (deprecated).
-- **Attachments** — `opencode_subagent` (deprecated) accepts a `files` JSON array (text/base64 → data URL);
-  attachments are sent as `{uri, name}`.
+  `opencode_prompt(wait=true)` in the same turn.
+- **Attachments** — async delegation does not support attachments; put the files in the remote
+  workspace (or a path the remote can read) and reference them from the task.
 
 ### Sessions & messages
 
@@ -245,7 +239,7 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Session search & diagnostics** — `opencode_search` (session search through the list endpoint's
   `search` filter), `opencode_mcp` (MCP server status).
 - **Delegation ledger** — every delegated run (native `opencode-<id>` provider and
-  `opencode_subagent`) leaves one in-process row: server, task, directory, duration, outcome,
+  the native provider) leaves one in-process row: server, task, directory, duration, outcome,
   failure identity (`errorName`/`errorCode`), that session's tokens/cost and the parent session.
   Read it with `opencode_delegations` or `GET /api/opencode-client/delegations` (`DELETE` clears it);
   the settings page shows the latest five. A run whose session could not even be created still
@@ -256,7 +250,7 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 ### Catalogs & tool discovery
 
 - **Agent catalog** — tool `opencode_agents` + `GET /api/opencode-client/agents`
-  (primary/subagent, native/custom); call it before `opencode_subagent` to pick an agent name.
+  (primary/subagent, native/custom); call it before `opencode_delegate` to pick an agent name.
 - **Catalogs** — `opencode_models` (providers/models, credentials stripped), `opencode_commands`,
   `opencode_skills`, `opencode_references`.
 - **Command execution** — `opencode_command` runs a remote command (e.g. `init`) inside a session
@@ -463,14 +457,14 @@ next candidate when `failover: true`; the chosen server is appended to the sessi
 Set `directory` per server to enable directory routing (e.g. machines with different mount roots);
 without it, routing falls back to sticky / least-busy / round-robin. Continuation is not routed —
 a remote session id belongs to one server — so keep using the pinned tools or pass `server` to
-`opencode_subagent` when resuming.
+`opencode_prompt` when resuming.
 
 ## Subagent seam
 
 The native `opencode_subagent_<server>` tools plug into dsh's `ctx.subagents` provider seam.
 See [docs/subagent-seam.md](docs/subagent-seam.md) for the contract, our capability
 mapping, and the applied optimizations (parent-agent attribution, event-driven wait,
-idempotent dispose). Both `opencode_subagent` and the native provider share one
+idempotent dispose). Both delegation entry points (native provider and async activation) share one
 session-run lifecycle (`lib/session-run.js`): same session creation, interaction
 tracking, async prompt + SSE completion wait and abort handling. Native subagent sessions are
 titled `dsh subagent: <label> · <task excerpt>` so they are identifiable in the plugin page (which now
@@ -483,7 +477,7 @@ generic completion. With multiple servers, `opencode-auto` routes each child (se
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：28 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting
@@ -542,7 +536,7 @@ are kept in [docs/opencode-v2-migration.zh.md](docs/opencode-v2-migration.zh.md)
 - Session continuation is done through the OpenCode HTTP API; native external subagents still
   execute once (matching Codex/Claude Code backends).
 - Interactive questions asked by the remote agent are forwarded to dsh's user-question UI when the
-  run was started by `opencode_subagent` (an agent is in scope); without a dsh run they stay
+  run was started by a delegated run (an agent is in scope); without a dsh run they stay
   pending on the board's "needs you" row until you answer in the session (`question: reject`
   dismisses them instead, for unattended deployments). The same bridge answers typed forms.
 - **Permission cards need a tool-initiated run**: approval bridging uses the calling agent; a

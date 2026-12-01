@@ -13,7 +13,6 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { titleFromTask, normalizeSessionTitle } from '../lib/session-run.js'
 import { sessionTitle } from '../lib/provider.js'
-import { createDelegate } from '../lib/run.js'
 
 function startServer(handler) {
   return new Promise(function (resolve) {
@@ -72,39 +71,6 @@ function messageHandler(prompted, response, url) {
   return replyJson(response, 200, { data: ASSISTANT, cursor: { next: null } })
 }
 
-async function delegateWith(task, options) {
-  const prompted = { value: false }
-  const fake = await startServer(function (request, response) {
-    const url = new URL(request.url, 'http://localhost')
-    const path = url.pathname
-    if (path === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
-    if (path === '/api/session' && request.method === 'POST') return replyJson(response, 200, { data: { id: 'ses_new' } })
-    if (path === '/api/session/ses_new/prompt') {
-      prompted.value = true
-      return replyJson(response, 200, { data: { id: 'msg_1' } })
-    }
-    if (path === '/api/session/ses_new/message') return messageHandler(prompted, response, url)
-    replyJson(response, 404, {})
-  })
-  try {
-    const server = makeServer(fake)
-    const delegate = createDelegate({
-      watchInteractions: function () { return function () {} },
-      activeRuns: new Map(),
-      subscribeIdle: idleSubscriber('succeeded'),
-    })
-    const outcome = await delegate(server, undefined, task, undefined, options)
-    assert.equal(outcome.sessionId, 'ses_new')
-    const created = fake.requests.find(function (request) {
-      return request.method === 'POST' && new URL(request.url, 'http://localhost').pathname === '/api/session'
-    })
-    assert.ok(created !== undefined, 'delegate must create a session')
-    return JSON.parse(created.body)
-  } finally {
-    await fake.close()
-  }
-}
-
 test('titleFromTask: first meaningful line, Markdown noise stripped', function () {
   assert.equal(titleFromTask('Fix the parser\nand the tests'), 'Fix the parser')
   assert.equal(titleFromTask('## Refactor auth flow\n\nbody'), 'Refactor auth flow')
@@ -154,16 +120,6 @@ test('sessionTitle: clipped label and clipped excerpt do not duplicate the task'
   assert.ok(!prefixed.includes(' · '), prefixed)
 })
 
-test('delegate: a new session is titled from the task, not a constant', async function () {
-  const created = await delegateWith('Implement the retry budget\nDetails follow.')
-  assert.equal(created.title, 'dsh delegate: Implement the retry budget')
-})
-
-test('delegate: explicit title wins over the task-derived one', async function () {
-  const created = await delegateWith('Implement the retry budget', { title: '  my custom title  ' })
-  assert.equal(created.title, 'my custom title')
-})
-
 test('titleFromTask: marker-only lines never become the title', function () {
   assert.equal(titleFromTask('#\n1)\n---\nReal task'), 'Real task')
   assert.equal(titleFromTask('- [ ]\n>\n##\nDo the work'), 'Do the work')
@@ -179,40 +135,9 @@ test('normalizeSessionTitle: one line, collapsed and bounded', function () {
   assert.ok(bounded.endsWith('…'))
 })
 
-test('delegate: an explicit multi-line title is normalized before it reaches OpenCode', async function () {
-  const created = await delegateWith('task', { title: '  first line\nsecond   line  ' })
-  assert.equal(created.title, 'first line second line')
-})
-
 test('provider: the routing suffix survives a title that has to be clipped', function () {
   const title = sessionTitle('label'.repeat(20), 'task '.repeat(40), ' @server-with-a-long-id')
   assert.ok(title.endsWith(' @server-with-a-long-id'), 'failover attribution must not be clipped')
   assert.ok(title.length <= 120)
 })
 
-test('opencode_subagent: the explicit title= reaches the delegate options', async function () {
-  const { registerTools } = await import('../lib/tools.js')
-  const captured = []
-  const definitions = []
-  const noop = function () { return Promise.resolve('') }
-  const base = {
-    servers: [{ id: 'only' }],
-    dshTools: { defineTool: function (definition) { return definition } },
-    toolsService: { register: function (definition) { definitions.push(definition); return function () {} } },
-    effect: function (register) { const dispose = register(); return function () { if (typeof dispose === 'function') dispose() } },
-    delegate: function (target, directory, task, session, opts) {
-      captured.push({ target: target, opts: opts })
-      return Promise.resolve({ sessionId: 'ses_title', text: 'ok' })
-    },
-  }
-  registerTools(new Proxy(base, {
-    get: function (target, key) { return key in target ? target[key] : noop },
-  }))
-  const tool = definitions.find(function (definition) { return definition.name === 'opencode_subagent' })
-  assert.ok(tool !== undefined, 'opencode_subagent must be registered')
-  assert.equal(Object.hasOwn(tool.parameters, 'title'), true, 'title= must stay in the tool schema')
-
-  await tool.execute({ task: 'do it', title: '  Custom Title  ' }, { agent: { id: 'p' } })
-  assert.equal(captured.length, 1)
-  assert.equal(captured[0].opts.title, 'Custom Title', 'title= must not be dropped by the handler')
-})

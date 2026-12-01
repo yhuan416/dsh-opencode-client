@@ -112,7 +112,7 @@ test('reports a missing subagent runtime instead of pretending to start', async 
   const start = makeStart([{ id: 'n100' }], undefined)
   const text = await start({ task: 'x' }, makeExec())
   assert.match(text, /native subagent runtime is unavailable/)
-  assert.match(text, /opencode_subagent/)
+  assert.match(text, /async delegation cannot run here|put the files in the remote workspace/)
 })
 
 test('reports an unregistered provider and a missing calling agent', async function () {
@@ -219,7 +219,7 @@ test('rejects attachments with a clear error instead of dropping them', async fu
   const text = await makeStart([{ id: 'n100' }], subagents)({ task: 'read it', files: '[{"filename":"a.txt","content":"x"}]' }, makeExec())
   assert.equal(subagents.started.length, 0, 'nothing is started when the request is rejected')
   assert.match(text, /attachments are not supported/)
-  assert.match(text, /opencode_subagent/)
+  assert.match(text, /async delegation cannot run here|put the files in the remote workspace/)
 })
 
 test('rejects a schema that is not a JSON object', async function () {

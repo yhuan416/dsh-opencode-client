@@ -111,7 +111,7 @@ test('clear empties the ledger and keeps it usable', () => {
     { total: 0, running: 0, ok: 0, failed: 0, aborted: 0, steps: 0, cost: 0, byServer: [] },
   )
   const row = ledger.begin({ server: 'a', kind: 'delegate' })
-  assert.equal(row.kind, 'delegate')
+  assert.equal(row.kind, 'subagent')
   assert.equal(ledger.size(), 1)
 })
 
@@ -161,7 +161,7 @@ test('a run that reported no steps keeps tokens/cost empty instead of zeroes', (
 
 test('a remote error object keeps its code when it lives in data.code', function () {
   const ledger = createLedger()
-  const row = ledger.begin({ kind: 'delegate', server: 's', task: 't' })
+  const row = ledger.begin({ server: 's', task: 't' })
   // The native provider settles with the raw remote error shape, not remoteFailure.
   ledger.finish(row, { stopReason: 'error', error: { name: 'ProviderAuthError', message: 'invalid api key', data: { code: 'provider_auth' } } })
   const entry = ledger.list().rows[0]

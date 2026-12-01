@@ -319,6 +319,16 @@ commit it was built from, and creates the matching GitHub Release from the CHANG
 plugin's update check reads npm `dist-tags.latest` (not GitHub Releases), so a release cannot be
 missed by the in-app hint even before the Release page exists.
 
+## 2.0.0 breaking changes
+
+- **Blocking delegation removed**: the `opencode_subagent` tool and `POST /api/opencode-client/delegate`
+  are gone. Replacements: `opencode_delegate` (async; schema/agent/model/title supported) for one-shot
+  launches, `opencode_prompt(session=…, wait=true)` to continue a session and wait for that turn.
+  Attachments are not supported on the async path — put the files in the remote workspace.
+- 1.x remains the migration target for callers that still need the blocking tool (last 1.x: 1.5.0);
+  there is no HTTP replacement for `POST /delegate`.
+- The ledger now records only provider-path runs (`kind: subagent`).
+
 ## Versioning policy
 
 - `0.y.z` while pre-1.0; **minor** bumps add capabilities, **patch** bumps fix bugs/compat.

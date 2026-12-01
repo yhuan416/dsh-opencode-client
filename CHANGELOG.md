@@ -1,3 +1,20 @@
+## 2.0.0 (unreleased) — [breaking] 删除阻塞派发链路
+
+### Removed（breaking）
+
+- 工具 `opencode_subagent`（阻塞派发）删除；工具数 29 → 28。迁移：
+  - 一次性派发 → `opencode_delegate`（异步，支持 schema/agent/model/title）；
+  - 续会话并等待本轮 → `opencode_prompt(session=…, wait=true)`；
+  - 附件 → 异步路径不支持，改把文件放进远端工作区由远端读取。
+- `POST /api/opencode-client/delegate` 路由删除（2.0 直接移除，不再返回 410）。
+- `lib/run.js`（`createDelegate` / `classifyFailure`）删除；provider 只依赖 `session-run.js` / `delegate.js`。
+- 台账只保留 provider 路径（`kind: subagent`）；同步路径的 `kind: delegate` 移除。
+
+### Changed
+
+- 文档（README×2 / TOOLS / ARCHITECTURE×2 / COMPATIBILITY）收敛为单一路径：异步委派为默认且唯一入口，
+  阻塞路径与双路径说明移除；`package.json` → 2.0.0。
+
 ## 1.5.0 (2026-12-01) — [inbox/client] steer / queue 投递 + 清理批次
 
 ### Added

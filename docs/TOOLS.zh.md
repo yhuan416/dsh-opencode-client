@@ -1,6 +1,6 @@
 # 工具总览 — dsh-opencode-client
 
-本插件的 29 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
+本插件的 28 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
 `ctx.tools.register(defineTool(...))` 注册，工具名统一以 `opencode_*` 开头。本文按主题列出每个
 工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；以源码为准，不包含未实现的工具。
 可用性与行为差异；以源码为准，不包含未实现的工具。
@@ -19,7 +19,7 @@
 - **server 参数（单目标工具）**：`opencode_messages` / `opencode_session_info` / `opencode_command` /
   `opencode_shell` / `opencode_git_status` / `opencode_git_diff` / `opencode_read_file` /
   `opencode_find` / `opencode_fork` / `opencode_summarize` / `opencode_init` / `opencode_children` /
-  `opencode_abort` / `opencode_prompt` / `opencode_inbox` / `opencode_subagent` 只操作一台 server：只配置一台时可以省略
+  `opencode_abort` / `opencode_prompt` / `opencode_inbox` / `opencode_delegate` 只操作一台 server：只配置一台时可以省略
   `server=`；配置了多台时**必须显式给出**。**未知 id 一律报错并列出已配置的 server**，不再静默回落到
   第一台（与 `opencode_delegate` 的显式选机策略一致）。
 - **server 参数（聚合工具）**：`opencode_sessions` / `opencode_search` / `opencode_agents` /
@@ -43,7 +43,6 @@
 
 | 工具 | 用途 | 关键参数 | 类型 | 远端 API（OpenCode 2） | 备注 |
 |---|---|---|---|---|---|
-| `opencode_subagent`（**deprecated**，2.0 移除） | 把任务委派给远端 OpenCode：新建会话或 `session=` 续用，等待本轮结束并返回最终答案 + 会话 id；新代码请用 `opencode_delegate`（异步且已支持 schema/agent/model/title） | `task`（必填）、`directory`、`server`、`session`、`title`、`agent`、`model`、`schema`、`files` | 可变（会创建会话并驱动远端 agent） | `POST /session`（body 带 `location.directory`、`agent`、`model`）+ `POST /session/{id}/prompt` | 提示词为 `{text, files:[{uri,name}]}`，agent/model 是会话级状态（新建时写入；续聊时发送前写入）；v2 的 `model` 可写 `provider/model#variant` 选择推理档。新建会话标题默认从任务首行派生（`dsh delegate: <摘要>`，去 Markdown、48 字符上限），`title=` 可显式覆盖，让并行派遣的会话在列表/看板可区分  |
 | `opencode_delegate` | **异步委派**：把任务作为 dsh 原生子代理发起，立即返回、不阻塞本回合；完成时 dsh 投递完成通知（空闲会话被唤醒），同一消息内多个调用并行执行。`server=` 每次显式选机，一个工具服务任意多台远端 | `task`（必填）、`server`、`directory`、`label`、`name`、`title`、`agent`、`model`、`schema`（根须为 `type: "object"`）、`files`（不支持，传了会明确报错） | 可变（创建远端会话并驱动 agent） | 走 `ctx.subagents.startActivation`（provider `opencode-<server>`）→ `POST /session` + `/prompt`；完成后远端会话可在看板 / `opencode_sessions` 查看 | 支持 `schema`（结果以 `Structured result:` 出现在完成通知）、`agent`/`model`（远端选择，经 activation spec 的 `opencodeSelection` 透传给 provider）、`title`（显式会话标题）；附件暂不支持（`files=` 会明确报错）；一次性，不支持 `send_message`；返回远端会话 id（= 激活的 childId），可用 `opencode_prompt(session=)` 续聊；需要宿主加载 `dsh-subagent`（web profile 默认有）。返回与完成通知带 OpenCode Web UI 深链（v2 形状 `/server/<base64url>/session/<id>`，可用 `sessionLink: false` 关掉通知那行）；dsh 子智能体列表的 external 条目不可点，用链接或插件看板打开 |
 | `opencode_prompt` | 向已有远端会话发一条消息；默认 fire-and-forget，`wait=true` 阻塞本轮并返回最终文本（同一会话同时只允许一个等待，并发 `wait=true` 会被拒绝） | `server`、`session`（必填）、`message`（必填）、`wait`、`agent`、`model`、`directory`、`delivery`（`steer`/`queue`，远端忙时插话或排队；服务端默认 steer） | 可变 | `POST /session/{id}/prompt` | `agent`/`model` 在 v2 通过 `POST /session/{id}/agent`、`/session/{id}/model` 写为会话状态（持续影响后续轮次），`wait=true` 依据 `session.execution.*` + `idle` 消息判定完成  |
 | `opencode_inbox` | 查看/管理远端会话的 inbox（还没被 agent 消费的投递项）：`action=list` 列出 `id · 类型 · 投递方式 — 文本预览`；`action=steer|queue` 改某一条的投递方式；`action=cancel` 丢弃。配合 `opencode_prompt(delivery=…)` 使用 | `server`、`session`（必填）、`action`（`list` 默认 / `steer` / `queue` / `cancel`）、`id`（`steer`/`queue`/`cancel` 必填） | 可变（仅 steer/queue/cancel） | `GET /session/{id}/inbox`；`PATCH /session/{id}/inbox/{msgId}`；`DELETE /session/{id}/inbox/{msgId}` | steer 在下一次模型调用前插入（即使 agent 正在干活），queue 等当前工作结束后一次投递一条；`action=list` 只读 |
@@ -52,7 +51,7 @@
 | `opencode_abort` | 中止运行中的远端会话；等待中的委派会以 abort 错误返回而不是挂起 | `server`、`session`（必填） | 可变 | `POST /session/{id}/interrupt`（响应 `{interrupted}`） | 远端以 `interrupted` 结束；等待中的委派返回 abort 错误。  |
 
 > `opencode_abort` 需从另一个 dsh 会话/agent 发起：同一轮次内工具调用是串行的，无法抢占同轮次
-> 里阻塞中的 `opencode_subagent`。
+> 里阻塞中的 `opencode_prompt(wait=true)`。
 
 ## 2. 会话与消息
 
@@ -102,7 +101,7 @@
    agent 与模型（v2 上 agent 以 `id` 为准，工具会自动把 `name` 解析成 `id`）。
 2. **委派（推荐异步）**：`opencode_delegate` 以 dsh 原生子代理异步发起（`server=` 选机、完成通知
    自动回来；可加 `schema`/`agent`/`model`/`title`），记下返回的 `session` id。需要同回合拿结果或附件时
-   才用阻塞版 `opencode_subagent`（**deprecated**，2.0 移除）。
+   阻塞路径已在 2.0 移除。
 3. **观察**：任务运行期间用 `opencode_progress` 看当前工具与 tail；需要停止时从另一个会话调用
    `opencode_abort`（v2 走 `/interrupt`）。
 4. **验收**：`opencode_git_status` / `opencode_git_diff` 看改动，`opencode_read_file` 读关键文件，
@@ -116,7 +115,7 @@ OpenCode 2 原生能力补回（shell grep / `todowrite` 推导）。
 
 ## 注意
 
-- `opencode_subagent` 的 `schema` 是 **prompt 约束**（不发送 OpenCode 的 `format`）；原因见 README 的
+- `opencode_delegate` 的 `schema` 是 **prompt 约束**（不发送 OpenCode 的 `format`）；原因见 README 的
   upstream bug 说明。校验优先用宿主 `@deepseek-ai/dsh-tools` 的 `validateJsonSchemaValue`
   （覆盖 `const` / `additionalProperties` / `oneOf` 等），schema 形状超出 dsh 可表示子集时回落本地子集
   （`type` 含数组 / `required` / `properties` / `items` / `enum`）；不匹配按失败结算，不会把散文当结果。

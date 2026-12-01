@@ -26,7 +26,6 @@ dsh web host process
 │   ├── lib/delegate.js          prompt construction ({text, files}), extractAssistant, waitAssistant,
 │   │                            syncPrompt/asyncPrompt
 │   ├── lib/session-run.js       shared lifecycle: ensureSession, prepareTurn, trackRun, sendSessionMessage, abortRemote
-│   ├── lib/run.js               opencode_subagent delegation (session= continuation, schema)
 │   ├── lib/activation.js       opencode_delegate: per-call provider + native dsh subagent activation
 │   ├── lib/links.js            OpenCode web-UI deep links (/server/<base64url>/session/<id>) for tool results and notices
 │   ├── lib/provider.js          native dsh subagent provider (external backend)
@@ -47,7 +46,7 @@ dsh web host process
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
 │   ├── lib/routes.js            /api/opencode-client/* host HTTP routes
-│   └── lib/tools.js             29 model-facing opencode_* tools
+│   └── lib/tools.js             28 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
 remote machines
@@ -62,7 +61,7 @@ remote machines
 | Session read surface | `/info`, `/project` (`canonical`), `/session` (`{data,cursor}`, `location.directory`), `/agent` (`id`/`name`/`mode`/`hidden`), `/session/active` | `sessions.js` |
 | Messages | `content[]`; paged with `cursor` (first page `order=desc`), reversed to oldest-first in the output | `sessions.js` |
 | Models / commands / tool discovery | `/provider` + `/model` + `/model/default`, `/command`, `/skill`, `/mcp` (`status` object); no tool-ids endpoint | `catalog.js` |
-| Delegation / prompts | `{text,files:[{uri,name}]}`; agent/model are session state (set at creation or via `/session/{id}/agent` / `/model`); `/prompt` | `delegate.js`, `session-run.js`, `run.js` |
+| Delegation / prompts | `{text,files:[{uri,name}]}`; agent/model are session state (set at creation or via `/session/{id}/agent` / `/model`); `/prompt` | `delegate.js`, `session-run.js` |
 | Completion | `session.execution.succeeded` / `failed` / `interrupted` + the `idle` message `outcome` | `events.js`, `delegate.js` |
 | Interactions | session-scoped `/session/{sid}/permission/{rid}/reply {decision}`, `/session/{sid}/form` + `/reply {answer}` / `DELETE`; SSE events, with run-scoped polling as the fallback | `interactions.js` |
 | Workspace | async `/shell` → `/shell/{id}` → `/shell/{id}/output`, `/vcs/*` (`mode=working` / `branch` / `committed`), raw `/fs/read`, `/fs/find` (files only) | `workspace.js` |
@@ -127,7 +126,7 @@ Debug: `localStorage.setItem("dsh-oc-perf", "1")` + reload exposes `window.__dsh
 ### Delegation (agent-mediated)
 
 ```text
-opencode_subagent / native subagent
+native subagent provider
   → ensureSession (create or reuse; new titles: "dsh delegate: <task excerpt>" /
        "dsh subagent: <label> · <task excerpt>", or an explicit title=)
        create carries location.directory + agent/model
@@ -142,7 +141,7 @@ opencode_subagent / native subagent
 
 The native provider (`lib/provider.js`) implements the dsh out-of-process seam
 (`start → {id, result, dispose}`) and reuses exactly the same lifecycle as the
-`opencode_subagent` tool. See `docs/subagent-seam.md`.
+the `opencode-<server>` provider. See `docs/subagent-seam.md`.
 
 Async delegation (`lib/activation.js`, tool `opencode_delegate`) calls the host's
 native `ctx.subagents.startActivation({ provider, label, prompt, parent, signal, delivery: 'parent' })`:
@@ -154,7 +153,7 @@ providers are one-shot (no `send_message`); the returned `childId` is the remote
 session id, so `opencode_prompt(session=)` continues it later. The async path has
 supported `schema` (validated result in the completion notice) and the remote
 `agent`/`model`/`title` selection (carried as the plugin's `opencodeSelection` spec
-field) since 1.4.1; attachments stay on the blocking `opencode_subagent`, which is
+field) since 1.4.1; attachments are unsupported on the async path (2.0 removed the blocking tool),
 deprecated since 1.4.1 and is removed in 2.0.0.
 
 ### SSE pipeline
@@ -192,7 +191,7 @@ assembled per field `key` into `{key: value}`, and dismissal (reject / user clos
 
 | Decision | Rationale |
 |---|---|
-| Blocking vs async delegation | `opencode_delegate` (async activation) is the default; `opencode_subagent` / `POST /delegate` stay as the synchronous wait path for remote agent/model/attachments. Re-evaluate convergence only after the async seam covers attachments and agent+model selection (1.5.0, A5). |
+| Delegation path | Async-only since 2.0: `opencode_delegate` (native activation) plus `opencode_prompt(wait=true)` for continuation. The blocking tool and `POST /delegate` were removed; attachments are unsupported by the async seam and go through the remote workspace instead (#101). |
 | Require OpenCode 2 and reject v1 at the transport | one supported generation keeps the read surface small; an old server fails with an actionable error instead of silently degrading |
 | Normalize read surfaces in `sessions` / `catalog` / `workspace` | all tools consume one shape; API differences stay centralized and testable instead of leaking into tool definitions |
 | Pin `@opencode/client` to an exact version | upgrades are deliberate: compatibility is verified, then the pin is bumped and released independently |
