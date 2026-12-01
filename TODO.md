@@ -41,10 +41,12 @@
 > 原则：插件不接管远端会话内部。`revert` / `worktree` / 改动审批这类「替远端改会话或工作区」的能力
 > 已移到 §1.4 暂缓，等真正用起来觉得不方便再论证。
 
-- [ ] `opencode_prompt` fire-and-forget 返回 inbox id（现在要再 `opencode_inbox(action=list)` 才知道 id，
-      取消/改投递多一次往返；需要扩展 `sendSessionMessage` 的返回形状，`delivery=steer|queue` 时才有 id）
-- [ ] `opencode_session_context`（或 `session_info` 扩展）：**只读**模型实际上下文占用
-      （SDK `client.session.context`），信息进 observe/诊断，不改远端状态
+- [x] `opencode_prompt` fire-and-forget 返回 inbox id（`client.session.prompt` 已回
+      `SessionInboxUser.id`；扩展 `sendSessionMessage` 的返回形状，`delivery=steer|queue` 时在工具输出
+      带 `inboxId`，拿到 id 后可直接 `opencode_inbox(action=cancel|steer|queue)`；`wait=true` 行为不变）
+- [x] `opencode_session_context`（或 `session_info` 扩展）：**只读**模型实际上下文占用
+      （SDK `client.session.context`），信息进 observe/诊断，不改远端状态。输出紧凑摘要
+      （总消息数、按类型计数、token 合计/已知字段、最早/最新消息时间、前 N 条 id），不返回消息正文
 
 验收：fire-and-forget 能直接拿到 inbox id；能读到上下文占用；两者都不新增远端写操作。
 
@@ -220,6 +222,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   `parseFailures` 滑动窗口 + `/board` 暴露）；PR #125 两轮 review（deepseek 阻塞 wait 锁未覆盖
   `prepareTurn` + 建议批、grok 的 completion 过滤方向/台账 loading 占位/pre-abort unhandled 等）
   同批修复；无 defer。逐条改法与测试见 CHANGELOG `2.1.1`
+- 2.2.0：`opencode_session_context`（只读上下文摘要，不返回正文）+ `opencode_prompt`
+  fire-and-forget 返回 `inboxId`/`delivery`（无 id 时注明；`wait=true` 不变）；工具数 28→29，
+  无新宿主路由、无新远端写。见 CHANGELOG `2.2.0`
 - 2.1.2：委派/等待完成自动已读（`lib/sessions.js` 新增 `markSessionSeen(server, sessionId,
   水位)`：把「消费完成时观察到的 idle 水位」推给 `session.view`；上游是单调语义——`input.idle >
   time.idle` 或已读即 no-op，否则 `viewed = max(input.idle, viewed)`，所以 `Date.now()`（晚于 idle）

@@ -3,6 +3,15 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
+**2.2.0 (unreleased)**: **thin, read-only additions.** New tool `opencode_session_context`
+(read-only model-context summary from `/api/session/{id}/context`: message counts by type, token
+sums, cost, time range and the first few ids; message text and tool output are never returned), and
+`opencode_prompt`'s fire-and-forget result now carries the `SessionInboxUser` id it appended
+(`inboxId=…`, plus the server-echoed `delivery`) so `opencode_inbox` can manage that message without
+listing the inbox first; `wait=true` is unchanged and returns no inbox id. No new host route, no new
+remote write; tool count 28 → 29 (`@opencode/client` declared errors also keep `opencodeName` and
+`status` when available, which is what makes the context tool's 404 mapping explicit).
+
 **Current release: `2.1.2`** (2026-12-01, annotated tag `v2.1.2`): **delegated/waiting runs are
 auto-marked read.** When a run that dsh consumed finishes with `completed`, the plugin now pushes the
 remote read marker (`session.view`) with the idle watermark captured for that turn, so delegated and
@@ -222,7 +231,8 @@ hand-written probe request (diagnosis only, v1 is unsupported).
 | Agents | `/api/agent` (`id`/`name`/`mode`/`hidden`) |
 | Models | `/api/provider` + `/api/model` + `/api/model/default` |
 | Commands / skills / references / MCP | `{location,data}`; commands keep name/description, skills expose `path`, MCP `status` is an object |
-| Prompt | `prompt` `{text,files}`; agent/model are session state (`/agent`, `/model`) |
+| Prompt | `prompt` `{text,files}` returns `SessionInboxUser`; agent/model are session state (`/agent`, `/model`); fire-and-forget surfaces the inbox `id` (2.4) |
+| Session context (2.2.0) | `/api/session/{id}/context` → `SessionMessageInfo[]`; surfaced as a compact read-only summary by `opencode_session_context` (no text echoed) |
 | Inbox (1.5.0) | `/session/{id}/inbox` (list/update/cancel) — **requires OpenCode ≥ 2.4**; when the probe reports 2.0–2.3, `opencode_inbox` answers an actionable "requires OpenCode >= 2.4" hint before calling. A failed/inconclusive probe is not reported as an old version. `prompt`'s `delivery` field is not guaranteed on <2.4 (an old server may ignore it or answer 400) |
 | Completion | `session.execution.succeeded\|failed\|interrupted` + `idle` message `outcome` |
 | Abort | `/session/{id}/interrupt` (`{interrupted}`) |

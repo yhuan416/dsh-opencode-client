@@ -1,6 +1,6 @@
 # 工具总览 — dsh-opencode-client
 
-本插件的 28 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
+本插件的 29 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
 `ctx.tools.register(defineTool(...))` 注册，工具名统一以 `opencode_*` 开头。本文按主题列出每个
 工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；以源码为准，不包含未实现的工具。
 可用性与行为差异；以源码为准，不包含未实现的工具。
@@ -16,7 +16,7 @@
   探测；v1 应答以 `opencode.v1_unsupported` 拒绝。原因记录在 server 上（启动日志可见）。
 - **备注列**：说明该工具在 OpenCode 2 上的行为与限制；`无端点` 表示 OpenCode 2 缺少对应
   端点，调用会返回明确错误，而不是空数据。
-- **server 参数（单目标工具）**：`opencode_messages` / `opencode_session_info` / `opencode_command` /
+- **server 参数（单目标工具）**：`opencode_messages` / `opencode_session_info` / `opencode_session_context` / `opencode_command` /
   `opencode_shell` / `opencode_git_status` / `opencode_git_diff` / `opencode_read_file` /
   `opencode_find` / `opencode_fork` / `opencode_summarize` / `opencode_init` / `opencode_children` /
   `opencode_abort` / `opencode_prompt` / `opencode_inbox` / `opencode_delegate` 只操作一台 server：只配置一台时可以省略
@@ -44,7 +44,7 @@
 | 工具 | 用途 | 关键参数 | 类型 | 远端 API（OpenCode 2） | 备注 |
 |---|---|---|---|---|---|
 | `opencode_delegate` | **异步委派**：把任务作为 dsh 原生子代理发起，立即返回、不阻塞本回合；完成时 dsh 投递完成通知（空闲会话被唤醒），同一消息内多个调用并行执行。`server=` 每次显式选机，一个工具服务任意多台远端 | `task`（必填）、`server`、`directory`、`label`、`name`、`title`、`agent`、`model`、`schema`（根须为 `type: "object"`）、`files`（不支持，传了会明确报错） | 可变（创建远端会话并驱动 agent） | 走 `ctx.subagents.startActivation`（provider `opencode-<server>`）→ `POST /session` + `/prompt`；完成后远端会话可在看板 / `opencode_sessions` 查看 | 支持 `schema`（结果以 `Structured result:` 出现在完成通知）、`agent`/`model`（远端选择，经 activation spec 的 `opencodeSelection` 透传给 provider）、`title`（显式会话标题）；附件暂不支持（`files=` 会明确报错）；一次性，不支持 `send_message`；返回远端会话 id（= 激活的 childId），可用 `opencode_prompt(session=)` 续聊；需要宿主加载 `dsh-subagent`（web profile 默认有）。返回与完成通知带 OpenCode Web UI 深链（v2 形状 `/server/<base64url>/session/<id>`，可用 `sessionLink: false` 关掉通知那行）；dsh 子智能体列表的 external 条目不可点，用链接或插件看板打开 |
-| `opencode_prompt` | 向已有远端会话发一条消息；默认 fire-and-forget，`wait=true` 阻塞本轮并返回最终文本（同一会话同时只允许一个等待，并发 `wait=true` 会被拒绝） | `server`、`session`（必填）、`message`（必填）、`wait`、`agent`、`model`、`directory`、`delivery`（`steer`/`queue`，远端忙时插话或排队；服务端默认 steer） | 可变 | `POST /session/{id}/prompt` | `agent`/`model` 在 v2 通过 `POST /session/{id}/agent`、`/session/{id}/model` 写为会话状态（持续影响后续轮次），`wait=true` 依据 `session.execution.*` + `idle` 消息判定完成  |
+| `opencode_prompt` | 向已有远端会话发一条消息；默认 fire-and-forget，`wait=true` 阻塞本轮并返回最终文本（同一会话同时只允许一个等待，并发 `wait=true` 会被拒绝） | `server`、`session`（必填）、`message`（必填）、`wait`、`agent`、`model`、`directory`、`delivery`（`steer`/`queue`，远端忙时插话或排队；服务端默认 steer） | 可变 | `POST /session/{id}/prompt`（回 `SessionInboxUser`） | `agent`/`model` 在 v2 通过 `POST /session/{id}/agent`、`/session/{id}/model` 写为会话状态（持续影响后续轮次），`wait=true` 依据 `session.execution.*` + `idle` 消息判定完成。fire-and-forget 时若服务端回了 id，输出带 `inboxId=…`（及 `delivery`），可直接 `opencode_inbox(action=steer|queue|cancel, id=…)`，无需再 list；拿不到 id 时输出旧文案并注明「no inbox id」，`wait=true` 行为不变  |
 | `opencode_inbox` | 查看/管理远端会话的 inbox（还没被 agent 消费的投递项）：`action=list` 列出 `id · 类型 · 投递方式 — 文本预览`；`action=steer|queue` 改某一条的投递方式；`action=cancel` 丢弃。配合 `opencode_prompt(delivery=…)` 使用 | `server`、`session`（必填）、`action`（`list` 默认 / `steer` / `queue` / `cancel`）、`id`（`steer`/`queue`/`cancel` 必填） | 可变（仅 steer/queue/cancel） | `GET /session/{id}/inbox`；`PATCH /session/{id}/inbox/{msgId}`；`DELETE /session/{id}/inbox/{msgId}` | steer 在下一次模型调用前插入（即使 agent 正在干活），queue 等当前工作结束后一次投递一条；`action=list` 只读 |
 | `opencode_delegations` | 回看本进程的委派台账：每次委派一行（server、任务、目录、模型、耗时、状态、失败原因、tokens/成本、父会话） | `limit`、`server`、`status` | 只读 | 无（进程内台账；HTTP 版 `GET /api/opencode-client/delegations`，`DELETE` 清空）。`server=` 过滤按台账里记录的值匹配，可查已从配置移除的 server（与「未知 id 报错」的远端工具有意不同，因为这是本地只读历史） | 失败行带 `errorName`/`errorCode`；看板会按台账标记委派会话并展示「委派台账」面板（client 侧 join）；`finish=length` / `content-filter` / `error` 记为 `failed` 并写明原因（`error` 带远端错误身份）；未报价模型显示 `unpriced`；进程重启即清空 |
 | `opencode_progress` | 查看运行中远端任务与**后台任务**的实时进度：当前工具/步骤、后台命令与已跑时长、输出 tail | `server`（省略=全部） | 只读 | SSE 进度缓存 + `GET /session/active` + `GET /experimental/job`（后台 job） | 兜底状态端点用 `/session/active`；后台任务来自 `/experimental/job`。  |
@@ -62,6 +62,7 @@
 | `opencode_sessions` | 列出远端会话（server、工作区、标题、最后更新、会话 id；服务端提供时附 model#variant/agent/outcome/cost），可按目录/标题过滤 | `server`、`directory`、`query`、`limit`（默认 50，上限 200）、`archived`、`cursor` | 只读 | `GET /info` + `GET /project` + `GET /session?limit=200` | 服务端用 `canonical` 作工作区、列表为 `{data,cursor}`、目录在 `location.directory`，目录/标题过滤仍在客户端完成；`archived=true` 列归档，`cursor`/`nextCursor` 翻页（需单台 server）。    |
 | `opencode_messages` | 读取某会话的最近消息（text / tool / file 展平；tool 行带入参摘要与输出首行） | `server`、`session`（必填）、`limit`（默认 20，上限 200）、`type`（可选消息类型过滤） | 只读 | `GET /session/{id}/message?order=desc&limit=N`（跟随 `cursor.next` 分页） | `content[]`（无 `parts`），按 `order=desc` 取回后反转为旧→新输出；请求超过一页（服务端默认 50）时自动翻页，最多 20 页/4000 条；`type=` 在服务端过滤，默认隐藏 idle/system 等记账消息。  |
 | `opencode_session_info` | 读取会话元数据、todo 列表与改动文件 diff，用于判断会话做过什么 | `server`、`session`（必填） | 只读 | `GET /session/{id}` + `/diff` + 最近消息（推导 todo） | 无 todo 端点，从最后一次 `todowrite` 工具调用（`state.input.todos`）推导并标注 `[derived from the last todowrite call]`；元数据/cost/tokens/outcome/diff 可用。  |
+| `opencode_session_context` | 读取模型实际上下文占用，续聊前判断会话有多满 | `server`、`session`（必填） | 只读 | `GET /session/{id}/context`（`SessionMessageInfo[]`） | 只输出紧凑摘要：总消息数、按类型计数、token 合计（逐条 assistant 的 token 之和，缓存上下文会重复）、成本、最早/最新消息时间与前 5 条消息 id；**不返回消息正文/tool 输出**。空上下文显示 `messages: 0 (empty context)`；未知会话（404）与未授权（401）返回 `opencode_session_context failed: …` 文本。  |
 | `opencode_search` | 按标题搜索会话 | `server`、`query`（必填）、`directory`、`limit`（默认 20，上限 100） | 只读 | `GET /session?search=&limit=&directory=` | 服务端搜索并支持 `directory` 限定。  |
 
 ## 3. 会话管理
@@ -107,7 +108,8 @@
 4. **验收**：`opencode_git_status` / `opencode_git_diff` 看改动，`opencode_read_file` 读关键文件，
    `opencode_shell` 跑构建/测试（v2 异步执行，但工具会等到输出返回）。
 5. **续聊**：`opencode_prompt` 向同一会话继续发消息（默认异步，`wait=true` 等本轮），回复用
-   `opencode_messages` 读取；也可以用 `opencode_fork` 从某个分叉点另开分支。
+   `opencode_messages` 读取；fire-and-forget 的 `inboxId` 可直接交给 `opencode_inbox` 管理；
+   续聊前可用 `opencode_session_context` 看上下文占用；也可以用 `opencode_fork` 从某个分叉点另开分支。
 
 以上流程在 OpenCode 2 上一致，端点与参数见上表；
 `opencode_find(kind=text)` 与 `opencode_session_info` 的 todo 已通过

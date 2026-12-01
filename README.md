@@ -116,7 +116,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>board page · settings section"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>28 × opencode_*"]
+        TOOLS["tools<br/>29 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -153,7 +153,7 @@ More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHI
 
 ## Features
 
-28 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
+29 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
 same tool names. **OpenCode 2 is the only supported generation**: v1 was frozen in 0.7.2 and
 removed in **1.0.0**; a v1 server is rejected at the transport with an actionable error ([policy](COMPATIBILITY.md#v1-policy-removed)).
 
@@ -208,7 +208,10 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Turn-by-turn continuation** — `opencode_prompt` sends one message to an existing remote session
   (fire-and-forget by default, `wait=true` to block); read the reply with
   `opencode_messages`/`opencode_progress` and send the next message. This keeps a remote worker
-  session alive across dsh turns.
+  session alive across dsh turns. A fire-and-forget `delivery=steer|queue` result carries the new
+  `inboxId` (OpenCode 2.4 answers with the `SessionInboxUser` it appended), so the message can be
+  steered/queued/cancelled with `opencode_inbox` without listing the inbox first; `wait=true` is
+  unchanged and returns no inbox id.
 - **Completion wait** — `prompt_async` + SSE event-driven (returns immediately when the remote
   finishes), 5 s polling fallback, then a blocking wait. Completion is detected from
   `session.execution.succeeded|failed|interrupted`. A completed waited turn is likewise marked read
@@ -244,6 +247,11 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   Useful to decide whether a session is the right one to continue.
 - **Session info** — tool `opencode_session_info` (title/summary/todos/diff; the todo list is derived from the last `todowrite` call, and
   outcome/cost/tokens plus the changed-file diff are reported).
+- **Session context** — tool `opencode_session_context` (**read-only**): the model context the remote
+  session is actually carrying — total messages, counts by message type, token sums, cost, earliest/
+  latest message time and the first few ids. Message text and tool output are deliberately not
+  returned (the endpoint answers with the whole window); use it to judge how full a session is
+  before continuing it.
 - **Session management** — `opencode_fork`, `opencode_children`, `opencode_summarize` (mutating;
   v2 maps it to `compact`, where the session's own model is used and `model` is optional),
   `opencode_init` (writes AGENTS.md, requires `confirm=true`; runs the built-in `init` command).
@@ -494,7 +502,7 @@ generic completion. With multiple servers, `opencode-auto` routes each child (se
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：28 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting

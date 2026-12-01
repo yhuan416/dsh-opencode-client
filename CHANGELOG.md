@@ -1,3 +1,36 @@
+## 2.2.0 (unreleased) — [delegate] 薄接入：只读上下文占用 + prompt 返回 inbox id
+
+2.2.0 只做两项「薄接入」（只读 / 元数据），不接管远端会话内部：`opencode_session_context`
+读模型实际上下文占用；`opencode_prompt` 的 fire-and-forget 结果直接带新消息的 inbox id，把
+「追加 → 管理（取消/改投递）」的闭环补齐，不用再先 `opencode_inbox(action=list)` 一次。
+`revert` / `worktree` / 改动审批仍在 TODO §1.4 暂缓。
+
+### Added
+
+- **新工具 `opencode_session_context`（只读；工具数 28 → 29）**：读远端会话的模型上下文
+  （SDK `client.session.context` → `GET /api/session/{id}/context`，OpenCode 2.4 起可用）。
+  输出紧凑摘要，**不返回消息正文 / tool 输出**（端点回的是整个上下文窗口，长的会话可达数百 KB）：
+  总消息数、按消息类型计数、token 合计（逐条 assistant 的 token 之和；按步统计、缓存上下文会
+  重复，文本里已注明）、成本合计、最早/最新消息时间与跨度、前 5 条消息 id。空上下文输出
+  `messages: 0 (empty context)`。单目标工具（`server=` 走共享 `resolveTarget`，`session=` 必填）。
+  错误映射：未知会话（SDK 声明的 404 `SessionNotFoundError`）回
+  `opencode: session <id> not found on server <id> (HTTP 404)`，401 沿用探测的凭据错误，
+  工具统一输出 `opencode_session_context failed: …`；只读、不写远端。
+- **`opencode_prompt` fire-and-forget 返回 inbox id**：`sendSessionMessage` 的 `wait=false` 分支
+  捕获 `client.session.prompt` 返回的 `SessionInboxUser`，返回形状新增 `inboxId`（有 id 时）与
+  `delivery`（服务端回显 `steer|queue` 时），原有字段不变。工具输出带 `inboxId=…, delivery=…`，
+  并提示用 `opencode_inbox(action=steer|queue|cancel, id=…)` 改投递或取消；**不新增任何请求**。
+  服务端没回 id（非 inbox 路径 / 旧构建）时保持原输出并注明「no inbox id」，不报错；
+  `wait=true` 行为不变（等本轮结束、不返回 inbox id）。
+
+### Changed
+
+- `@opencode/client` 的声明式错误（如 `SessionNotFoundError`）经 `ocCall` 包装后现在保留
+  `opencodeName`，能拿到 HTTP 状态时也带 `status`；工具错误文本因此能区分「会话不存在（404）」
+  与传输失败。调用语义不变。
+- 文档同步：README 两版 / `docs/TOOLS.zh.md` / `docs/ARCHITECTURE.zh.md` 工具数 28 → 29，
+  `opencode_prompt` / `opencode_session_context` 的说明与只读属性；COMPATIBILITY 记 2.2.0 工具面。
+
 ## 2.1.2 (2026-12-01) — [delegate] 委派/等待完成后自动已读
 
 异步委派（`opencode-<id>` / `opencode-auto` provider 与 `opencode_delegate` 工具）以及同步等待
