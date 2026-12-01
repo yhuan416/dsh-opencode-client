@@ -31,6 +31,11 @@ dsh subagent provider (`opencode-<serverId>`).
 > cost governance) — is the current priority and is being finished first; `[delegate]` — the
 > agent-facing tools and native subagent provider — follows in later releases. Both share one
 > transport and version-probing core. See `TODO.md` §10 for the per-track roadmap.
+>
+> **2.3.0 write surface**: the only new remote write is **reversible archiving** —
+> `PATCH /session/{id} {archived:true|false}` for sessions this plugin created by delegation
+> (no deletion, no message/history change). Archiving is a visibility toggle for the default
+> views; the automatic sweep that uses it is opt-in and off by default.
 
 **Compatibility**: **OpenCode 2.x only** (`/api/*` + HTTP Basic auth). The v1 API (OpenCode
 1.18.x) was frozen in 0.7.2 and removed in **1.0.0** — a v1 server now fails with a clear
@@ -238,11 +243,14 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   data from `GET /api/opencode-client/board`. The per-server listing is aggregated across up to
   three 500-row cursor pages (~1500 sessions); a server above that cap is reported as `truncated`
   on its card and in `opencode_board` instead of silently losing sessions, while a server below a
-  full page still costs exactly one listing request. The listing pins `archived: false`: on
-  OpenCode 2.4.2 an omitted flag also returns archived sessions, so the archive tool's hiding only
-  reaches this default view with the explicit filter. A completed delegation clears OpenCode's own
-  read marker when dsh consumes it, so it does not linger in "finished, not looked at"; failed and
-  aborted runs stay there until you open them.
+  full page still costs exactly one listing request. The default-visible listing passes
+  `archived: false` (on OpenCode 2.4.2 an omitted flag also returns archived sessions), but the
+  filter is **caller-scoped**: `/usage`, insights and skills keep the include-archived listing so
+  their totals still reconcile with the server-side stats. A 2.0–2.3 server or a strict proxy that
+  rejects the flag gets one retry without it, a cached per-server capability, and a labelled
+  fallback (`archivedFilter: 'unsupported'`), so the board never degrades offline over a filter.
+  A completed delegation clears OpenCode's own read marker when dsh consumes it, so it does not
+  linger in "finished, not looked at"; failed and aborted runs stay there until you open them.
 - **Session listing** — tool `opencode_sessions`; rows include
   the model (with `#variant`), agent, outcome and cost when the server reports them. `archived=true`
   lists archived sessions, and `cursor`/`nextCursor` page past the first 500-row snapshot.
@@ -265,13 +273,20 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `opencode_init` (writes AGENTS.md, requires `confirm=true`; runs the built-in `init` command).
 - **Session archive (reversible)** — tool `opencode_session_archive`: `action=list` shows at most 50
   sessions **this plugin created by delegation** (server/session/title/createdAt/stopReason/archive
-  state; never message bodies), and `action=archive|unarchive` hides/restores one through
+  state; never message bodies; both archive partitions are paged up to ~1500 rows and say
+  `truncated` when capped), and `action=archive|unarchive` hides/restores one through
   `PATCH /session/{id}` `{archived:true|false}` (OpenCode ≥ 2.4; the installed client forwards the
-  field). Eligibility comes from a small durable registry persisted through the host's
-  `storageDomain` (minimal server/session/timestamps/reason fields, no prompts or credentials); a
-  session created by hand is refused with the reason and **no request is sent**, and deleting a
-  session is not supported. A profile without `storage-domain` keeps the registry in memory and the
-  list says so — sessions delegated before the restart stay unknown instead of being guessed.
+  field). A delegation whose run is still in progress (`stopReason` empty) is refused with the
+  reason and **no request is sent**; `force=true` is the explicit override. Eligibility comes from
+  a small durable registry persisted through the host's `storageDomain` (minimal
+  server/session/timestamps/reason fields, no prompts or credentials; one writer per domain — one
+  profile, one dsh process); a session created by hand is refused with the reason and **no request
+  is sent**, and deleting a session is not supported. Confirmation follows the automatic sweep:
+  `session.get` 404 after the PATCH only records `archiveHandledAt` (never `archivedAt`), and an
+  unconfirmed read records no permanent marker (a retry for the sweep, plus a host log line). A
+  profile without `storage-domain` keeps the registry in memory and the list says so — sessions
+  delegated before the restart stay unknown instead of being guessed. `opencode_search` and
+  `opencode_children` still return archived sessions: archiving only affects the default views.
 - **Session search & diagnostics** — `opencode_search` (session search through the list endpoint's
   `search` filter), `opencode_mcp` (MCP server status).
 - **Delegation ledger** — every delegated run (native `opencode-<id>` provider and
@@ -454,10 +469,14 @@ ago. The value must be a YAML **number** (an unquoted `72`; the string `"72"` fa
 values below one minute also fall back to off, and a first pass runs about 2 minutes after activation
 before the hourly cadence. It only touches sessions the durable delegation registry proves this
 plugin created, skips `error`/`aborted` runs and already-archived sessions, caps one pass at 50
-attempts, re-reads each session first (a completed session continued after its settle time is
-deferred, a vanished one is only retired), pauses a server for an hour when its archive endpoint
-seems unsupported rather than hammering it, and never re-archives a session you restored with
-`opencode_session_archive action=unarchive`. Archiving is the same reversible
+attempts, re-reads each session first (a completed session continued after its settle time gets an
+independent `activityDeferredAt` skip marker — it does not consume the per-pass quota and is
+re-checked once a day; a vanished one is only retired), pauses a server for an hour when its archive
+endpoint seems unsupported rather than hammering it, and never re-archives a session you restored
+with `opencode_session_archive action=unarchive`. It only covers completed delegations **this plugin
+created after this version** (the durable registry does not exist in ≤ 2.2.1), and it stays
+**experimental**: do not enable it in production on a build that predates the deferred-row fix.
+Archiving is the same reversible
 `PATCH /session/{id} {archived:true}` (no deletion, no message/history changes) and is paused while
 the profile has no `storage-domain` (an in-memory registry cannot identify sessions delegated before
 a restart). The last pass is visible on `GET /api/opencode-client/board` under `autoArchive`

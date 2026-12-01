@@ -254,7 +254,7 @@ test('72 archives only completed rows finished at least 72h ago', async function
   }
 })
 
-test('a session continued after completion is deferred: no PATCH, no marker', async function () {
+test('a session continued after completion is deferred with a separate quota-free skip marker', async function () {
   resetOcClients()
   const updatedAt = NOW - 30 * HOUR
   const fake = await archiveServer({ updatedAt: function () { return updatedAt } })
@@ -267,7 +267,14 @@ test('a session continued after completion is deferred: no PATCH, no marker', as
     assert.equal(snapshot.lastDeferred, 1)
     const row = registry.get('v2', 'ses_continued')
     assert.equal(row.archivedAt, null)
-    assert.equal(row.archiveHandledAt, null, 'deferred rows are re-checked next pass, so no marker is written')
+    assert.equal(row.archiveHandledAt, null, 'a deferred row is not "handled": the daily re-check may still archive it')
+    assert.equal(row.activityDeferredAt, NOW, 'the independent skip marker keeps it out of the next pass quota')
+    // A second pass inside the re-check window must not even read the session.
+    const requestsBefore = fake.requests.length
+    const second = await archiver.sweepNow()
+    assert.equal(fake.requests.length, requestsBefore, 'a recently deferred row is not re-checked on every pass')
+    assert.equal(second.lastSelected, 0)
+    assert.match(String(second.lastSkipped), /activity-deferred:1/)
     // A session whose activity predates the settle time (or is within the 1 min
     // grace) is still eligible.
     const quiet = await archiveServer({ updatedAt: function () { return NOW - 100 * HOUR + ACTIVITY_GRACE_MS } })
@@ -891,4 +898,68 @@ test('the default interval, initial delay and cap match the documented contract'
   assert.equal(DEFAULT_INITIAL_DELAY_MS, 2 * 60 * 1000, 'first pass comes a couple of minutes after activation')
   assert.equal(DEFAULT_MAX_PER_SWEEP, 50)
   assert.equal(ACTIVITY_GRACE_MS, 60 * 1000)
+})
+test('many deferred rows do not consume the per-pass quota (50 deferred cannot starve the fleet)', async function () {
+  resetOcClients()
+  // 50 old rows whose sessions were continued after settling, and 10 quiet rows
+  // that are all NEWER (a later settledAt) — the cap would only ever reach the
+  // quiet rows if the deferred ones stop consuming attempts.
+  const rows = []
+  for (let index = 0; index < 50; index += 1) {
+    rows.push({ sessionId: 'ses_defer_' + String(index).padStart(2, '0'), stopReason: 'completed', settledAt: NOW - (200 - index) * HOUR })
+  }
+  for (let index = 0; index < 10; index += 1) {
+    rows.push({ sessionId: 'ses_quiet_' + String(index).padStart(2, '0'), stopReason: 'completed', settledAt: NOW - 100 * HOUR + index })
+  }
+  const registry = makeRegistry(rows)
+  const fake = await archiveServer({
+    updatedAt: function (id) {
+      if (id.indexOf('ses_defer_') !== 0) return NOW - 100 * HOUR
+      // Well past the 1 min activity grace after its settle time.
+      const index = Number(id.slice('ses_defer_'.length))
+      return NOW - (200 - index) * HOUR + ACTIVITY_GRACE_MS + 1
+    },
+  })
+  try {
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)], maxPerSweep: 50 })
+    const first = await archiver.sweepNow()
+    assert.equal(first.lastArchived, 0)
+    assert.equal(first.lastDeferred, 50, 'the entire first pass is spent deferring the old rows')
+    assert.equal(first.lastSelected, 50)
+    assert.equal(rowsById(registry).get('ses_defer_00').activityDeferredAt, NOW)
+
+    const second = await archiver.sweepNow()
+    assert.equal(second.lastArchived, 10, 'the deferred rows no longer occupy the quota; the quiet ones are archived')
+    assert.equal(second.lastSelected, 10)
+    assert.equal(second.lastDeferred, 0, 'recently deferred rows are excluded from candidates, not re-checked')
+    assert.match(String(second.lastSkipped), /activity-deferred:50/)
+    const patched = patchedIds(fake)
+    assert.equal(patched.length, 10)
+    assert.equal(patched.every(function (id) { return id.indexOf('ses_quiet_') === 0 }), true, JSON.stringify(patched))
+
+    const third = await archiver.sweepNow()
+    assert.equal(third.lastSelected, 0, 'nothing is left to attempt: archived rows are done, deferred ones wait for their daily re-check')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a deferred row is re-checked once a day and stays deferred if the activity persists', async function () {
+  resetOcClients()
+  const fake = await archiveServer({ updatedAt: function () { return NOW - 10 * HOUR } })
+  try {
+    const registry = makeRegistry([{ sessionId: 'ses_daily', stopReason: 'completed', settledAt: NOW - 100 * HOUR }])
+    // The previous pass deferred it more than a day ago.
+    registry.markActivityDeferred('v2', 'ses_daily', { at: NOW - 25 * HOUR })
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(snapshot.lastSelected, 1, 'the daily re-check does consume one attempt when it runs')
+    assert.equal(snapshot.lastDeferred, 1)
+    assert.equal(patchedIds(fake).length, 0)
+    const row = registry.get('v2', 'ses_daily')
+    assert.equal(row.activityDeferredAt, NOW, 'the marker is refreshed so the next 24h are quota-free again')
+    assert.equal(row.archiveHandledAt, null)
+  } finally {
+    await fake.close()
+  }
 })

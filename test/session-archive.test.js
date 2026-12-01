@@ -15,6 +15,7 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { createDelegationRegistry } from '../lib/delegation-registry.js'
+import { collectSessionArchiveStates, LIST_MAX_PAGES } from '../lib/session-archive.js'
 import { makeToolHarness } from './helpers/tool-harness.js'
 
 function startServer(handler) {
@@ -328,6 +329,195 @@ test('an unknown action and a missing session= are rejected before any request',
     assert.match(await tool.execute({ server: 'v2', action: 'delete' }), /action must be list, archive or unarchive/)
     assert.match(await tool.execute({ server: 'v2', action: 'archive' }), /session is required for action=archive/)
     assert.equal(fake.requests.length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+test('archiving a still-running delegation is refused by default and allowed only with force=true', async function () {
+  resetOcClients()
+  // recordStart alone leaves stopReason null: the run has not settled yet.
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_running', createdAt: 1000 }] })
+  let archived = false
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH' && request.url === '/api/session/ses_running') {
+      archived = JSON.parse(request.body).archived === true
+      return reply(response, 204)
+    }
+    if (request.method === 'GET' && request.url === '/api/session/ses_running') {
+      return reply(response, 200, { data: sessionBody('ses_running', 'live delegation', { archived: archived ? 4242 : undefined }) })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const tool = archiveTool([makeServer(fake.url)], registry)
+    const refused = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_running' })
+    assert.match(refused, /is still running \(the delegation has not settled\); a running session must not be archived — refusing/)
+    assert.match(refused, /force=true/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 0,
+      'a refused running archive must not send a PATCH')
+    assert.equal(registry.get('v2', 'ses_running').archivedAt, null)
+
+    const forced = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_running', force: true })
+    assert.match(forced, /^archived ses_running on v2 \(PATCH accepted; session\.get confirms time\.archived\) \[forced while the delegation was still running\]/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1)
+    assert.equal(registry.get('v2', 'ses_running').archivedAt, 4242, 'the forced archive is still confirmed and recorded')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('settled delegations archive regardless of stopReason (completed / error / aborted)', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [
+    { serverId: 'v2', sessionId: 'ses_done', createdAt: 1000, stopReason: 'completed' },
+    { serverId: 'v2', sessionId: 'ses_failed', createdAt: 1001, stopReason: 'error' },
+    { serverId: 'v2', sessionId: 'ses_aborted', createdAt: 1002, stopReason: 'aborted' },
+  ] })
+  const archivedIds = new Set()
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    const match = /^\/api\/session\/([^/?]+)$/.exec(request.url)
+    if (match === null) return reply(response, 404, {})
+    const id = match[1]
+    if (request.method === 'PATCH') {
+      const body = JSON.parse(request.body)
+      if (body.archived === true) archivedIds.add(id)
+      else archivedIds.delete(id)
+      return reply(response, 204)
+    }
+    if (request.method === 'GET') {
+      return reply(response, 200, { data: sessionBody(id, 'settled delegation', { archived: archivedIds.has(id) ? 4242 : undefined }) })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const tool = archiveTool([makeServer(fake.url)], registry)
+    for (const id of ['ses_done', 'ses_failed', 'ses_aborted']) {
+      const text = await tool.execute({ server: 'v2', action: 'archive', session: id })
+      assert.match(text, new RegExp('^archived ' + id + ' on v2 .*confirms time\\.archived'))
+    }
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 3, 'every settled stopReason is archivable')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('PATCH accepted but session.get 404 records archiveHandledAt only (never archivedAt)', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_vanished', createdAt: 1000, stopReason: 'completed' }] })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH') return reply(response, 204)
+    if (request.method === 'GET') return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: 'ses_vanished', message: 'Session not found: ses_vanished' })
+    return reply(response, 404, {})
+  })
+  try {
+    const text = await archiveTool([makeServer(fake.url)], registry).execute({ server: 'v2', action: 'archive', session: 'ses_vanished' })
+    assert.match(text, /session\.get returned 404 — archiveHandledAt recorded, archivedAt not written/)
+    const row = registry.get('v2', 'ses_vanished')
+    assert.equal(row.archivedAt, null, 'a PATCH accepted against a vanished session must never claim it was archived')
+    assert.equal(typeof row.archiveHandledAt, 'number', 'the durable handled marker retires the row from retries')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an unconfirmed session.get after the PATCH records retry bookkeeping, never a permanent marker', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_unconfirmed', createdAt: 1000, stopReason: 'completed' }] })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH') return reply(response, 204)
+    if (request.method === 'GET') return reply(response, 500, { error: 'confirmation read failed' })
+    return reply(response, 404, {})
+  })
+  try {
+    const text = await archiveTool([makeServer(fake.url)], registry).execute({ server: 'v2', action: 'archive', session: 'ses_unconfirmed' })
+    assert.match(text, /PATCH accepted; state not verified: .*retry bookkeeping recorded, archivedAt not written/)
+    const row = registry.get('v2', 'ses_unconfirmed')
+    assert.equal(row.archivedAt, null, 'an unconfirmed write must not be recorded as archived')
+    assert.equal(row.archiveHandledAt, null, 'no permanent handled marker either: the server may be fixed later')
+    assert.equal(typeof row.lastArchiveAttemptAt, 'number', 'the sweep retry bookkeeping mirrors markArchiveFailure')
+    assert.equal(row.archiveFailures, 1)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an unconfirmed unarchive leaves the registry untouched instead of claiming success', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_restore', createdAt: 1000, stopReason: 'completed', archivedAt: 4242 }] })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH') return reply(response, 204)
+    if (request.method === 'GET') return reply(response, 500, { error: 'read failed' })
+    return reply(response, 404, {})
+  })
+  try {
+    const text = await archiveTool([makeServer(fake.url)], registry).execute({ server: 'v2', action: 'unarchive', session: 'ses_restore' })
+    assert.match(text, /PATCH accepted; state not verified: .*registry not updated/)
+    assert.equal(registry.get('v2', 'ses_restore').archivedAt, 4242, 'the previous archive mark stays authoritative until a read confirms the restore')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('list follows cursor pages per partition, so an older delegation is no longer hidden by one 500-row page', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_old', createdAt: 1000, stopReason: 'completed' }] })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') === 'true') return reply(response, 200, { data: [], cursor: {} })
+      const cursor = url.searchParams.get('cursor')
+      if (cursor === null) {
+        const fillers = []
+        for (let index = 0; index < 500; index += 1) fillers.push(sessionBody('ses_filler_' + index, 'filler ' + index))
+        return reply(response, 200, { data: fillers, cursor: { next: 'page-2' } })
+      }
+      return reply(response, 200, { data: [sessionBody('ses_old', 'older delegation')], cursor: {} })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const text = await archiveTool([makeServer(fake.url)], registry).execute({ server: 'v2', action: 'list' })
+    assert.match(text, /- ses_old · "older delegation" · .* · completed · active/, 'the second cursor page resolves the older delegation')
+    assert.equal(fake.requests.filter(function (request) { return request.url.indexOf('cursor=page-2') >= 0 }).length, 1)
+    const activeUrls = fake.requests.filter(function (request) {
+      return request.url.indexOf('archived=true') < 0 && request.url.indexOf('archived=false') >= 0
+    }).map(function (request) { return request.url })
+    assert.ok(activeUrls.length >= 2, 'more than one page of the active partition was read')
+    assert.match(activeUrls[0], /order=desc/, 'newest-first ordering is pinned so the page walk is deterministic')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a capped partition reports truncation instead of silently mislabelling older rows', async function () {
+  resetOcClients()
+  let pageCount = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      pageCount += 1
+      const page = []
+      for (let index = 0; index < 500; index += 1) page.push(sessionBody('ses_page_' + pageCount + '_' + index, 'page'))
+      // A server that always hands out a next cursor would make an unbounded
+      // walk; the cap must stop it and say so.
+      return reply(response, 200, { data: page, cursor: { next: 'cursor-' + (pageCount + 1) } })
+    }
+    // Declared 404 (the shape OpenCode sends); a bare 404 body loses its status
+    // in the generated client and would be reported as "state unavailable".
+    return reply(response, 404, { _tag: 'SessionNotFoundError', message: 'Session not found' })
+  })
+  try {
+    const result = await collectSessionArchiveStates(makeServer(fake.url), ['ses_unlisted'])
+    assert.ok(pageCount <= 2 * LIST_MAX_PAGES, 'the walk is bounded to the documented page cap: ' + pageCount + ' pages')
+    assert.equal(result.notes.filter(function (note) { return /session list truncated after 1500 rows/.test(note) }).length, 2,
+      'both partitions report the truncation: ' + JSON.stringify(result.notes))
+    assert.equal(result.states.get('ses_unlisted').found, false, 'an id the lists did not return still falls back to session.get (404 here)')
   } finally {
     await fake.close()
   }

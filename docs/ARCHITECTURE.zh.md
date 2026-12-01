@@ -38,7 +38,7 @@ dsh web 宿主进程
 │   ├── lib/ledger.js            委派台账：每次委派一行（进程内有界环形缓冲）
 │   ├── lib/delegation-registry.js 持久化委派账本：本插件创建的会话（ctx.storageDomain），
 │   │                            归档资格、最小字段、fail-open
-│   ├── lib/session-archive.js   可逆归档：PATCH /session/{id} {archived}、归档状态读取、401/404/405 诊断
+│   ├── lib/session-archive.js   可逆归档：PATCH /session/{id} {archived}、分页归档状态读取、401/404/405 诊断
 │   ├── lib/run-usage.js         按会话累计 token/成本（来自 `session.step.ended`）
 │   ├── lib/structured.js        JSON Schema 子集校验（type/required/properties/items/enum）
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
@@ -57,6 +57,7 @@ dsh web 宿主进程
 |---|---|---|
 | 传输 / 认证 | 探测 `/api/info`（`client.server.info()`；Basic，用户名 `opencode`）；调用走 `@opencode/client`（`2.4.2`）；v1 应答以 `opencode.v1_unsupported` 拒绝 | `http.js`、`oc-client.js` |
 | 会话读面 | `/info`、`/project`（`canonical`）、`/session`（`{data,cursor}`、`location.directory`）、`/agent`（`id`/`name`/`mode`/`hidden`）、`/session/active` | `sessions.js` |
+| 会话读取 | `/info`、`/project`（`canonical`）、`/session`（`{data,cursor}`、`location.directory`；默认可见列表带 `archived:false`，历史聚合省略该参数，400 时去参重试一次 + 按 server 缓存能力位）、`/agent`、`/session/active` | `sessions.js` |
 | 消息 | `content[]`；按 `cursor` 分页（首页 `order=desc`），输出反转为旧→新 | `sessions.js` |
 | 模型 / 命令 / 工具发现 | `/provider` + `/model` + `/model/default`、`/command`、`/skill`、`/mcp`（`status` 对象）；无 tool-ids 端点 | `catalog.js` |
 | 委派 / 提示词 | `{text,files:[{uri,name}]}`；agent/model 为会话状态（创建时写入或 `POST /session/{id}/agent` / `/model`）；`/prompt` | `delegate.js`、`session-run.js`、`run.js` |
@@ -64,7 +65,7 @@ dsh web 宿主进程
 | 交互 | 会话作用域 `/session/{sid}/permission/{rid}/reply {decision}`、`/session/{sid}/form` + `/reply {answer}` / `DELETE`；SSE 事件驱动 + run 作用域轮询兜底 | `interactions.js` |
 | 工作区 | 异步 `/shell` → `/shell/{id}` → `/shell/{id}/output`、`/vcs/*`（`mode=working` / `branch` / `committed`）、原始 `/fs/read`、`/fs/find`（仅文件） | `workspace.js` |
 | 管理 | `/fork {before}`、`/compact`、内置 `init` 命令、`/session?parentID=` | `manage.js` |
-| 会话生命周期 | `PATCH /session/{id} {archived:true\|false}`（204）+ `session.get` 的 `time.archived` / `archived=true` 列表；可逆，仅委派会话 | `session-archive.js`、`delegation-registry.js` |
+| 会话生命周期 | `PATCH /session/{id} {archived:true\|false}`（204）+ `session.get` 的 `time.archived` / `archived=true` 列表；可逆、仅委派会话，运行中默认拒绝（`force=true` 例外）；PATCH 后 404 只写 `archiveHandledAt` | `session-archive.js`、`delegation-registry.js` |
 | 看板洞察 | `/experimental/session/stats`（tools=detail）+ 会话计数的窗口聚合；日序列只含 steps | `insights.js` |
 | 技能使用 | 扫会话消息里的 `skill` 调用与 `input.id`（懒加载端点、10 分钟缓存、`truncated` 标记） | `skills.js` |
 | 升级提示 | 官方更新服务（本地 API 没有检查端点）；启动 + 每天一次、24 小时缓存，失败隐藏徽标 | `version.js` |

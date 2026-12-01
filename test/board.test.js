@@ -232,6 +232,7 @@ test('a listing raced by a deletion is served but not cached', async function ()
 
 test('createBoard prunes sessions the server listing dropped', async function () {
   const { createBoard } = await import('../lib/board.js')
+  const { invalidateSnapshot } = await import('../lib/snapshot.js')
   let sessions = [
     { id: 'ses_a', title: 'a', directory: '/tmp', time: { updated: NOW - 1000 } },
     { id: 'ses_b', title: 'b', directory: '/tmp', time: { updated: NOW - 500 } },
@@ -252,7 +253,10 @@ test('createBoard prunes sessions the server listing dropped', async function ()
     assert.equal(board.snapshot().idleCount, 2)
 
     sessions = sessions.filter(function (item) { return item.id !== 'ses_a' })
-    server.snapshot = undefined
+    // The board reads the `archived:false` variant; invalidation clears both
+    // listing caches (routing the raw assignment to the wrong slot would leave
+    // the visible snapshot cached and mask the prune).
+    invalidateSnapshot(server)
     await board.refreshServer(server)
     const after = board.snapshot()
     assert.equal(after.idleCount, 1)
@@ -976,6 +980,46 @@ test('collectPending fallback parses valid JSON under a non-JSON content type', 
     assert.equal(byKind.form.detail, 'form: 继续吗？')
     assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/permission' }).length, 2)
     assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/form' }).length, 2)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a truncated listing corrects archived rows that the page floor would otherwise keep forever', async function () {
+  const { createBoard } = await import('../lib/board.js')
+  const pages = sessionPages(4, 'ses_vis_')
+  const ARCHIVED_OLD = { id: 'ses_archived_old', title: 'archived long ago', directory: '/tmp', time: { updated: NOW - 5000 * 1000 } }
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': function (request) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') === 'true') {
+        // The archived partition is disjoint from the default-visible listing.
+        return { data: [ARCHIVED_OLD], cursor: { next: null } }
+      }
+      const cursor = url.searchParams.get('cursor')
+      const index = cursor === null ? 0 : Number(cursor.slice('cursor-'.length))
+      const page = pages[index]
+      if (page === undefined) return { data: [], cursor: { next: null } }
+      return { data: page, cursor: { next: index + 1 < pages.length ? 'cursor-' + (index + 1) : null } }
+    },
+    '/api/session/active': function () { return { data: {} } },
+    '/api/form': function () { return { data: [] } },
+    '/api/permission/request': function () { return { data: [] } },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const observation = createObservation()
+    // The row was observed while still visible, then archived; its timestamp is
+    // below the page floor, so the truncation-aware retain keeps it by design.
+    observation.observeIdentity('server-a', { id: ARCHIVED_OLD.id, title: ARCHIVED_OLD.title, updatedAt: NOW - 5000 * 1000 })
+    const board = createBoard({ servers: servers, observation: observation })
+    await board.refreshServer(servers[0])
+    const ids = observation.rows('server-a').map(function (row) { return row.sessionId })
+    assert.equal(ids.includes(ARCHIVED_OLD.id), false, 'the archived row is dropped even though it sits below the page floor')
+    assert.equal(ids.length, 1500, 'the visible listing itself is untouched')
+    assert.equal(board.serverInfo('server-a').archivedFilter, 'applied')
   } finally {
     await fake.close()
   }
