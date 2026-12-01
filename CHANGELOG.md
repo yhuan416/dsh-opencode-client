@@ -71,33 +71,42 @@
     指数退避 + 10 分钟/20 次放弃 + 手动 `retry()`/`dispose()`、40s 心跳 idle 看门狗、10s 连接看门狗、
     `subscribeIdle`、事件归一化（`normalizeEvent` 输出不变，board/observation/SSE 消费者零改动）。
     对 SDK 未提供的两处保护做等价替代：**单帧上限**（SDK 的解析器遇到 >16 MiB 帧会终止整条订阅，
-    现在由公开的 `ClientOptions.fetch` 钩子在 body 层整帧丢弃，`droppedFrames`/`lastDroppedAt`
-    语义与旧实现一致，一条超大事件不再拆掉所有 session 的流）与 **HTTP 诊断**（401 的 SDK 声明错误
-    不带 status；403/404/非 SSE 200 用钩子记录的 status/content-type 分类，错误码/文案保持
-    `unauthorized`/`not-found`/`http-NNN`/`bad-content-type`）。帧守卫的两个边界条件（PR #123 review）：
+    现在由公开的 `ClientOptions.fetch` 钩子在 body 层整帧丢弃；保留 `droppedFrames`/`lastDroppedAt`
+    丢弃计数，并把**完整**超限帧也纳入计数（旧实现只统计未终止的超限帧），一条超大事件不再拆掉所有
+    session 的流）与 **HTTP 诊断**（401 的 SDK 声明错误不带 status；403/404/非 SSE 200 用钩子记录的
+    status/content-type 分类，错误码/文案保持 `unauthorized`/`not-found`/`http-NNN`/`bad-content-type`；
+    连接失败的诊断码优先取 `cause` 链里的 OS/undici code 如 `UND_ERR_SOCKET`，不再退化成 SDK class 名
+    `Transport`；请求头补回旧传输的 `accept: text/event-stream`）。帧守卫的两个边界条件（PR #123 review）：
     守卫**一帧一次 enqueue**（SDK 先累计 read buffer 再拆帧，多帧拼一个 chunk 会让「近上限帧 + 尾随小帧」
     触发 16 MiB read-buffer 上限而误杀整条订阅）；「完整超大帧」只丢该帧、不进入 skip 状态
     （`skipping` 只用于无终止符的续帧）。fetch 钩子同探测一样 `redirect: 'manual'`：3xx 记 `http-NNN`
     退避，不跟随到跨源 401 而误判终态 `unauthorized`。**口径**：200 但 content-type 缺失/不是
     `text/event-stream` 记 `bad-content-type` 并退避重试（旧解析器不看 content-type，只是静默无事件）；
-    坏 JSON 帧从「跳过该帧」变为「重连」（JSON 解码已归 SDK）；`types` 过滤未使用（实测是纯客户端过滤、
-    不省带宽，board/observation 需要全集）。重连仍由插件 supervisor 做（实测 SDK 不自动重连：
-    服务端侧断流后迭代以 `ClientError(Transport)` 结束，重新 `subscribe()` 即恢复）。
+    坏 JSON 帧从「跳过该帧」变为「重连」（JSON 解码已归 SDK）；长命流上的解析错误
+    （`MalformedResponse`/`SseEventTooLarge`）保留真实 code/message 并单独累计 `parseFailures`，
+    达到 `maxAttempts` 进入 `gave-up`（healthy 3s 会重置通用 `attempts`，单靠它无法收敛）；
+    `types` 过滤未使用（实测是纯客户端过滤、不省带宽，board/observation 需要全集）。重连仍由插件
+    supervisor 做（实测 SDK 不自动重连：服务端侧断流后迭代以 `ClientError(Transport)` 结束，
+    重新 `subscribe()` 即恢复）。
   - **`/probe` 路由** `lib/routes.js`：去掉第二次手写 `/info`（`opencodeValue`）——版本串已由 Phase 1 的
-    `client.server.info()` 探测结果 `detail` 带出，同一 URL 不再有两种传输。
+    `client.server.info()` 探测结果 `detail` 带出，同一 URL 不再有两种传输。**取舍**：旧「二次 `/info`
+    校验失败 → `ok:false`」这条路径随之消失（探测本身失败仍然 `ok:false`）；代价是少了一次可重复校验，
+    换来同一 URL 只有一种传输。
   - **per-session permission/form 回退** `lib/sessions.js`：`opencodeValue(...)` → 生成 client 的
     `client.permission.list({ sessionID })` / `client.session.form.list({ sessionID })`；全局列表端点
     缺失时的回退语义（`unsupported` → 逐会话）不变。生成 client 强制 `application/json` 且只解
     `{data}`，旧版可能回裸数组或 `text/plain` + 合法 JSON——这两种「SDK 解不开」的结果按旧语义用
     parse-first 的 `opencodeValue` 补读一次（合规 server 仍只发一次请求），不静默报「无待办」。
   - **保留的裸 HTTP**：只剩 v1 `/global/health` 诊断兜底（Phase 1 已决定保留，本轮不动）。
-  - 测试：`test/sse.test.js` +9 条 SDK supervisor 用例（迭代抛错→重连恢复、dispose 取消待重连、
-    dispose 关闭在连流、403 终态、非 SSE 200 重试恢复且锁 `bad-content-type`、完整超大帧丢弃不置
-    `skipping`、坏帧重连、3xx 不跟随、近上限帧+尾随小帧不重连）；`test/board.test.js` +3 条 per-session
-    回退（SDK 方法、裸数组、`text/plain` + 合法 JSON）；`test/probe-route.test.js` 改为锁定
-    「版本来自单次 SDK 探测、无第二次 `/info`」；`scripts/check.mjs` 增加 Phase 2 源码门禁
-    （必须 `client.event.subscribe`，禁止 `transport.transport.request`/`handleEventBlock`，
-    保留 `limitEventFrames`/`droppedFrames`，`/probe` 禁止 `opencodeValue`，回退必须走 SDK 方法）。
+  - 测试：`test/sse.test.js` +13 条 SDK supervisor 用例（迭代抛错→重连恢复、dispose 取消待重连、
+    dispose 关闭在连流、403/404 终态、非 SSE 200 重试恢复且锁 `bad-content-type`、完整超大帧丢弃不置
+    `skipping`、坏帧重连、3xx 不跟随、近上限帧+尾随小帧不重连、连接失败保留 cause code、
+    心跳窗口内不被 idle 看门狗误杀、长命流坏帧最终 `gave-up`、SSE 请求带 `accept`）；
+    `test/board.test.js` +3 条 per-session 回退（SDK 方法、裸数组、`text/plain` + 合法 JSON）；
+    `test/probe-route.test.js` 改为锁定「版本来自单次 SDK 探测、无第二次 `/info`」；
+    `scripts/check.mjs` 增加 Phase 2 源码门禁（必须 `client.event.subscribe`，禁止
+    `transport.transport.request`/`handleEventBlock`，保留 `limitEventFrames`/`droppedFrames`/
+    `accept: text/event-stream`/`parseFailures`，`/probe` 禁止 `opencodeValue`，回退必须走 SDK 方法）。
   - 文档：ARCHITECTURE ×2 的 SSE 管道/进程树、TODO §6 决策记录与 §8 已修摘要同步。
 
 ## 2.0.0 (2026-12-01) — [breaking] 删除阻塞派发链路
