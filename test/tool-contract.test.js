@@ -40,6 +40,9 @@ function makeHarness(options) {
       snapshot: typeof opts.snapshot === 'function'
         ? opts.snapshot
         : function () { return { needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 } },
+      // A real refresher exposes the per-server listing facts; tests that assert
+      // the truncation line provide them.
+      serverInfo: typeof opts.serverInfo === 'function' ? opts.serverInfo : undefined,
     },
     collectStats: spy('collectStats', { supported: true, sessions: 0, steps: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 }, cost: 0, tools: { succeeded: 0, calls: 0 }, models: [] }),
     collectSessionRows: spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
@@ -246,6 +249,22 @@ test('opencode_board with server= counts only that server in the header and part
   assert.match(global, /^opencode board · 2\/2 live/m)
   assert.match(global, /running \(1\)/)
   assert.match(global, /finished, not looked at \(2\)/, 'the unfiltered board still reports both servers')
+})
+
+test('opencode_board reports the session count and a truncated listing explicitly', async function () {
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  observation.observeIdentity('n100', { id: 'ses_a', title: 'a', idleAt: 2000, viewedAt: 2000 })
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'open' } }, { id: 'e5', sse: { state: 'closed' } }],
+    snapshot: function (options) { return observation.board(options) },
+    serverInfo: function (serverId) {
+      return serverId === 'n100' ? { version: '2.4.2', state: 'online', groups: 1, sessions: 1500, truncated: true } : { version: '2.4.2', state: 'online', groups: 1, sessions: 301, truncated: false }
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.match(text, /^sessions: n100 1500 \(truncated, showing first 1500\) \| e5 301$/m)
+  assert.doesNotMatch(text, /e5 301 \(truncated/)
 })
 
 test('opencode_prompt rejects an invalid delivery before touching the remote', async function () {

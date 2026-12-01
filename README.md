@@ -235,8 +235,11 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `/list` is part of the 1.x compatibility promise, so it is kept until 3.0.0.
 - **Board** — tool `opencode_board` (needs-you / running / background / idle partitions plus the
   `health:` line: probe state, current SSE state and last error); the Web board reads the same
-  data from `GET /api/opencode-client/board`. A completed delegation clears OpenCode's own read
-  marker when dsh consumes it, so it does not linger in "finished, not looked at"; failed and
+  data from `GET /api/opencode-client/board`. The per-server listing is aggregated across up to
+  three 500-row cursor pages (~1500 sessions); a server above that cap is reported as `truncated`
+  on its card and in `opencode_board` instead of silently losing sessions, while a server below a
+  full page still costs exactly one listing request. A completed delegation clears OpenCode's own
+  read marker when dsh consumes it, so it does not linger in "finished, not looked at"; failed and
   aborted runs stay there until you open them.
 - **Session listing** — tool `opencode_sessions`; rows include
   the model (with `#variant`), agent, outcome and cost when the server reports them. `archived=true`

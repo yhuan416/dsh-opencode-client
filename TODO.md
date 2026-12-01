@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
-> **当前版本 `2.1.2`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-01。
+> **当前版本 `2.2.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -234,6 +234,12 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   finish 与失败/中止保持未读；`autoSeenDelegations: false` 两条路径都关；`opencode-auto` 自动继承；
   `markViewed`/`onObserved` 选项避免同 turn 重复写入并透传水位），台账「委派」chip 不变。
   无 defer 项。见 CHANGELOG `2.1.2`
+- 2.3.0（范围 A）：看板会话列表分页聚合 —— 首屏整页后按 cursor 最多再聚合 2 页（总上限
+  `SESSION_MAX_SESSIONS` 1500）；短首屏仍单请求，空页/短页/重复 cursor 结束遍历，跨页去重，
+  中途页失败整次报错不缓存。`truncated` 暴露到 `/board`（顶层 `sessionLimit`/每台 `truncated`）、
+  `opencode_board`（`sessions: … (truncated, showing first 1500)`）与看板卡片/页面提示。
+  `collectServer` 的 `truncated` 语义改为「到上限仍有下一页」，完整列表不再误报。范围 B/C
+  （归档工具 + 持久化委派账本）仍待做，见 docs/plans/2026-12-02-2.3.0-session-lifecycle.md
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地
