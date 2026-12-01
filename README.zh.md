@@ -31,7 +31,7 @@ dsh 原生 subagent provider（`opencode-<serverId>`）。
 
 **兼容性**：**仅支持 OpenCode 2.x**（`/api/*` + HTTP Basic 认证）。v1（1.18.x）在 0.7.2 冻结、
 **1.0.0 移除**；探测到 v1 会直接报「requires OpenCode 2.x」。`apiVersion: auto|2` 仍可用，
-`auto` 探测 `GET /api/info` 并记录失败原因。详见 [兼容性与版本](#兼容性与版本)。
+`auto` 通过 `@opencode/client`（`client.server.info()`）探测 `/api/info` 并记录失败原因。详见 [兼容性与版本](#兼容性与版本)。
 
 > **定位**：核心能力是把 OpenCode 注册为 dsh 的**原生 subagent 后端**
 > （`opencode_subagent_<server>`），并把远端会话/工作区暴露为工具（
@@ -135,8 +135,8 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 （`lib/tools.js`）通过 `@opencode/client`（锁定 `2.4.2`，每台 server 一个实例）发出确定性调用；
 `lib/provider.js`（`opencode-<serverId>`）和 `lib/session-run.js` 驱动委派运行；`lib/sse.js`
 订阅每台 server 的 `/api/event` 事件流（Basic 认证、带重连），提供实时进度、完成判定与
-权限/提问桥接。`lib/http.js` 每台 server 只探测一次 `GET /api/info`，加 HTTP Basic 认证，
-并对 v1 直接报错；`lib/oc-client.js` 负责 client 实例与错误映射。
+权限/提问桥接。`lib/http.js` 每台 server 只探测一次 `/api/info`（走最小 `@opencode/client` 实例的
+`client.server.info()`），加 HTTP Basic 认证，并对 v1 直接报错；`lib/oc-client.js` 负责 client 实例与错误映射。
 
 ### 观测台性能与数据流（1.1.1）
 
@@ -388,7 +388,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       failover: true             # start 发布前失败时换下一台
 ```
 
-`apiVersion: auto`（默认）每台 server 探测一次 `GET /api/info`。401 表示密码缺失或错误；
+`apiVersion: auto`（默认）每台 server 通过 `client.server.info()` 探测一次 `/api/info`。401 表示密码缺失或错误；
 其它探测失败会记录在 `server.versionProbe`（启动时打印一次）并以明确错误呈现。返回 v1 的
 server 会被 `opencode.v1_unsupported` 拒绝。可用 `apiVersion: 2` 跳过探测。可先自检：
 `curl -u opencode:$OPENCODE_SERVER_PASSWORD http://host:4096/api/info`。

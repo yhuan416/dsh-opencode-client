@@ -13,8 +13,8 @@ exact version (`2.4.2`).
 dsh web host process
 ├── lib/index.js                 wiring: config → services → routes/providers/tools/SSE; probes and logs each server's API version
 │   ├── lib/config.js            normalizeServers / normalizeApiVersion / parseModel / parsePathMap
-│   ├── lib/http.js              server probe (ensureApiVersion / apiVersionOf), Basic auth, OpenCodeError,
-│   │                            v1 rejection, location helpers
+│   ├── lib/http.js              server probe via client.server.info() (ensureApiVersion / apiVersionOf),
+│   │                            Basic auth, OpenCodeError, v1 rejection, location helpers
 │   ├── lib/oc-client.js         @opencode/client factory per server (id+url+password), call timeout +
 │   │                            error mapping (ocCall / resetOcClients)
 │   ├── lib/events.js            v2 event model: wire format → canonical event, completionKind
@@ -57,7 +57,7 @@ remote machines
 
 | Layer | OpenCode 2 | Code |
 |---|---|---|
-| Transport / auth | Probe `GET /api/info` (Basic, user `opencode`); calls go through `@opencode/client` (`2.4.2`); a v1 answer is rejected with `opencode.v1_unsupported` | `http.js`, `oc-client.js` |
+| Transport / auth | Probe `/api/info` via `client.server.info()` (Basic, user `opencode`); calls go through `@opencode/client` (`2.4.2`); a v1 answer is rejected with `opencode.v1_unsupported` | `http.js`, `oc-client.js` |
 | Session read surface | `/info`, `/project` (`canonical`), `/session` (`{data,cursor}`, `location.directory`), `/agent` (`id`/`name`/`mode`/`hidden`), `/session/active` | `sessions.js` |
 | Messages | `content[]`; paged with `cursor` (first page `order=desc`), reversed to oldest-first in the output | `sessions.js` |
 | Models / commands / tool discovery | `/provider` + `/model` + `/model/default`, `/command`, `/skill`, `/mcp` (`status` object); no tool-ids endpoint | `catalog.js` |
@@ -88,9 +88,13 @@ HTTP route call ──▶ lib/routes.js ──┘
 
 `oc-client.js` caches one client per server (id + url + password), applies a per-call timeout and
 maps client failures to `OpenCodeError`; `@opencode/client` owns paths, Basic auth and response
-envelopes. `http.js` still probes `/api/info`, adds Basic auth for the few diagnostic calls and
-rejects v1. tools/routes are version agnostic; an unsupported endpoint or argument becomes an
-explicit `OpenCodeError` or tool error text, never empty data.
+envelopes. `http.js` probes `/api/info` through its own minimal generated client
+(`client.server.info()`; a status-capturing `fetch` keeps the 401/403/404/HTML/non-JSON diagnosis),
+adds Basic auth for the few diagnostic calls and rejects v1. The probe instance is created locally
+instead of imported from `oc-client.js`: that module awaits `requireV2` (→ `ensureApiVersion` → probe),
+so reusing it here would self-deadlock and close an import cycle. tools/routes are version
+agnostic; an unsupported endpoint or argument becomes an explicit `OpenCodeError` or tool error
+text, never empty data.
 
 Direct calls never involve a remote model: shell commands, file reads, git status/diff,
 catalog listings, search, abort, prompt send are deterministic HTTP requests.
@@ -200,6 +204,7 @@ assembled per field `key` into `{key: value}`, and dismissal (reject / user clos
 | Normalize read surfaces in `sessions` / `catalog` / `workspace` | all tools consume one shape; API differences stay centralized and testable instead of leaking into tool definitions |
 | Pin `@opencode/client` to an exact version | upgrades are deliberate: compatibility is verified, then the pin is bumped and released independently |
 | Probe once and record failures | a 401 means a bad password; other failures are diagnosable (startup log + `server.versionProbe`) instead of silent |
+| Probe through `@opencode/client` (`client.server.info()`) | one transport code path; the probe keeps its status-based diagnosis via a status-capturing `fetch`, and a local instance avoids the `oc-client` → `requireV2` cycle/self-wait |
 | Transport failures raise `OpenCodeError`, never degrade to empty data | 401, HTML/SPA, non-JSON, non-2xx and timeouts are explicit errors, so "0 results" cannot mask a real failure |
 | Capabilities without a v2 endpoint fail explicitly | share, tool ids, text find and session todos have no replacement endpoint; return a clear error/hint |
 | Structured output is prompt-enforced, not `format=` | schemas stay portable across models; result is validated locally |

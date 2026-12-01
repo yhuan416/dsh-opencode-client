@@ -20,6 +20,29 @@
 
 ### Changed
 
+- **SDK 化（Phase 1，`feat/2.1.0-sdk-phase1`）**：剩余的三处裸 HTTP 读路径改走官方
+  `@opencode/client@2.4.2`，保持行为等价：
+  - **版本探测** `lib/http.js` `probeApiInfo`：裸 `GET /api/info` → `client.server.info()`。
+    诊断语义不变——缺少密码、401/403、404/v1、HTML/非 JSON、网络/超时仍映射到原有
+    `versionProbe.reason` 与 `OpenCodeError` code（`opencode.unauthorized` 等），探测缓存、
+    瞬态负缓存、`resetApiVersion` 与 `TRANSIENT_PROBE_CACHE_MS` 语义不变。生成 client 会把
+    HTTP 状态折进类型化错误，因此探测自建最小实例并通过公开的 `fetch` 选项记录
+    status/content-type，按状态做诊断映射（不匹配错误文案）。
+  - **用量/归因统计** `lib/sessions.js` `collectStats`：`client.session.stats` →
+    `client.experimental.session.stats`（前者已被上游标记为下个小版本移除；路径/载荷相同）。
+    对外归一化形状不变，`tokens.cache` 仍展平为 `cacheRead`/`cacheWrite`。
+  - **活跃会话** `lib/sessions.js` `collectStatus` / `lib/sse.js` 回填：确认走
+    `client.session.active()`，不再有裸 `/session/active` 读取；失败仍报错、绝不降级成空 map。
+  - **依赖方向**：`lib/http.js` 不 import `lib/oc-client.js`（后者依赖 `requireV2`，且
+    `ocCall → requireV2 → ensureApiVersion → probeApiInfo` 会自等待），探测在 http 层自建最小
+    SDK 实例，依赖保持单向 `http.js → @opencode/client`。`@opencode/client` 仍精确锁定 `2.4.2`。
+  - **保留的裸 HTTP**：v1 `/global/health` 兜底（v1 已不支持，SDK 无对应方法；保留是为了把
+    404 与"旧 server/正在启动"区分开）、`/probe` 路由的二次 `/info` 校验与 per-session
+    pending 回退，留待 Phase 2。
+- 测试：`test/http.test.js` 新增探测侧 HTML/non-JSON/无版本/401-非JSON/invalid-url 映射用例，
+  新增 `test/sdk-phase1.test.js` 锁定探测/统计/活跃三处替换的成功路径与失败不降级；
+  `scripts/check.mjs` 增加门禁（探测必须 `client.server.info()`、统计必须
+  `client.experimental.session.stats`、禁止回退到 `client.session.stats` / 裸 `/session/active`）。
 - 文档同步：README ×2（发现段按 `/list`、`/board`、`opencode_sessions` 的真实分工重写）/
   COMPATIBILITY / ARCHITECTURE ×2 / TODO §2.1+§7 / `docs/chat-ui-proposal.md` 与
   `opencode_progress` 工具描述改为「仅工具面提供 / 已在 2.1.0 裁剪」；TODO §2.1 标注
