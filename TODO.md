@@ -44,6 +44,8 @@
 - [x] `opencode_prompt` 支持 `delivery: steer|queue`；新工具 `opencode_inbox`（列出 / 改投递 / 取消）
       —— 走原生 `session.inbox.{list,update,cancel}` 与 prompt body 的 `delivery`（`resume` 为 helper 能力，
       工具未暴露：`resume:false` 的「只入队不唤醒」语义与 `wait` 组合较绕，留待需要时再开）
+- [ ] `opencode_prompt` fire-and-forget 返回 inbox id（现在要再 `opencode_inbox(action=list)` 才知道 id，
+      取消/改投递多一次往返；需要扩展 `sendSessionMessage` 的返回形状，`delivery=steer|queue` 时才有 id）
 - [ ] `opencode_session_context`（或 `session_info` 扩展）：读模型实际上下文占用
 - [ ] `opencode_revert` 检查点：`stage` 预览 → dsh 审批卡 → `commit` / `discard`（`revert` 高风险，
       `unrevert` 一并设计）
