@@ -210,6 +210,8 @@
   refcount 设计。
 - [ ] **`prepareTurn` 的 agent/model 切换非原子**：agent 成功、model 失败会留下已切换状态。
   验收：先校验/后切换，或失败时回滚 agent。
+- [ ] **看板骨架未给委派台账预留高度**：数据落地时台账区块会把下面的卡片顶一下。
+  验收：`boardSkeleton` 为台账区块预留一个固定高度或用其骨架行。
 - [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
   无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
 - [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、
