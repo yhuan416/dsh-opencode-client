@@ -109,12 +109,16 @@ const REQUIRED = {
   opencode_inbox: ['session'],
 }
 
+test('all 29 tool definitions are registered (count drift gate, runs without dsh-tools too)', function () {
+  const harness = makeHarness()
+  assert.equal(harness.raws.length, 29, 'all 29 tool definitions must compile')
+})
+
 test('every tool definition compiles under the real dsh DSL (required params included)', function (t) {
   if (realTools === undefined) return t.skip('dsh-tools is not resolvable on this host')
   const harness = makeHarness()
-  assert.equal(harness.raws.length, 29, 'all 29 tool definitions must compile')
-  // In an environment that *does* have dsh-tools, also lock that every one of
-  // them survives real-DSL compilation (not just the raw authoring objects).
+  // In an environment that *does* have dsh-tools, lock that every one of the
+  // definitions survives real-DSL compilation (not just the raw authoring objects).
   assert.equal(harness.compiled.length, 29, 'all 29 definitions must compile under the real dsh DSL')
   // The authoring annotation must survive compilation: dsh turns
   // `required: true` on a property into the wire-level `parameters.required`.

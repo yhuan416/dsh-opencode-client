@@ -15,7 +15,7 @@ import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { OpenCodeError } from '../lib/http.js'
 import { collectSessionContext, describeSessionContext, sessionContextVersionHint, summarizeSessionContext } from '../lib/sessions.js'
-import { registerTools } from '../lib/tools.js'
+import { makeToolHarness } from './helpers/tool-harness.js'
 
 const CONTEXT = [
   { id: 'msg_u1', type: 'user', time: { created: 1000 }, text: 'the question body (must not be printed)' },
@@ -71,27 +71,9 @@ function makeServer(url) {
   return servers[0]
 }
 
-/** Register the real tool set with only the context collector wired (other tools are not executed). */
+/** The real tool, with its real transport, against the fake/real server. */
 function contextTool(servers) {
-  const definitions = []
-  registerTools({
-    servers: servers,
-    collectSessionContext: collectSessionContext,
-    toolsService: {
-      register: function (definition) {
-        definitions.push(definition)
-        return function () {}
-      },
-    },
-    dshTools: { defineTool: function (definition) { return definition } },
-    effect: function (fn) {
-      const dispose = fn()
-      return function () { try { if (typeof dispose === 'function') dispose() } catch (error) {} }
-    },
-  })
-  const tool = definitions.find(function (definition) { return definition.name === 'opencode_session_context' })
-  assert.ok(tool !== undefined, 'opencode_session_context must be registered')
-  return tool
+  return makeToolHarness(servers, { collectSessionContext: collectSessionContext }).tool('opencode_session_context')
 }
 
 test('collectSessionContext summarizes counts, token views, cost and time range without message bodies', async function () {
@@ -133,11 +115,25 @@ test('collectSessionContext summarizes counts, token views, cost and time range 
   }
 })
 
-test('the id list keeps the newest messages, in chronological order', function () {
+test('the id list keeps the newest messages, in chronological order, and maxIds=0 means none', function () {
   const messages = []
   for (let index = 0; index < 9; index += 1) messages.push({ id: 'msg_' + index, type: 'user', time: { created: 1000 + index } })
   assert.deepEqual(summarizeSessionContext(messages).ids, ['msg_4', 'msg_5', 'msg_6', 'msg_7', 'msg_8'])
   assert.deepEqual(summarizeSessionContext(messages, { maxIds: 2 }).ids, ['msg_7', 'msg_8'])
+  assert.deepEqual(summarizeSessionContext(messages, { maxIds: 0 }).ids, [], 'maxIds=0 must not fall back to "all"')
+})
+
+test('summary order does not depend on the wire direction: reversed input still picks the newest ids/window', function () {
+  const ascending = summarizeSessionContext(CONTEXT)
+  const descending = summarizeSessionContext(CONTEXT.slice().reverse())
+  assert.deepEqual(descending.byType, ascending.byType)
+  assert.deepEqual(descending.tokens, ascending.tokens)
+  assert.deepEqual(descending.ids, ascending.ids)
+  assert.equal(descending.window, ascending.window, 'the last assistant step is chosen by time, not array position')
+  assert.equal(descending.window, 320000)
+  assert.equal(descending.earliest, ascending.earliest)
+  assert.equal(descending.latest, ascending.latest)
+  assert.equal(descending.text, ascending.text)
 })
 
 test('collectSessionContext on an empty context reports zero messages and no token/time lines', async function () {
@@ -209,11 +205,31 @@ test('an unknown session (declared 404) maps to a typed not-found error with ide
     assert.equal(error.code, 'opencode.not_found')
     assert.equal(error.status, 404)
     assert.equal(error.opencodeName, 'SessionNotFoundError')
-    assert.match(error.message, /opencode: session ses_missing not found on server v2 \(HTTP 404\) — Session not found: ses_missing\. If this server runs OpenCode < 2\.4/)
-    assert.match(error.message, /requires >= 2\.4/)
+    assert.match(error.message, /opencode: session ses_missing not found on server v2 \(HTTP 404\) — Session not found: ses_missing\.?$/)
+    assert.doesNotMatch(error.message, /If this server runs OpenCode < 2\.4/, 'a probed 2.4.2 server does not need the old-server caveat')
     const tool = contextTool([server])
     const text = await tool.execute({ server: 'v2', session: 'ses_missing' })
     assert.match(text, /^opencode_session_context failed: opencode: session ses_missing not found on server v2 \(HTTP 404\)/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a 404 on a server with no probe version keeps the "old server?" caveat', async function () {
+  resetOcClients()
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    return reply(response, 404, { _tag: 'SessionNotFoundError', sessionID: 'ses_missing', message: 'Session not found: ses_missing' })
+  })
+  try {
+    // `apiVersion: '2'` is configured, so no probe detail exists: the version is
+    // unknown and the caveat is the only way to explain a missing endpoint.
+    const server = normalizeServers([{ id: 'pinned', url: fake.url, password: 'secret', apiVersion: '2' }])[0]
+    const error = await collectSessionContext(server, 'ses_missing').then(function () {
+      throw new Error('the 404 must reject')
+    }, function (failure) { return failure })
+    assert.equal(error.code, 'opencode.not_found')
+    assert.match(error.message, /If this server runs OpenCode < 2\.4/)
   } finally {
     await fake.close()
   }
@@ -284,6 +300,7 @@ test('a non-JSON answer on a pre-2.4 build carries the version gate instead of a
     assert.equal(error.code, 'opencode.non_json')
     assert.match(error.message, /UnsupportedContentType|text\/html/)
     assert.match(error.message, /requires >= 2\.4/)
+    assert.match(error.message, /OPENCODE_SERVER_PASSWORD/, 'a non-JSON 401/proxy page is named too')
     const text = await contextTool([server]).execute({ server: 'v2', session: 'ses_1' })
     assert.match(text, /^opencode_session_context failed: .*requires >= 2\.4/)
   } finally {
@@ -300,7 +317,8 @@ test('a probed 2.0–2.3 server gets the requires-OpenCode->=2.4 hint before any
   try {
     const text = await contextTool([makeServer(fake.url)]).execute({ server: 'v2', session: 'ses_1' })
     assert.match(text, /^opencode_session_context: server v2 requires OpenCode >= 2\.4 \(server reports 2\.3\.1\)/)
-    assert.match(text, /session\.context endpoint \(added in 2\.4\)/)
+    assert.match(text, /session\.context endpoint is not available on this server/)
+    assert.doesNotMatch(text, /added in 2\.4/)
     assert.equal(fake.requests.length, 1, 'only the version probe runs; the endpoint is not called')
     assert.equal(fake.requests[0].url, '/api/info')
   } finally {

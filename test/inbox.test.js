@@ -11,7 +11,7 @@ import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { cancelInbox, describeInboxItem, inboxCompatibilityHint, inboxVersionHint, listInbox, updateInboxDelivery } from '../lib/inbox.js'
 import { buildPrompt } from '../lib/delegate.js'
-import { registerTools } from '../lib/tools.js'
+import { makeToolHarness } from './helpers/tool-harness.js'
 
 const ITEM = { id: 'inbox_1', sessionID: 'ses_1', time: { created: 1 }, type: 'user', payload: { text: 'queue this' }, delivery: 'steer' }
 
@@ -163,26 +163,9 @@ test('a failed probe (404) is never reported as an old OpenCode version', async 
   }
 })
 
-/** Register the real tool set with no spies: opencode_prompt uses its real transport. */
+/** opencode_prompt with its real transport, against the fake server. */
 function promptTool(servers) {
-  const definitions = []
-  registerTools({
-    servers: servers,
-    toolsService: {
-      register: function (definition) {
-        definitions.push(definition)
-        return function () {}
-      },
-    },
-    dshTools: { defineTool: function (definition) { return definition } },
-    effect: function (fn) {
-      const dispose = fn()
-      return function () { try { if (typeof dispose === 'function') dispose() } catch (error) {} }
-    },
-  })
-  const tool = definitions.find(function (definition) { return definition.name === 'opencode_prompt' })
-  assert.ok(tool !== undefined, 'opencode_prompt must be registered')
-  return tool
+  return makeToolHarness(servers).tool('opencode_prompt')
 }
 
 test('fire-and-forget prompt prints the inbox id for steer and queue without another request', async function () {
