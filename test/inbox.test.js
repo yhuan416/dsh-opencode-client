@@ -9,7 +9,7 @@ import http from 'node:http'
 
 import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
-import { cancelInbox, describeInboxItem, listInbox, updateInboxDelivery } from '../lib/inbox.js'
+import { cancelInbox, describeInboxItem, inboxVersionHint, listInbox, updateInboxDelivery } from '../lib/inbox.js'
 import { buildPrompt } from '../lib/delegate.js'
 
 const ITEM = { id: 'inbox_1', sessionID: 'ses_1', time: { created: 1 }, type: 'user', payload: { text: 'queue this' }, delivery: 'steer' }
@@ -118,4 +118,16 @@ test('buildPrompt carries delivery and resume into the prompt body', async funct
   assert.equal(plain.resume, undefined)
   const bogus = await buildPrompt(server, 'hello', { delivery: 'now' })
   assert.equal(bogus.delivery, undefined)
+})
+
+test('inboxVersionHint names the 2.0–2.3 gap and stays silent for known/newer versions', () => {
+  assert.match(inboxVersionHint('2.3.1'), /requires OpenCode >= 2\.4/)
+  assert.match(inboxVersionHint('2.0.0'), /requires OpenCode >= 2\.4/)
+  assert.equal(inboxVersionHint('2.4.0'), null)
+  assert.equal(inboxVersionHint('2.4.2'), null)
+  assert.equal(inboxVersionHint('2.10.0'), null)
+  assert.equal(inboxVersionHint('3.0.0'), null)
+  assert.equal(inboxVersionHint('1.18.10'), null)
+  assert.equal(inboxVersionHint(''), null)
+  assert.equal(inboxVersionHint(undefined), null)
 })

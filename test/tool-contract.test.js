@@ -231,3 +231,11 @@ test('opencode_inbox validates the action before the id and rejects unknown serv
   text = await inbox.execute({ server: 'nope', session: 'ses_1', action: 'list' })
   assert.match(text, /unknown server nope/)
 })
+
+test('opencode_inbox rejects a probed <2.4 server with an actionable hint', async function () {
+  const harness = makeHarness({ servers: [{ id: 'old', directory: '/srv/old', versionProbe: { version: '2', reason: 'probe-ok', detail: '2.3.1' } }] })
+  const inbox = definitionOf(harness, 'opencode_inbox')
+  const text = await inbox.execute({ server: 'old', session: 'ses_1', action: 'list' })
+  assert.match(text, /requires OpenCode >= 2\.4/)
+  assert.match(text, /2\.3\.1/)
+})

@@ -164,6 +164,7 @@ the serve process' `OPENCODE_SERVER_PASSWORD`). `apiVersion: auto|2` is accepted
 | Models | `/api/provider` + `/api/model` + `/api/model/default` |
 | Commands / skills / references / MCP | `{location,data}`; commands keep name/description, skills expose `path`, MCP `status` is an object |
 | Prompt | `prompt` `{text,files}`; agent/model are session state (`/agent`, `/model`) |
+| Inbox / steer-queue (1.5.0) | `/session/{id}/inbox` (list/update/cancel), `prompt` body `delivery: steer\|queue` — **requires OpenCode ≥ 2.4**; 2.0–2.3 answers an actionable "requires OpenCode >= 2.4" hint instead of a bare 404 |
 | Completion | `session.execution.succeeded\|failed\|interrupted` + `idle` message `outcome` |
 | Abort | `/session/{id}/interrupt` (`{interrupted}`) |
 | Status | `/session/active` |
