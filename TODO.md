@@ -208,6 +208,10 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 - 1.5.0：README 两版 UI 描述对齐（面板内视图 + 返回/↗）
 - 2.0.0：删除阻塞派发链路（`opencode_subagent`、`/delegate`、`lib/run.js`），工具数 29→28
 - 2.1.0：裁剪 28 条工具镜像 HTTP 路由（保留 15 条；`/list` 因 1.x 兼容承诺留到 3.0.0）
+- 2.1.1：§8 P3 11 条全部修复（HTTP `/seen` server 显式拒绝、board 过滤计数、delegate 复用
+  `server-select`、wait 锁下沉、SSE completion 时间基线、single-flight per-caller signal、
+  `prepareTurn` 原子化、看板台账骨架、同会话并发 run 拒绝、次级请求失败态+重试、
+  `parseFailures` 滑动窗口 + `/board` 暴露）；无 defer。逐条改法与测试见 CHANGELOG `2.1.1`
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 
@@ -218,34 +222,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 `/probe` 假成功、provider `error` 无 diagnostic、`dsh-tools` 解析失败无告警；
 **2.1.0（SDK Phase 2）** 把 SSE wire、`/probe` 二次 `/info`、per-session pending 回退收进
 `@opencode/client`（见 §6），并保留/替代了原有的帧上限、健康语义与全部 sse/board 测试。
-以下**尚未修**，按严重度排列，每条带验收标准。
+以下为 review 清单索引：P3 由 **2.1.1** 全部修复（见 §7 与 CHANGELOG）；更早的 P1/P2 已在 1.3.x–1.4.x 修掉。
 
 
 ### P3
 
-- [ ] **HTTP 路由的 `findServer` 仍静默回落第一台**（`lib/routes.js:78`；handler 依赖该行为）。
-  验收：要么与工具层统一为显式拒绝，要么在文档里写明 HTTP 面的回落契约。
-- [ ] **`opencode_board` 过滤后计数仍是全局值**（unseenCount/idleCount/live/health）：行按 server 过滤、
-  标题计数不跟随。验收：过滤后计数只统计选中 server（或标题标注「全局」）。
-- [ ] **`opencode_delegate` 自带 `pickServer`**，与 `lib/server-select.js` 语义相同但文案不同
-  （空列表时 `configured: ` vs `configured: (none)`）。验收：复用 selectServer，避免后续漂移。
-- [ ] **wait lock 只覆盖 `asyncPrompt`**：`runCommand` / `initSession` / `syncPrompt` 直接调 `waitAssistant`，
-  仍可与它并发等待同一 session。验收：把锁下沉到 `waitAssistant`，并处理「prompt 已发出但锁获取失败」的回滚。
-- [ ] **SSE completion 事件不校验 baseline**：迟到的上一轮 `failed`/`interrupted` 事件可能结算本轮。
-  验收：事件带 turn/message 标识后再结算（依赖上游协议或本地 turn id 关联）。
-- [ ] **`collectServer` / `collectStats` single-flight 不合并 signal**：带 signal 的一方 abort 会让共享
-  promise 的并发调用方一起失败（abort 结果不写缓存，但调用方会看到失败）。验收：per-caller signal 或
-  refcount 设计。
-- [ ] **`prepareTurn` 的 agent/model 切换非原子**：agent 成功、model 失败会留下已切换状态。
-  验收：先校验/后切换，或失败时回滚 agent。
-- [ ] **看板骨架未给委派台账预留高度**：数据落地时台账区块会把下面的卡片顶一下。
-  验收：`boardSkeleton` 为台账区块预留一个固定高度或用其骨架行。
-- [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
-  无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
-- [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、
-  `/insights/activity`、`/upgrade` 仍用 `.catch(function () {})`，失败时用量/服务卡与洞察面板停在骨架或空态。
-  本批只修了 `/board` 与设置页的四个块（#96）；验收：任一请求失败时对应面板显示失败态 + 重试。
-- [ ] **SSE 的 `parseFailures` 是生命周期计数，不是滑动窗口**：长命流偶发坏帧会一直累计，长期健康后
-  也可能攒到 `maxAttempts` 进入 `gave-up`（healthy 只重置通用 `attempts`）；且该计数没有在 `/board`
-  暴露，现场排障只看得到 `gave-up` 与最后一条 parse error。验收：改为时间窗口/连续失败计数并在长期
-  健康后重置（或滑动窗口），并把 `parseFailures` 与最后一次 parse error 带进 `/board` 的 sse 健康行。
+（2.1.1 / 2026-12-01 已全部修复，11 条逐条改法与测试见 CHANGELOG `## 2.1.1`，无 defer 项。）

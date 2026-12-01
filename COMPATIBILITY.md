@@ -325,6 +325,11 @@ Covered by the 1.x compatibility promise:
   `/delegations`, `/servers/update` and `/sse/retry`, which **2.1.0** explicitly brings under the
   promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage: removal
   is a major change, revisited at **`3.0.0`**.
+- **`/seen` server resolution (tightened in 2.1.1, not a removal)**: the route follows the tool-side
+  contract — an omitted `server` is accepted only when one remote is configured, and an unknown id
+  answers 400 instead of silently writing the read marker to the first configured server. The
+  bundled UI always sends the id it is looking at, so the promise is about route shape, not about
+  preserving the old fallback.
 
 Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` were deprecated in
 `1.4.1`, kept through the 1.x line, and removed in **`2.0.0`**. New integrations use

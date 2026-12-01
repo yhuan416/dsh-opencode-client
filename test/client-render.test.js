@@ -142,7 +142,74 @@ test('the board page renders its first-frame skeleton before /board lands', () =
   const flat = JSON.stringify(renderTree(React, registered['main']({})))
   assert.match(flat, /OpenCode 会话/)
   assert.match(flat, /洞察/)
+  // The ledger (header + its collapsed 5 rows) gets its own placeholder: it
+  // lands from a second poll and used to push every section below it down.
+  assert.match(flat, /委派台账/, 'the first frame reserves the delegation ledger block')
   assert.doesNotMatch(flat, /正在采集会话状态/)
+})
+
+test('the board skeleton reserves the delegation ledger height', () => {
+  const { exports } = loadClient()
+  const tree = exports.__test.boardDelegationSkeleton()
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /委派台账/)
+  // Five collapsed row placeholders (the collapsed ledger render) + the header.
+  assert.equal((flat.match(/sk-del-/g) || []).length, 5)
+})
+
+test('a failed /usage renders a failure state with a working retry on the server card', () => {
+  const { exports } = loadClient()
+  let retries = 0
+  const tree = exports.__test.serverOverview(
+    { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
+    null,
+    function () {},
+    null,
+    'HTTP 500 用量读取失败',
+    function () { retries += 1 },
+  )
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /用量读取失败/)
+  assert.match(flat, /HTTP 500 用量读取失败/, 'the host reason is kept as the title')
+  assert.match(flat, /重试/)
+  const retry = findNodeWithChild(tree, '重试')
+  assert.ok(retry !== null)
+  retry.props.onClick({ stopPropagation() {} })
+  assert.equal(retries, 1, 'the retry button re-requests /usage')
+})
+
+test('failed /insights, /insights/skills and /insights/activity render failure states with retries', () => {
+  const { exports } = loadClient()
+  const calls = []
+  const tree = exports.__test.insightSection(
+    null, 7, function () {}, null, false, null, 'tokens', function () {},
+    {
+      insightsError: 'HTTP 500 洞察',
+      skillsError: 'HTTP 500 技能',
+      activityError: 'HTTP 500 活跃度',
+      onRetryInsights: function () { calls.push('insights') },
+      onRetrySkills: function () { calls.push('skills') },
+      onRetryActivity: function () { calls.push('activity') },
+    },
+  )
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /洞察读取失败：HTTP 500 洞察/)
+  assert.match(flat, /技能明细读取失败：HTTP 500 技能/)
+  assert.match(flat, /活跃度读取失败：HTTP 500 活跃度/)
+  // Every failed block offers a retry, and the buttons are wired to the loader.
+  assert.ok((flat.match(/重试/g) || []).length >= 3, 'each failed panel shows a retry')
+  const retries = []
+  ;(function collect(node) {
+    if (node === null || typeof node !== 'object') return
+    if (Array.isArray(node)) { node.forEach(collect); return }
+    if (node.props !== undefined && node.props !== null) {
+      if (node.props.children === '重试' && typeof node.props.onClick === 'function') retries.push(node.props.onClick)
+      collect(node.props.children)
+    }
+  })(tree)
+  assert.ok(retries.length >= 3)
+  for (const click of retries) click()
+  assert.ok(calls.length >= 3, 'retry callbacks reach the scheduled loaders')
 })
 
 test('the board dedupe key ignores server clocks but keeps content changes', () => {

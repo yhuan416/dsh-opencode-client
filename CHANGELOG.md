@@ -1,3 +1,79 @@
+## 2.1.1 (unreleased) — [fix] 稳健性 P3
+
+修复 2.1.0 review（`TODO.md` §8）留下的 11 条 P3。无工具/路由增删，`opencode_*` 与 15 条宿主路由
+形状不变；行为变化仅两处收紧（`/seen` 的 server 解析、同会话并发 run 拒绝），见下。
+无 defer 项：11 条全部落地。
+
+### Fixed
+
+- **`/seen` 的 server 解析不再静默回落第一台**（`lib/routes.js`）：复用 `lib/server-select.js`，
+  未知 id 与「多机但省略 server」都返回 400（与工具层同一文案），单机省略 server 仍隐式选中；
+  仓库内 UI（`markSeen`）一直显式带 server，故现有流程不受影响。回归测试改为锁定显式拒绝，
+  并新增多机缺省/单机隐式两条用例。
+- **`opencode_board` 过滤后的计数只统计选中 server**（`lib/tools.js` + `lib/observation.js`）：
+  `observation.board({ serverId })` 在分区**之前**过滤，`unseenCount` / `idleCount` / 各分区行
+  及标题、live、health 行都只描述本次 `server=` 选中的机器；省略 `server=` 仍是全局聚合。补
+  tool-contract 用例（两台机器各 1 unseen/1 idle，n100 另有 1 running）。
+- **`opencode_delegate` 复用共享选机策略**（`lib/activation.js`）：删除自带的 `pickServer`，
+  改用 `selectServer` / `serverIds`，空列表错误文案也与其他工具一致（`configured: (none)`）。
+  防止两套语义以后漂移。
+- **wait lock 下沉到 `waitAssistant`**（`lib/delegate.js`，以及 `lib/catalog.js`、`lib/manage.js`）：
+  原来只有 `asyncPrompt` 持锁，`runCommand` / `initSession` / `syncPrompt` 直调 `waitAssistant`
+  仍可与另一个等待并发。现在 `waitAssistant` 自身默认加锁；会发远端副作用的入口统一走
+  `withWaitLock`，**在发送 prompt/command 之前**取锁，因此「prompt 已发出、锁获取失败」的
+  场景不存在（并发者被可读错误拒绝且无远端副作用，无需回滚）；`{ lock: false }` 只用于已持锁
+  的调用方。补直接 `waitAssistant` 并发、`runCommand`/`initSession` 发送前拒绝两条用例。
+- **SSE completion 事件加保守时间基线**（`lib/delegate.js` + `lib/events.js` + `lib/sse.js`）：
+  `subscribeIdle` 监听器新增第三参 `{ at, id, wireType }`，`waitAssistant` 丢弃
+  `created < waitStartedAt - 5s` 的完成事件（上一轮迟到的 `failed`/`interrupted`），改走
+  idle-message id 基线的轮询结算。**限制**：上游 `session.execution.*` 协议不带 turn/message id，
+  无法可靠关联本轮；时间基线依赖 dsh 与远端时钟大致同步（>5s 偏差时只会退化为轮询，不会错结算）。
+  补「上一轮迟到 failed 不结算本轮」与「本轮新 failed 仍结算」用例。
+- **single-flight 合并 per-caller signal**（`lib/sessions.js`）：`collectServer` / `collectStats` 的
+  共享请求改用自己的 `AbortController`，调用方 signal 通过 `joinInflight` 各自竞速：一个调用方
+  abort 只结束它自己的 promise，其他并发调用方继续拿到同一份结果；按 refcount，**最后一个**
+  等待者离开才取消底层请求并清掉 single-flight 槽位；被 abort 的结果不写缓存。`collectStats`
+  对 abort 调用方保留既有 `{ supported:false, error:'aborted' }` 形状。补两路并发、一路 abort
+  的用例。
+- **`prepareTurn` 的 agent/model 切换原子化**（`lib/session-run.js`）：先本地校验 model ref（非法
+  model 在任何远端写入前拒绝）；切换顺序改为 **model 先、agent 后**（model 失败时 agent 保持
+  原样）；agent 失败时用 `session.get` 读到的旧 model 回滚后再抛错（读不到旧值则保留原始错误）。
+  补 model 失败不动 agent / agent 失败回滚 model / 非法 model 零请求三条用例。
+- **看板骨架为委派台账预留高度**（`lib/client.js`）：首帧 `boardSkeleton` 增加
+  `boardDelegationSkeleton`（「委派台账」标题 + 5 行骨架，对应折叠态行数与行高），台账数据
+  落地不再把下面的会话分区顶下去。补 client-render 断言。
+- **同 session 并发委派拒绝而不是重复计费**（`lib/session-run.js` + 工具描述）：台账按「会话
+  attach→settle 的 usage 差值」记账，同会话两个重叠 run 会各自领走整段差值；`trackRun` 现在
+  对已在飞的同 session 抛 `opencode.session_busy` 可读错误（不再覆盖第一个 run 的跟踪与交互
+  路由），`opencode_prompt` / `opencode_delegations` 的描述写明「一个 session 同时只允许一个
+  live/awaited run」。provider 每次委派新建 session，此条为防回归守卫；补单元用例。
+- **看板次级请求不再静默失败**（`lib/client.js`）：`/usage`（7 天）、`/insights`、
+  `/insights/skills`、`/insights/activity`、`/upgrade` 去掉 `.catch(function () {})`。无数据时对应
+  面板显示失败态 + 「重试」（复用 `asyncSlot` 错误行；活跃度用同尺寸失败卡），已有数据时失败
+  刷新用 `staleBadge`（「· 刷新失败 + 重试」）；`/upgrade` 失败在页头显示「版本检查失败 · 重试」。
+  重试通过 scheduler key 立即重跑对应请求。补 client-render 断言（失败分支直接渲染 + 重试回调）。
+- **SSE `parseFailures` 改为滑动窗口并暴露到健康行**（`lib/sse.js` + `lib/routes.js` +
+  `lib/tools.js`）：计数改为 10 分钟窗口（`parseFailureTimes` / `recentParseFailures()`），长时间
+  健康后自然过期，不再把偶发坏帧攒成生命周期总数；窗口内仍达到 `maxAttempts` 才 `gave-up`，
+  `retry()` 清零。`/board` 的 `sse` 行新增 `parseFailures` / `parseFailureWindowMs` /
+  `lastParseError` / `lastParseErrorCode` / `lastParseErrorAt`，`opencode_board` 健康行在窗口内
+  有解析失败时输出计数与最后一条错误。补窗口过期、/board 载荷、健康行三条用例。
+
+### Tests
+
+- `npm run check`：`check.mjs` + `check-manifest.mjs` + **400** 个 node test 全绿（仍为
+  `--test-concurrency=1`）。
+- 真机（e5 / n100，OpenCode 2.4.2）：
+  - `scripts/e2e-live.mjs` 两台各 **11/11** 步通过（probe、read surface、delegate、schema、
+    follow-up wait、shell、workspace、fork/compact、abort、unsupported paths）。
+  - board / SSE / usage 实测：2 台 server `refreshAll` + `observation.board`、`collectStats`
+    7 天、`subscribeEvents` 打开成功，**7/7** 通过。
+
+### Notes
+
+- 无 defer/未做项。
+- `lib/http.js` 探针、`opencodeValue` parse-first 回退等 2.1.0 既有保留项未改动。
+
 ## 2.1.0 (2026-12-01) — [http/sdk] 裁剪宿主 HTTP 面 + SDK 迁移
 
 ### Removed
