@@ -301,9 +301,9 @@ Covered by the 1.x compatibility promise:
 - `opencode_*` tool names and their documented parameters / return shape.
 - The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`),
   `permission`, `question`, `pathMap`, `routing`.
-- The host routes the bundled UI actually calls: `/api/opencode-client/board`, `/about`, `/list`, `/probe`,
-  `/seen`, `/usage`, `/insights`, `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`,
-  `/servers/remove`.
+- The 14 host routes the bundled UI actually calls: `/api/opencode-client/about`, `/board`,
+  `/delegations`, `/insights`, `/insights/activity`, `/insights/skills`, `/probe`, `/seen`,
+  `/servers`, `/servers/remove`, `/servers/update`, `/sse/retry`, `/upgrade`, `/usage`.
 
 Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` were deprecated in
 `1.4.1`, kept through the 1.x line, and removed in **`2.0.0`**. New integrations use
@@ -312,8 +312,12 @@ provider.
 
 Explicitly **not** covered:
 
-- The other `/api/opencode-client/*` routes: they mirror tool capabilities for external clients and
-  are **internal/experimental**; they may change without a major bump.
+- The tool-mirror host routes removed in **`2.1.0`** (29 of them: `/list`, `/sessions`, `/messages`,
+  `/fork`, `/summarize`, `/init`, `/children`, `/shell`, `/git/*`, `/file`, `/find`, `/models`,
+  `/commands`, `/skills`, `/tools`, `/references`, `/command`, `/agents`, `/session-info`, `/share`,
+  `/events`, `/status`, `/prompt`, `/abort`, `/search`, `/mcp`, `/progress`, `/session`): tools
+  provide those capabilities and they are **not** part of the HTTP contract. A host route is added
+  back only when a real caller exists.
 - The dsh host seam (`engines.dsh`, slots/services) — it follows dsh, not this plugin.
 - The OpenCode upstream HTTP API and `@opencode/client` — pinned and upgraded independently.
 - UI layout, copy and `localStorage` keys.

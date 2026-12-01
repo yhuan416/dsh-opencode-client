@@ -51,6 +51,10 @@ Everything below already exists in the plugin:
 | permissions / questions | existing approval-card and user-question bridge (SSE) |
 | open native UI | `server.url + "/session/" + sessionId` (deep link) |
 
+> **2.1.0 note:** the host HTTP routes named in this table were trimmed in 2.1.0 (the plugin keeps
+> only the routes the bundled UI calls); the same capabilities stay available through the
+> `opencode_*` tools. This page remains a historical decision record.
+
 So the MVP is **client-only** (`lib/client.js`) plus one small helper: a combined poll endpoint
 (or two existing calls per tick is fine).
 

@@ -79,7 +79,7 @@ dsh web
 Verify:
 
 1. **Settings → Plugins → OpenCode Client** shows the server / workspace / session section
-   (`GET /api/opencode-client/list` answers with the configured servers).
+   (`GET /api/opencode-client/board` answers with the configured servers).
 2. Ask the agent to call **`opencode_sessions`** — it lists remote sessions, so the HTTP path to
    `opencode serve` works end to end.
 3. Optional: expose the server as a native subagent (`opencode_subagent_<server>`) — see
@@ -222,12 +222,14 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Server configuration** — `servers: [{ id, label?, url, password?, directory? }]`, with optional
   per-server default `agent` and `model`. `url` accepts `http://` and `https://`; the scheme picks the
   transport (`https` is real TLS, default port 443, never a plaintext fallback).
-- **Discovery** — `GET /api/opencode-client/list` (server health, projects, sessions grouped by
-  directory; the directory comes from `location.directory`).
-- **Session listing** — tool `opencode_sessions` + `GET /api/opencode-client/sessions`; rows include
+- **Discovery** — tool `opencode_board` (server health, projects, sessions grouped by
+  directory; the directory comes from `location.directory`). The `/list` HTTP mirror route was
+  trimmed in 2.1.0: the host surface only keeps the routes the bundled UI calls, and tool
+  capabilities are provided exclusively by the `opencode_*` tools.
+- **Session listing** — tool `opencode_sessions`; rows include
   the model (with `#variant`), agent, outcome and cost when the server reports them. `archived=true`
   lists archived sessions, and `cursor`/`nextCursor` page past the first 500-row snapshot.
-- **Session messages** — tool `opencode_messages` + `GET /api/opencode-client/messages` (text, tool
+- **Session messages** — tool `opencode_messages` (text, tool
   and file parts; `content[]` text/reasoning/tool parts are normalized). Tool lines include the
   call input summary and the first output line; `type=` filters one message kind (server-side).
   Useful to decide whether a session is the right one to continue.
@@ -249,8 +251,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 
 ### Catalogs & tool discovery
 
-- **Agent catalog** — tool `opencode_agents` + `GET /api/opencode-client/agents`
-  (primary/subagent, native/custom); call it before `opencode_delegate` to pick an agent name.
+- **Agent catalog** — tool `opencode_agents` (primary/subagent, native/custom); call it before
+  `opencode_delegate` to pick an agent name.
 - **Catalogs** — `opencode_models` (providers/models, credentials stripped), `opencode_commands`,
   `opencode_skills`, `opencode_references`.
 - **Command execution** — `opencode_command` runs a remote command (e.g. `init`) inside a session
@@ -291,7 +293,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   it: keep `question` identical everywhere — a client still on `question: reject` (or an older
   build) dismisses the form before the "needs you" card can appear.
 - **Live events** — per-server SSE subscription (`/api/event`) with reconnect; fast
-  permission/question handling, live state, `GET /api/opencode-client/events` and `/status`.
+  permission/question handling and live state (the board reads it through
+  `GET /api/opencode-client/board`; the `/events` and `/status` mirror routes were trimmed in 2.1.0).
 - **Polling fallback** — permission/question requests are answered while a delegated run is active:
   SSE events are handled immediately, with a 15 s polling fallback when the stream is unavailable.
 

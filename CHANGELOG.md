@@ -1,3 +1,27 @@
+## 2.1.0 (unreleased) — [http] 裁剪宿主 HTTP 面
+
+### Removed
+
+- **删除 29 条「工具能力镜像」宿主路由**（`/api/opencode-client/*`）：这些路由是工具能力的第二份
+  HTTP 副本，仓库内没有 client 调用方（`lib/client.js` 只调用 14 条 UI 路由）。清单：
+  `/list`、`/sessions`、`/messages`、`/fork`、`/summarize`、`/init`、`/children`、`/shell`、
+  `/git/status`、`/git/diff`、`/file`、`/find`、`/models`、`/commands`、`/skills`、`/tools`、
+  `/references`、`/command`、`/agents`、`/session-info`、`/share`、`/events`、`/status`、
+  `/prompt`、`/abort`、`/search`、`/mcp`、`/progress`、`/session`。
+- 测试随路由删除：`test/route-session.test.js` 整个移除；`test/board.test.js` 的 server 解析回归
+  改测保留的 `/seen`；其余测试只保留仍测保留路由的部分。
+- 工具面能力不变（`opencode_*` 工具直连 `lib/*`，e2e 直连 OpenCode）；**后续有真实调用方再实现**，
+  不再把「工具能力的第二份 HTTP 副本」随包发布。
+- 保留 14 条 UI 路由：`/about`、`/board`、`/delegations`、`/insights`、`/insights/activity`、
+  `/insights/skills`、`/probe`、`/seen`、`/servers`、`/servers/remove`、`/servers/update`、
+  `/sse/retry`、`/upgrade`、`/usage`。
+
+### Changed
+
+- 文档同步：README ×2 / COMPATIBILITY / TODO §2.1+§7 / `docs/chat-ui-proposal.md` 与
+  `opencode_progress` 工具描述改为「仅工具面提供 / 已在 2.1.0 裁剪」；TODO §2.1 标注
+  「已执行（2026-12-01）」。
+
 ## 2.0.0 (2026-12-01) — [breaking] 删除阻塞派发链路
 
 ### Removed（breaking）
