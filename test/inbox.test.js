@@ -9,7 +9,7 @@ import http from 'node:http'
 
 import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
-import { cancelInbox, describeInboxItem, inboxVersionHint, listInbox, updateInboxDelivery } from '../lib/inbox.js'
+import { cancelInbox, describeInboxItem, inboxCompatibilityHint, inboxVersionHint, listInbox, updateInboxDelivery } from '../lib/inbox.js'
 import { buildPrompt } from '../lib/delegate.js'
 
 const ITEM = { id: 'inbox_1', sessionID: 'ses_1', time: { created: 1 }, type: 'user', payload: { text: 'queue this' }, delivery: 'steer' }
@@ -121,6 +121,7 @@ test('buildPrompt carries delivery and resume into the prompt body', async funct
 })
 
 test('inboxVersionHint names the 2.0–2.3 gap and stays silent for known/newer versions', () => {
+  assert.match(inboxVersionHint('2.3'), /requires OpenCode >= 2\.4/)
   assert.match(inboxVersionHint('2.3.1'), /requires OpenCode >= 2\.4/)
   assert.match(inboxVersionHint('2.0.0'), /requires OpenCode >= 2\.4/)
   assert.equal(inboxVersionHint('2.4.0'), null)
@@ -130,4 +131,33 @@ test('inboxVersionHint names the 2.0–2.3 gap and stays silent for known/newer 
   assert.equal(inboxVersionHint('1.18.10'), null)
   assert.equal(inboxVersionHint(''), null)
   assert.equal(inboxVersionHint(undefined), null)
+})
+
+test('inboxCompatibilityHint probes an unprobed server and hints on a real 2.3 answer', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url !== undefined && request.url.indexOf('/api/info') === 0) return reply(response, 200, { version: '2.3.1' })
+    return reply(response, 404, { _tag: 'NotFoundError' })
+  })
+  try {
+    const server = normalizeServers([{ id: 'old', url: fake.url, password: 'secret' }])[0]
+    const hint = await inboxCompatibilityHint(server)
+    assert.match(hint, /requires OpenCode >= 2\.4/)
+    assert.match(hint, /server old/, 'the hint names the server')
+    assert.equal(server.versionProbe.reason, 'probe-ok')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a failed probe (404) is never reported as an old OpenCode version', async function () {
+  const fake = await startServer(function (request, response) {
+    return reply(response, 404, { _tag: 'NotFoundError' })
+  })
+  try {
+    const server = normalizeServers([{ id: 'bad', url: fake.url, password: 'secret' }])[0]
+    // /api/info 404 says "wrong url / proxy / still starting", not "2.3".
+    assert.equal(await inboxCompatibilityHint(server), null)
+  } finally {
+    await fake.close()
+  }
 })

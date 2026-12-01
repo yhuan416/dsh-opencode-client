@@ -6,8 +6,9 @@
   `queue` 等当前工作结束；服务端默认 steer），新工具 `opencode_inbox`（`action=list|steer|queue|cancel`）
   走原生 `session.inbox.{list,update,cancel}`；`lib/delegate.js` 的 prompt body 支持 `delivery`
   与 `resume`（`resume:false` 只入 inbox、不启动 agent；`resume` 暂为 helper 能力，未暴露成工具参数）。
-  **需要 OpenCode ≥ 2.4**：2.0–2.3 上调用返回明确的 `requires OpenCode >= 2.4` 提示（含探测到的版本 /
-  404 说明），不是裸 404；COMPATIBILITY 表同步。
+  **需要 OpenCode ≥ 2.4**：以探测到的版本为准，2.0–2.3 上 `opencode_inbox` 打请求前返回明确的
+  `requires OpenCode >= 2.4` 提示（含 server id 与版本）；探测失败（错误 URL / 代理 404 / 仍在启动）
+  不会被误报成版本过低。`prompt` 的 `delivery` 字段在 <2.4 不保证生效；COMPATIBILITY 表同步。
 
 ## 1.4.2 (2026-12-01) — [tools/sessions/client] 工具契约、会话收口、看板台账
 
