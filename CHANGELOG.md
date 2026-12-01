@@ -2,9 +2,10 @@
 
 修复 2.1.0 review（`TODO.md` §8）留下的 11 条 P3，并处理 PR #125 两轮 review（deepseek 1 个
 阻塞 + 建议批：wait 锁覆盖 `prepareTurn`、completion 基线改远端对远端、`prepareTurn` 顺序、
-锁释放兜底、单飞/台账守卫作用域、看板骨架、`/usage` stale 行高；grok 复核：completion 过滤方向
+锁释放兜底、单飞/台账守卫作用域、看板骨架、`/usage` stale 行高；grok r1：completion 过滤方向
 与缺失时间戳、台账 loading 占位、pre-abort unhandled rejection、lastParseError 过期、retry 在飞
-时被吞、markSeen 缺 serverId 等）。
+时被吞、markSeen 缺 serverId 等；grok r2：首帧骨架与「/board 已到、台账未到」帧必须同一套高度
+（同一 `ledgerSkeletonBody(min(remembered,5))`，不写死 5 行））。
 无工具/路由增删，`opencode_*` 与 15 条宿主路由形状不变。无 defer 项：11 条全部落地。
 
 ### 行为变化（patch 内收紧，需知会）
@@ -42,14 +43,18 @@
   `normalizeEvent` 保留原始 `created`（缺失为 undefined），`subscribeIdle` 第三参只带
   `{ at: created }`（删掉无用的 `id`/`wireType`）。`waitAssistant` 的 `staleCompletion()` 采用
   **宁可丢、交给 poll** 的方向：① 无 wire `created` → 丢弃（`Date.now()` 兜底会让迟到事件冒充
-  新事件）；② `created <= baseline.createdAt` → 上一轮事件；③ `created < waitStartedAt`（本地
-  墙钟）→ 上一轮/时钟可疑，同样丢弃。只有三条都排除才直接 `finish`，否则转 idle-message id
-  基线的轮询结算。这修掉了 grok 指出的旧窗口问题（旧 `at < waitStartedAt - 5s` 会接受
+  新事件）；② `created <= baseline.createdAt` → 上一轮事件（**真正同源判据**：与上一条 idle
+  同一台远端时钟）；③ `created < waitStartedAt`（本地墙钟，**启发式**兜底：远端时钟落后本地或
+  事件在 wait 前到达时宁可丢）。只有三条都排除才直接 `finish`，否则转 idle-message id 基线的
+  轮询结算。**代价**：远端时钟落后本地时，完成事件会被丢弃并改由 poll 结算（通常 +0.3–1.5s
+  延迟），这是有意的设计取舍，而不是错误。这修掉了 grok 指出的旧窗口问题（旧 `at < waitStartedAt - 5s` 会接受
   `[waitStartedAt-5s, waitStartedAt)` 内迟到的 `failed`/`interrupted`）。**限制**：上游
   `session.execution.*` 协议不带 turn/message id，时间基线只能降低、不能完全消除误结算窗口
   （多客户端同时驱动同一 session 等极端场景）；被丢弃的事件一律由 poll 兜底，因此「丢弃」只会
   增加延迟，不会错结算。补「wait 前 1s 的 failed 丢弃且不 finish」「baseline 前事件丢弃」
-  「无 created 丢弃」「本轮 failed 仍结算」四条用例。
+  「无 created 丢弃」「本轮 failed 仍结算」四条用例，外加「远端钟慢 2s → 事件被丢弃、由 id
+  轮询结算」的延迟代价用例，以及「远端钟超前：`at > waitStartedAt` 但 `at <= baseline.createdAt`
+  → 只能由 baseline 规则拒绝、poll 结算成功」的隔离用例。
 - **single-flight 合并 per-caller signal**（`lib/sessions.js`）：`collectServer` / `collectStats` 的
   共享请求改用自己的 `AbortController`，调用方 signal 通过 `joinInflight` 各自竞速：一个调用方
   abort 只结束它自己的 promise，其他并发调用方继续拿到同一份结果；按 refcount，**最后一个**
@@ -69,8 +74,11 @@
 - **看板骨架/加载态为委派台账预留高度**（`lib/client.js`）：首帧 `boardSkeleton` 增加两档
   `boardDelegationSkeleton`（冷访问/空台账按「空态一行」，之后按上次 `/delegations` 记住的折叠
   行数 ≤5）；并修 `/board` 已到、`/delegations` 未到的那一帧——`boardDelegationSection` 在
-  `state.value === null` 且未失败时也渲染同高 **5 行骨架**（真实行统一 18px 行高/4px 间距），
-  12s 台账落地不再顶动下方分区。补首帧两档 + 「board 已到、ledger 未到」帧断言。
+  `state.value === null` 且未失败时调用**与首帧完全相同的** `ledgerSkeletonBody(Math.min(readLedgerRows(),
+  LEDGER_COLLAPSED_ROWS))`，不再写死 5 行；真实行统一 18px 行高/行距/overflow，header 高度与骨架
+  统一 20px（刷新按钮 minHeight 不再造成几像素差）。无委派进程两帧都是 17px 一行空态，不会出现
+  17 → 106 → 17 的顶动。补：冷访问落地帧空态一行、记住 3 行时落地帧 3 行、以及同一 remembered
+  下首帧与落地帧行数/`minHeight` 一致三条断言。
 - **同 session 并发委派拒绝而不是重复计费**（`lib/session-run.js`、`lib/provider.js`、
   `lib/ledger.js` + 工具描述）：台账按「会话 attach→settle 的 usage 差值」记账，同会话两个重叠
   run 会各自领走整段差值；`trackRun` 现在对已在飞的同 session 抛 `opencode.session_busy` 可读
@@ -78,7 +86,9 @@
   `opencode_prompt` / `opencode_delegations` 的描述写明「一个 session 同时只允许一个 live/awaited
   run」。provider 侧被该守卫拒绝的 start 不再留下 error 台账行（`ledger.discard`；provider 每次
   委派新建 session，守卫是防回归检查，且 OpenCode 2 无 session-delete 端点，刚创建的空会话无法
-  回收——已注释说明）。补同 session 拒绝 / 跨 server 不误拒 / 被拒 start 无台账行三条用例。
+  回收——已注释说明）。**共享 run 表键改为 `server.id\0session`（`runKey`）**，SSE 与
+  `interactions.js` 的查表同步更新，跨 server 同 id 的两个 run 都保持可寻址、不会拿到另一台
+  server 的 directory/agent。补同 session 拒绝 / 跨 server 不误拒 / 被拒 start 无台账行三条用例。
 - **看板次级请求不再静默失败**（`lib/client.js`）：`/usage`（7 天）、`/insights`、
   `/insights/skills`、`/insights/activity`、`/upgrade` 去掉 `.catch(function () {})`。无数据时对应
   面板显示失败态 + 「重试」（复用 `asyncSlot` 错误行；活跃度用同尺寸失败卡），已有数据时失败
@@ -86,10 +96,13 @@
   `/usage` 的「已有数据但刷新失败」放进卡片已预留的 16px 单行槽（不再撑高 34px 用量行）。
   **修了 grok 指出的重试吞并 bug**：`schedulerSoon` 对正在 running 的任务只改 `nextAt`，而
   `schedulerTick` 会跳过 running 任务 → 在飞时点重试会丢失；现在直接置 `pending`，
-  `schedulerFinish` 在本次请求结束后立即补跑。补 client-render 断言（失败分支直接渲染、重试
-  回调、stale 单行槽、以及「schedulerSoon 连续两次 → 第二次在首个请求 settle 后执行的 fetch
-  行为」）。另外 `markSeen` 对缺失/空 `serverId` 直接跳过（否则 JSON 会丢字段、多机 host 回
-  400），补用例。
+  `schedulerFinish` 在本次请求结束后立即补跑。收口一次性边界：`schedulerEvery` 重注册/stop 时
+  把旧 task 标记 `disposed`，其 in-flight finish 不再执行旧闭包或消费 pending；开始一次 run 时
+  清空 pending（heavy 被占用时保留 pending，等真正开跑再消费），避免一次重试跑两遍；`finish`
+  补跑前还校验任务仍在 `SCHEDULER.tasks` 中（被 effect cleanup/换 key 摘除的旧任务即使没走 stop
+  也不会在卸载后 setState）。补 client-render 断言（失败分支直接渲染、重试回调、stale 单行槽、
+  「schedulerSoon 连续两次 → 第二次在首个请求 settle 后执行」、重注册/stop 的 disposed 边界）。另外 `markSeen` 对缺失/空
+  `serverId` 直接跳过（否则 JSON 会丢字段、多机 host 回 400），补用例。
 - **SSE `parseFailures` 改为滑动窗口并暴露到健康行**（`lib/sse.js` + `lib/routes.js` +
   `lib/tools.js`）：计数改为 10 分钟窗口（`parseFailureTimes` / `recentParseFailures()`），长时间
   健康后自然过期，不再把偶发坏帧攒成生命周期总数；窗口内仍达到 `maxAttempts` 才 `gave-up`，
@@ -100,7 +113,7 @@
 
 ### Tests
 
-- `npm run check`：`check.mjs` + `check-manifest.mjs` + **417** 个 node test 全绿（仍为
+- `npm run check`：`check.mjs` + `check-manifest.mjs` + **423** 个 node test 全绿（仍为
   `--test-concurrency=1`）。
 - 真机（e5 / n100，OpenCode 2.4.2）：
   - `scripts/e2e-live.mjs` 两台各 **11/11** 步通过（probe、read surface、delegate、schema、

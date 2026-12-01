@@ -128,6 +128,36 @@ test('a failed event created before the baseline idle is dropped too', async fun
   assert.equal(outcome.text, 'DONE')
 })
 
+test('a completion event from a remote clock 2s behind is dropped, and the poll settles instead', async function () {
+  // If the remote clock lags the local one, a genuinely current event can still
+  // carry `created < waitStartedAt`. That is the heuristic guard: drop it and
+  // settle through the id-baselined poll. The delay is the designed cost; the
+  // real same-clock criterion is `baseline.createdAt`.
+  const now = Date.now()
+  const outcome = await runWith('failed', function (server, sessionId, listener) {
+    const timer = setTimeout(function () {
+      listener('failed', { error: { message: 'remote clock 2s behind' } }, { at: now - 2000 })
+    }, 10)
+    return function () { clearTimeout(timer) }
+  }, { id: 'idle_0', createdAt: now - 60000 })
+  assert.equal(outcome.text, 'DONE', 'dropping only defers to the poll, it does not fail the turn')
+})
+
+test('a late event that is newer than the local wait start but not newer than the baseline is dropped', async function () {
+  // Remote clock running ahead: the stale event's `created` is still in the
+  // future relative to the local `waitStartedAt`, so only the same-clock
+  // `created <= baseline.createdAt` rule can reject it. This is the test that
+  // fails if that rule is removed (the poll then settles the current turn).
+  const now = Date.now()
+  const outcome = await runWith('failed', function (server, sessionId, listener) {
+    const timer = setTimeout(function () {
+      listener('failed', { error: { message: 'previous turn, remote clock ahead' } }, { at: now + 5000 })
+    }, 10)
+    return function () { clearTimeout(timer) }
+  }, { id: 'idle_0', createdAt: now + 60000 })
+  assert.equal(outcome.text, 'DONE', 'an event created before the baseline is stale even when it looks recent locally')
+})
+
 test('a completion event without a wire timestamp is dropped (poll settles)', async function () {
   const outcome = await runWith('failed', function (server, sessionId, listener) {
     const timer = setTimeout(function () {

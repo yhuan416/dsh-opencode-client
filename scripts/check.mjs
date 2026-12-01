@@ -250,6 +250,9 @@ assert.match(routesSource, /code: 'retrying'/)
 assert.match(clientSource, /payload\.code === "retrying"/)
 const sessionsSource = readFileSync(new URL('../lib/sessions.js', import.meta.url), 'utf8')
 assert.match(sessionsSource, /statsInflight/)
+// Per-caller signal + refcount single-flight: only the last waiter aborts the
+// shared request. Behavior is covered by test/cancellation.test.js.
+assert.match(sessionsSource, /entry\.controller\.abort\(\)/)
 // `client.session.stats` is deprecated upstream (removed in the next minor);
 // also catch the quoted/bracket spellings of the same call.
 const deprecatedStatsCall = /client(?:\s*\.\s*session\s*\.\s*stats|\[\s*['"]session['"]\s*\]\s*\.\s*stats|\s*\.\s*session\s*\[\s*['"]stats['"]\s*\]|\[\s*['"]session['"]\s*\]\s*\[\s*['"]stats['"]\s*\])\s*\(/
@@ -308,6 +311,8 @@ assert.match(toolsSource, /function resolveFilter\(tool, rawId\)/)
 assert.doesNotMatch(toolsSource, /\|\| defaultServer/)
 assert.match(toolsSource, /required: true,/)
 assert.ok((toolsSource.match(/required: true,/g) || []).length >= 19, 'mandatory tool params must be required in the schema')
+// opencode_board filters before partitioning (behavior in test/tool-contract.test.js).
+assert.match(toolsSource, /serverId: wanted/)
 // 2.0 removed the blocking path for good: neither the tool nor the route may
 // come back without a deliberate breaking release.
 assert.doesNotMatch(toolsSource, /name: 'opencode_subagent'/)

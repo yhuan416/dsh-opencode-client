@@ -6,6 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic, createProvider } from '../lib/provider.js'
+import { runKey } from '../lib/session-run.js'
 import { extractAssistant } from '../lib/delegate.js'
 import { createLedger } from '../lib/ledger.js'
 import { normalizeServers } from '../lib/config.js'
@@ -87,7 +88,7 @@ test('a start rejected by the duplicate-run guard leaves no failed ledger row', 
   // Another live run already owns this session id on this server: the guard
   // rejects the new start. It never became a run, so the ledger must not record
   // a misleading failed row.
-  const activeRuns = new Map([['ses_prov_busy', { serverId: 'busy', directory: '/tmp' }]])
+  const activeRuns = new Map([[runKey({ id: 'busy' }, 'ses_prov_busy'), { serverId: 'busy', directory: '/tmp' }]])
   const provider = createProvider(servers[0], { pathMap: [], ledger: ledger, activeRuns: activeRuns })
   await assert.rejects(provider.start({ prompt: [{ type: 'text', text: 'dup' }], label: 'dup' }), /already has a run in flight/)
   assert.equal(ledger.list().rows.length, 0, 'a rejected duplicate start is not a failed delegation')

@@ -190,11 +190,12 @@ test('the board skeleton remembers the collapsed delegation ledger row count', (
   assert.doesNotMatch(flat, /sk-del-empty/)
 })
 
-test('the ledger section reserves its collapsed height while /delegations is still loading', () => {
+test('the ledger loading body matches the remembered shape while /delegations is still loading', () => {
   const { registered, React, exports } = loadClient()
   const now = Date.now()
-  // /board has landed, the ledger poll has not: this is the frame where the old
-  // one-line "读取委派台账…" body made the 12s payload push sections down.
+  // /board has landed, the ledger poll has not. No remembered rows (a process
+  // that never delegated) must reserve the one-line empty state, not five rows
+  // that later collapse.
   exports.__test.boardWatch.publish({
     value: {
       at: now,
@@ -209,8 +210,53 @@ test('the ledger section reserves its collapsed height while /delegations is sti
     React.reset()
     const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
     assert.match(flat, /委派台账/)
-    assert.equal((flat.match(/sk-ledger-\d/g) || []).length, 5, 'five placeholder rows keep the block height stable')
+    assert.match(flat, /sk-ledger-empty/, 'loading reserves the empty-tier height when nothing was remembered')
+    assert.equal((flat.match(/sk-ledger-\d/g) || []).length, 0, 'no hardcoded five-row block')
     assert.doesNotMatch(flat, /读取委派台账…/)
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('the ledger loading body reserves the remembered row count', () => {
+  const { registered, React, exports } = loadClient({ 'dsh-opencode-ledger-rows': '3' })
+  const now = Date.now()
+  exports.__test.boardWatch.publish({
+    value: { at: now, servers: [], needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.equal((flat.match(/sk-ledger-\d/g) || []).length, 3, 'the remembered three rows are reserved while loading')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('the first-frame skeleton and the board-arrived/ledger-pending frame reserve the same height', () => {
+  const { registered, React, exports } = loadClient({ 'dsh-opencode-ledger-rows': '3' })
+  const now = Date.now()
+  // First frame: /board has not landed yet (boardSkeleton).
+  React.reset()
+  const skeletonFlat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+  assert.equal((skeletonFlat.match(/sk-del-\d/g) || []).length, 3, 'first frame reserves the remembered three rows')
+  // Landing frame: /board is here, /delegations is not. Same remembered tier.
+  exports.__test.boardWatch.publish({
+    value: { at: now, servers: [], needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const landingFlat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.equal((landingFlat.match(/sk-ledger-\d/g) || []).length, 3, 'landing frame reserves the same three rows')
+    // Body minHeight is identical (3 rows x 18px + 2 x 4px gap = 62px) in both.
+    assert.match(skeletonFlat, /"minHeight":"62px"/)
+    assert.match(landingFlat, /"minHeight":"62px"/)
+    // Header height is shared too (20px) so the refresh button cannot shift it.
+    assert.match(skeletonFlat, /"height":"20px"/)
   } finally {
     exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
   }
@@ -247,6 +293,47 @@ test('a scheduled retry re-runs the request function via schedulerSoon, even whi
   // resolves, so this stays timer-free).
   for (let i = 0; i < 10; i += 1) await Promise.resolve()
   assert.equal(calls, 2, 'the pending retry runs after the in-flight request settles')
+})
+
+test('a scheduler task replaced while running never executes its stale closure again', async () => {
+  const { exports } = loadClient()
+  let oldCalls = 0
+  let release
+  exports.__test.schedulerEvery('replace-probe', {
+    intervalMs: 3600000,
+    run: function () { oldCalls += 1; return new Promise(function (resolve) { release = resolve }) },
+  })
+  exports.__test.schedulerSoon('replace-probe')
+  assert.equal(oldCalls, 1)
+  // Queue a retry on the old task, then replace the key while it is in flight.
+  exports.__test.schedulerSoon('replace-probe')
+  let newCalls = 0
+  exports.__test.schedulerEvery('replace-probe', {
+    intervalMs: 3600000,
+    delayMs: 3600000,
+    run: function () { newCalls += 1; return Promise.resolve() },
+  })
+  release()
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(oldCalls, 1, 'the disposed task did not run its stale closure')
+  exports.__test.schedulerSoon('replace-probe')
+  assert.equal(newCalls, 1, 'the replacement task is the one that runs')
+})
+
+test('a stopped scheduler task drops a queued retry instead of running after settle', async () => {
+  const { exports } = loadClient()
+  let calls = 0
+  let release
+  const stop = exports.__test.schedulerEvery('stop-probe', {
+    intervalMs: 3600000,
+    run: function () { calls += 1; return new Promise(function (resolve) { release = resolve }) },
+  })
+  exports.__test.schedulerSoon('stop-probe')
+  exports.__test.schedulerSoon('stop-probe')
+  stop()
+  release()
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(calls, 1, 'the queued retry on a stopped task is dropped')
 })
 
 test('a failed /usage renders a failure state with a working retry on the server card', () => {

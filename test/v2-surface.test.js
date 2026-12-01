@@ -20,7 +20,7 @@ import {
 } from '../lib/catalog.js'
 import { gitStatus, gitDiff, readRemoteFile, findFiles, findText, runShell } from '../lib/workspace.js'
 import { forkSession, summarize, sessionChildren, initSession } from '../lib/manage.js'
-import { ensureSession, sendSessionMessage, prepareTurn, modelRef, trackRun } from '../lib/session-run.js'
+import { ensureSession, sendSessionMessage, prepareTurn, modelRef, trackRun, runKey } from '../lib/session-run.js'
 import { buildPrompt, captureTurnBaseline, extractAssistant, v2PromptBody, asyncPrompt, waitAssistant } from '../lib/delegate.js'
 import { createInteractions, questionPolicyOf } from '../lib/interactions.js'
 
@@ -473,7 +473,7 @@ test('v2 interactions: permission decisions and typed form answers', async funct
     const interactions = createInteractions({
       permissionMode: 'ask',
       questionPolicy: 'reject',
-      activeRuns: new Map([['ses_1', { agent: 'lead', directory: '/work' }]]),
+      activeRuns: new Map([[runKey({ id: 'v2' }, 'ses_1'), { agent: 'lead', directory: '/work' }]]),
       getUserQuestions: function () {
         return {
           ask: function (request) {
@@ -1001,14 +1001,14 @@ test('a second live run on one session is rejected instead of double-counting it
   const activeRuns = new Map()
   const server = { id: 'v2' }
   const first = trackRun(server, 'ses_busy', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
-  assert.equal(activeRuns.has('ses_busy'), true)
+  assert.equal(activeRuns.has(runKey(server, 'ses_busy')), true)
   assert.throws(function () {
     trackRun(server, 'ses_busy', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
   }, /already has a run in flight/, 'overlapping runs would each book the same session delta')
   // A different session is unaffected, and the slot frees after settle.
   const other = trackRun(server, 'ses_other', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
   first()
-  assert.equal(activeRuns.has('ses_busy'), false)
+  assert.equal(activeRuns.has(runKey(server, 'ses_busy')), false)
   const again = trackRun(server, 'ses_busy', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
   other()
   again()
@@ -1022,9 +1022,10 @@ test('the live-run guard is server-scoped: the same session id on another server
   const second = trackRun(e5, 'ses_same', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
   // The first settle must not untrack the second server's run.
   first()
-  assert.equal(activeRuns.get('ses_same').serverId, 'e5', 'the newer entry survives the older settle')
+  assert.equal(activeRuns.get(runKey(e5, 'ses_same')).serverId, 'e5', 'per-server keys keep both runs addressable')
   second()
-  assert.equal(activeRuns.has('ses_same'), false)
+  assert.equal(activeRuns.has(runKey(n100, 'ses_same')), false)
+  assert.equal(activeRuns.has(runKey(e5, 'ses_same')), false)
 })
 
 test('v2 sessions: abort marks are scoped to the wait that started after them', function () {
