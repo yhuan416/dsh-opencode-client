@@ -17,7 +17,20 @@ write; tool count 28 → 29 (`@opencode/client` declared errors also keep `openc
 SDK errors, not JS/DOM names — and `status` when available, which is what makes the context tool's
 404 mapping explicit; HTTP status is not repeated in the message).
 
-**Current release: `2.1.2`** (2026-12-01, annotated tag `v2.1.2`): **delegated/waiting runs are
+**Current release: `2.2.0`** (2026-12-01, annotated tag `v2.2.0`): **thin, read-only additions.** New
+tool `opencode_session_context` summarizes a session's context without returning message bodies
+(message counts by type, token totals as per-message consumption with a `window:` line for the last
+assistant's input+cache.read, cost, time span, newest message ids). `opencode_prompt` with
+`delivery=steer|queue` and `wait=false` now returns the server's `inboxId` so a follow-up
+`opencode_inbox(action=steer|queue|cancel, id=…)` needs no list round-trip; `wait=true` is unchanged.
+The SDK transport now preserves the declared error name (`SessionNotFoundError`, `UnauthorizedError`,
+…) for diagnostics and extracts HTTP status from `cause.status`, so 404/401 tool messages are specific;
+ledger `errorName` may therefore show the declared SDK name instead of `OpenCodeError`, while `code`
+classification is unchanged. `session.context` requires OpenCode >= 2.4 and is gated before any request.
+Tool count is 29. No remote write operations are added; revert/worktree/change-approval remain deferred
+(see TODO §1.4). `2.1.2` added delegated/wait completion auto-seen.
+
+**2.1.2** (2026-12-01, annotated tag `v2.1.2`): **delegated/waiting runs are
 auto-marked read.** When a run that dsh consumed finishes with `completed`, the plugin now pushes the
 remote read marker (`session.view`) with the idle watermark captured for that turn, so delegated and
 `wait=true` results no longer pile up in "finished, not looked at". Only `completed` is marked:

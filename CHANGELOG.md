@@ -1,4 +1,4 @@
-## 2.2.0 (unreleased) — [delegate] 薄接入：只读上下文占用 + prompt 返回 inbox id
+## 2.2.0 (2026-12-01) — [delegate] 薄接入：只读上下文占用 + prompt 返回 inbox id
 
 2.2.0 只做两项「薄接入」（只读 / 元数据），不接管远端会话内部：`opencode_session_context`
 读模型实际上下文占用；`opencode_prompt` 的 fire-and-forget 结果直接带新消息的 inbox id，把
