@@ -497,9 +497,13 @@ session-run lifecycle (`lib/session-run.js`): same session creation, interaction
 tracking, async prompt + SSE completion wait and abort handling. Native subagent sessions are
 titled `dsh subagent: <label> · <task excerpt>` so they are identifiable in the plugin page (which now
 also shows session ids and the active tool of running servers). The provider reports
-`stopReason` faithfully — `finish=length` becomes `max-tokens`, `content-filter` becomes
-`refusal` and `error` stays `error` (with the remote error identity in the diagnostic), so dsh's settlement notice says "ran out of room" / "declined the task" instead of a
-generic completion. With multiple servers, `opencode-auto` routes each child (see above).
+`stopReason` faithfully — only an explicit normal finish (`stop` / `tool-calls`) settles as
+`completed`; `finish=length` becomes `max-tokens`, `content-filter` / `safety` become `refusal`,
+`error`/`unknown`/missing stay `error` (with the remote error identity in the diagnostic; a
+successful adapter turn that only reports `rawFinish` is normalized first). dsh's settlement
+notice therefore says "ran out of room" / "declined the task" instead of a generic completion, and
+an intercepted/unknown turn is never mistaken for a completed one (so its unread dot stays). With
+multiple servers, `opencode-auto` routes each child (see above).
 
 ## Documentation
 

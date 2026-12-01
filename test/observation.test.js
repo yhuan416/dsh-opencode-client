@@ -323,3 +323,40 @@ test('a never-viewed session still warns (no `viewed` marker exists yet)', funct
   assert.equal(observation.board().unseen.length, 0)
   assert.equal(observation.board().idle.length, 1)
 })
+
+test('local markSeen carries the idle watermark: a newer turn is not cleared', function () {
+  const c = clock()
+  const observation = createObservation({ now: c.now })
+  const arm = function (idleAt) {
+    // Drive the real running→idle edge so `sawFinish` (and the unseen row) arms.
+    observation.observeIdentity('server-b', { id: 'ses_wm', busyAt: idleAt - 500, idleAt: idleAt, viewedAt: undefined })
+    observation.observeRunning('server-b', new Set(['ses_wm']), true)
+    observation.observeRunning('server-b', new Set(), true)
+    assert.equal(observation.board().unseen.length, 1, 'row armed at idle ' + idleAt)
+  }
+
+  // The consumed turn's own watermark clears its row.
+  arm(2000)
+  assert.equal(observation.markSeen('server-b', 'ses_wm', 2000), true)
+  assert.equal(observation.board().unseen.length, 0)
+
+  // A stale watermark (the wait settled turn A, but the board already observed
+  // turn B's newer idle) must not clear the newer turn's local unread flag.
+  arm(3000)
+  assert.equal(observation.markSeen('server-b', 'ses_wm', 2000), false, 'idleAt > watermark means the row advanced')
+  assert.equal(observation.board().unseen.length, 1, 'the newer turn stays visible')
+
+  // Once the board has the matching (or a still older) idle, the same marker clears.
+  observation.observeIdentity('server-b', { id: 'ses_wm', busyAt: 2450, idleAt: 2500, viewedAt: undefined })
+  assert.equal(observation.markSeen('server-b', 'ses_wm', 2500), true)
+  assert.equal(observation.board().unseen.length, 0)
+
+  // `/seen` calls markSeen without a watermark and keeps the legacy session-level
+  // clear (a remote read marker was just written for whatever the row shows).
+  observation.observeIdentity('server-b', { id: 'ses_wm', busyAt: 2950, idleAt: 3000, viewedAt: undefined })
+  observation.observeRunning('server-b', new Set(['ses_wm']), true)
+  observation.observeRunning('server-b', new Set(), true)
+  assert.equal(observation.board().unseen.length, 1)
+  assert.equal(observation.markSeen('server-b', 'ses_wm'), true)
+  assert.equal(observation.board().unseen.length, 0)
+})

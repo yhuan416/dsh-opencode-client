@@ -237,7 +237,8 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地
-  `observation.markSeen` 仅在拿到有效 idle 水位时调用。无工具/路由/配置形状变化，无 defer 项。
+  `observation.markSeen` 改水位语义（行已前进到更新 idle 时不清）；冻结后的失败事件/assistant
+  读取也都绑定选中水位。无工具/路由/配置形状变化，无 defer 项。
   逐条改法与测试见 CHANGELOG `2.2.1`
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
@@ -261,7 +262,10 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
       ④ 本地 `observation.markSeen` 是 session 级 `sawFinish`、非水位语义，异步 settle 在锁释放后调用，
       极端情况下会清掉更新一轮的本地未读（远端 marker 仍安全）。
       （2.2.1 / 2026-12-02 已修复：水位选中即冻结并停掉后续 poll；finish 改白名单
-      `stop`/`tool-calls` 并收 `safety`；同步 `finish()` 复用同一白名单；本地 `markSeen` 仅在拿到
-      有效水位时调用。逐条改法与新增用例见 CHANGELOG `## 2.2.1`，无 defer 项。）
+      `stop`/`tool-calls` 并收 `safety`；同步 `finish()` 复用同一白名单；本地 `markSeen` 改为
+      水位语义——`observation.markSeen(serverId, sessionId, idleWatermark)` 仅在该行
+      `idleAt <= 水位`（未前进）时清，锁释放后新轮不会被旧 marker 清掉，无水位则完全跳过；
+      冻结后的后续失败事件按水位忽略、assistant 读取按选中水位过滤。逐条改法与新增用例见
+      CHANGELOG `## 2.2.1`，无 defer 项。）
 
 （2.1.1 / 2026-12-01 已全部修复，11 条逐条改法与测试见 CHANGELOG `## 2.1.1`，无 defer 项。）

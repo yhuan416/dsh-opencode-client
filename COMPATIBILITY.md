@@ -392,9 +392,11 @@ Covered by the 1.x compatibility promise:
   marks what dsh consumed and a later turn stays unread; the helper never re-reads the session's
   current idle. The async provider also drops the cached listing (and clears the local observation
   row when the host provides one) so the run leaves the board's "finished, not looked at" section
-  instead of waiting for a manual `/seen`. Failed / aborted / `max-tokens` / `refusal` runs are
-  deliberately left unread (the sync hook also skips `length` / `content-filter` / `error`
-  finishes), and a server's `autoSeenDelegations: false` restores the previous "everything stays
+  instead of waiting for a manual `/seen`. Only an explicit normal completion is marked read
+  (whitelist: `finish=stop` / `tool-calls`); failed / aborted / `max-tokens` / `refusal`
+  (`length` / `content-filter` / `safety`) / `error` / `unknown` / missing-finish runs are
+  deliberately left unread (the sync hook uses the same whitelist), and a server's
+  `autoSeenDelegations: false` restores the previous "everything stays
   unread" behaviour for **both** paths (the view write is skipped). Config note:
   `servers/update` keeps the field, but `POST /servers` replaces the whole entry — **re-adding a
   server with the same id resets `autoSeenDelegations` to its `true` default**, so re-enter `false`

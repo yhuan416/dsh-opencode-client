@@ -196,11 +196,13 @@ test('a completion event created after the wait starts still settles the turn', 
   await assert.rejects(runWith('failed', subscriber, { id: 'idle_0', createdAt: Date.now() - 60000 }), /remote session failed/)
 })
 
-test('a failure while reading the selected turn does not mark it read', async function () {
-  // The wait selected the first new idle message, then `readLastAssistant` fails;
-  // the fallback outcome has no finish. That is not an explicit normal
-  // completion, so the shared hook must not push a read marker (the unread dot
-  // stays) — and the fallback must not crash on the missing finish either.
+test('a failure while reading the selected turn is reported as unreadable, not as a remote failure', async function () {
+  // The wait selected the first new idle message, then `readLastAssistant` fails.
+  // That is a local transport/read failure, not "the remote turn ended
+  // abnormally": the fallback carries a synthetic `finish: 'unreadable'` +
+  // `unreadable: true` (provider maps it to a distinct "assistant unreadable"
+  // diagnostic, never `finish=undefined`), and is not whitelisted, so no read
+  // marker is pushed (the unread dot stays).
   const WATERMARK = 1_760_000_003_000
   let viewBody
   const fake = await startServer(function (request, response) {
@@ -225,8 +227,109 @@ test('a failure while reading the selected turn does not mark it read', async fu
     const server = makeServer({ id: 'readfail', url: fake.url, password: 'secret', apiVersion: '2' })
     const outcome = await waitAssistant(server, 'ses_readfail', undefined, undefined, 5000, idleSubscriber('succeeded'), { id: 'idle_0', createdAt: 1 })
     assert.equal(outcome.text, '')
+    assert.equal(outcome.finish, 'unreadable', 'a read failure gets a distinguishable cause, not a missing finish')
+    assert.equal(outcome.unreadable, true)
+    assert.match(String(outcome.error !== undefined && outcome.error !== null ? outcome.error.message : ''), /assistant read failed/)
     // Give a wrongly-fired marker a bounded chance; the unread dot must stay.
     assert.equal(await waitFor(function () { return viewBody !== undefined }, 400), false, 'a turn with no verifiable finish is not marked read')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a true unknown finish stays distinguishable from an unreadable assistant', async function () {
+  // `finish: 'unknown'` is a real wire value (the remote turn ended in a way
+  // this client cannot classify); it must not be conflated with the local
+  // "could not fetch the assistant message" case above.
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: 1_760_000_004_000 } }] })
+      return
+    }
+    replyJson(response, 200, { data: [{ type: 'assistant', id: 'msg_unknown', finish: 'unknown', content: [{ type: 'text', text: 'hmm' }] }] })
+  })
+  try {
+    const server = makeServer({ id: 'unknownfinish', url: fake.url, password: 'secret', apiVersion: '2' })
+    const outcome = await waitAssistant(server, 'ses_unknown', undefined, undefined, 5000, idleSubscriber('succeeded'), { id: 'idle_0', createdAt: 1 })
+    assert.equal(outcome.finish, 'unknown')
+    assert.equal(outcome.unreadable, undefined, 'a remote unknown finish is not a read failure')
+    assert.equal(outcome.text, 'hmm')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a completion event arriving while the idle read is in flight is dropped (the read settles the turn)', async function () {
+  // `polling` is set while `readLastIdle` is in flight; a completion event in
+  // that window must not start a second read. The in-flight read still settles
+  // the turn, exactly once.
+  const WATERMARK = 1_760_000_005_000
+  let idleReads = 0
+  let viewBody
+  let listenerRef
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      idleReads += 1
+      // The request has arrived, so `polling` is true. Fire the completion event
+      // now and keep the response in flight so the event provably lands while the
+      // idle read is outstanding (no reliance on cross-timer scheduling).
+      if (idleReads === 1 && typeof listenerRef === 'function') listenerRef('succeeded', {}, { at: Date.now() + 1000 })
+      setTimeout(function () {
+        replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK } }] })
+      }, idleReads === 1 ? 150 : 0)
+      return
+    }
+    if (request.url.indexOf('/view') !== -1) {
+      let body = ''
+      request.on('data', function (chunk) { body += chunk })
+      request.on('end', function () {
+        viewBody = body
+        response.writeHead(204)
+        response.end()
+      })
+      return
+    }
+    replyJson(response, 200, { data: DONE_MESSAGE, cursor: { next: null } })
+  })
+  try {
+    const server = makeServer({ id: 'inflight', url: fake.url, password: 'secret', apiVersion: '2' })
+    const outcome = await waitAssistant(server, 'ses_inflight', undefined, undefined, 5000, function (srv, id, listener) {
+      listenerRef = listener
+      return function () {}
+    }, { id: 'idle_0', createdAt: 1 })
+    assert.equal(outcome.text, 'DONE')
+    assert.equal(idleReads, 1, 'the in-flight idle read settles the turn; the event does not start a second')
+    assert.equal(await waitFor(function () { return viewBody !== undefined }, 5000), true)
+    assert.deepEqual(JSON.parse(viewBody), { idle: WATERMARK })
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a slow assistant read past the wait deadline rejects as timeout', async function () {
+  // Once the idle is selected `poll()` is frozen, so only the assistant read can
+  // still settle. A hung read must honour the caller's `timeoutMs` instead of
+  // waiting for `ocCall`'s transport timeout (and must not settle "completed"
+  // after the deadline).
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: 1_760_000_006_000 } }] })
+      return
+    }
+    // The assistant read outlives the 500ms wait deadline.
+    setTimeout(function () { replyJson(response, 200, { data: DONE_MESSAGE, cursor: { next: null } }) }, 800)
+  })
+  try {
+    const server = makeServer({ id: 'slowread', url: fake.url, password: 'secret', apiVersion: '2' })
+    const started = Date.now()
+    await assert.rejects(
+      waitAssistant(server, 'ses_slowread', undefined, undefined, 500, idleSubscriber('succeeded'), { id: 'idle_0', createdAt: 1 }),
+      /timeout/,
+    )
+    assert.ok(Date.now() - started < 1500, 'the deadline is checked after the assistant read settles, not left to the transport timeout')
   } finally {
     await fake.close()
   }
@@ -245,6 +348,7 @@ test('a second completion event cannot replace the idle watermark a wait selecte
   let listenerRef
   let viewBody
   let observed
+  let secondEventFired = false
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
     if (request.url.indexOf('type=idle') !== -1) {
@@ -255,11 +359,6 @@ test('a second completion event cannot replace the idle watermark a wait selecte
         ? { id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK_1 } }
         : { id: 'idle_turn_2', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK_2 } }
       replyJson(response, 200, { data: [idle], cursor: { next: null } })
-      // Fire the completion event while the wait is still reading the assistant
-      // message (delayed below), i.e. after it selected `idle_turn_1`.
-      setTimeout(function () {
-        if (typeof listenerRef === 'function') listenerRef('succeeded', {}, { at: Date.now() + 1000 })
-      }, 60)
       return
     }
     if (request.url.indexOf('/view') !== -1) {
@@ -273,8 +372,13 @@ test('a second completion event cannot replace the idle watermark a wait selecte
       return
     }
     assistantReads += 1
-    // The first assistant read stays in flight long enough for the second
-    // completion event above to reach `poll()`.
+    // The assistant request is issued only *after* the idle selection froze, so
+    // firing the second completion event here is deterministic — no wall-clock
+    // race. The delayed reply keeps that read in flight while the event lands.
+    if (secondEventFired !== true && typeof listenerRef === 'function') {
+      secondEventFired = true
+      listenerRef('succeeded', {}, { at: Date.now() + 1000 })
+    }
     setTimeout(function () { replyJson(response, 200, { data: DONE_MESSAGE, cursor: { next: null } }) }, assistantReads === 1 ? 200 : 0)
   })
   try {
@@ -289,6 +393,79 @@ test('a second completion event cannot replace the idle watermark a wait selecte
     assert.equal(assistantReads, 1, 'no second assistant read after the selection froze')
     assert.equal(await waitFor(function () { return viewBody !== undefined }, 5000), true, 'the read marker was pushed')
     assert.deepEqual(JSON.parse(viewBody), { idle: WATERMARK_1 }, 'the marker never carries a later turn watermark')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a later turn failure event after the idle freeze does not reject the consumed turn', async function () {
+  // The wait froze turn A (readLastAssistant still in flight). A *later* turn
+  // finishing with `failed` must not reject the turn dsh already consumed: its
+  // wire `created` is after the frozen idle watermark. A failure created before
+  // that watermark would still belong to the selected turn.
+  const WATERMARK_1 = 1_760_000_007_000
+  let listenerRef
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK_1 } }] })
+      return
+    }
+    if (request.url.indexOf('/view') !== -1) {
+      response.writeHead(204)
+      response.end()
+      return
+    }
+    // Assistant request proves the selection froze; fire a future-turn failure
+    // while the read is in flight, then answer. The wire `created` is in the
+    // future relative to the local wait start so `staleCompletion` accepts it —
+    // only the frozen-watermark guard can reject it.
+    if (typeof listenerRef === 'function') listenerRef('failed', { error: { message: 'a later turn failed' } }, { at: Date.now() + 60000 })
+    setTimeout(function () { replyJson(response, 200, { data: DONE_MESSAGE, cursor: { next: null } }) }, 150)
+  })
+  try {
+    const server = makeServer({ id: 'latefail', url: fake.url, password: 'secret', apiVersion: '2' })
+    const outcome = await waitAssistant(server, 'ses_latefail', undefined, undefined, 5000, function (srv, id, listener) {
+      listenerRef = listener
+      return function () {}
+    }, { id: 'idle_0', createdAt: 1 })
+    assert.equal(outcome.text, 'DONE', 'the later turn failure is ignored; the frozen turn settles normally')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the assistant read is bounded to the frozen turn watermark', async function () {
+  // If a later turn's messages land before this wait's `readLastAssistant` is
+  // processed, the newest assistant message belongs to that later turn. The read
+  // must be bounded by the frozen idle watermark so the parent gets the answer
+  // dsh actually consumed.
+  const WATERMARK_1 = 1_760_000_008_000
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK_1 } }] })
+      return
+    }
+    if (request.url.indexOf('/view') !== -1) {
+      response.writeHead(204)
+      response.end()
+      return
+    }
+    // Newest first, as OpenCode 2 answers: the later turn's message is newer than
+    // the frozen watermark; the consumed turn's answer is older.
+    replyJson(response, 200, {
+      data: [
+        { type: 'assistant', id: 'msg_later', finish: 'stop', content: [{ type: 'text', text: 'LATER TURN' }], time: { created: WATERMARK_1 + 10_000 } },
+        { type: 'assistant', id: 'msg_consumed', finish: 'stop', content: [{ type: 'text', text: 'CONSUMED' }], time: { created: WATERMARK_1 - 10 } },
+      ],
+      cursor: { next: null },
+    })
+  })
+  try {
+    const server = makeServer({ id: 'bound', url: fake.url, password: 'secret', apiVersion: '2' })
+    const outcome = await waitAssistant(server, 'ses_bound', undefined, undefined, 5000, idleSubscriber('succeeded'), { id: 'idle_0', createdAt: 1 })
+    assert.equal(outcome.text, 'CONSUMED', 'the answer matches the consumed turn, not a later one')
   } finally {
     await fake.close()
   }

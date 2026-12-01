@@ -76,7 +76,7 @@
 | start | 复用 `lib/session-run.js`：`ensureSession`（v2 用 `location.directory` + agent/model）→ `prompt` → 等待 execution/idle 完成 |
 | id | 远端会话 id（`ses_...`） |
 | output | 最后一条 assistant 文本（v2 `content[]` 的 text parts）；请求带 `outputSchema` 且本地校验通过时同时返回 `structured`，不匹配则 `stopReason: error` + diagnostic |
-| stopReason | `completed` / `aborted` / `error` / `max-tokens`（finish=length）/ `refusal`（content-filter），diagnostic ≤4096B |
+| stopReason | `completed`（白名单：`stop`/`tool-calls`）/ `aborted` / `error` / `max-tokens`（finish=length）/ `refusal`（content-filter/safety），diagnostic ≤4096B |
 | dispose | 幂等：abort controller + 远端 `interrupt`，等待结算 |
 | 父 Agent 归属 | `activeRuns[agent]` 携带 `request.parent` → 审批卡/提问落到正确 dsh agent |
 | 工具行 | profile 里 `tool-opencode-server-a/server-b`，`maxDepth: provider-managed` |
@@ -102,21 +102,34 @@ seam 允许外部后端自行用"prompt 约束 + 本地校验"满足 schema：�
 - **workflow 的 `agent(prompt, {schema})` 需要它**：provider 广告 `outputSchema: true` 后，workflow 脚本就能要求远端子代理返回结构化 JSON（否则 start 前被 seam 拒绝）。
 代码点：`lib/provider.js`（start 前判定 + 结束解析校验）、`lib/structured.js`（校验器）。
 
-### 3.2 `stopReason` 保真：**已实现（0.3.0）**
+### 3.2 `stopReason` 保真：**已实现（0.3.0；2.2.1 收紧为白名单）**
 
-opencode v2 的 assistant 消息带 `finish: stop|length|tool-calls|content-filter|error|unknown`，可映射：
+opencode v2 的 assistant 消息带 `finish?: stop|length|tool-calls|content-filter|error|unknown`
+与 `rawFinish?: string`（2.4.2 起 `finish` 可选、`rawFinish` 保留 adapter 的原始原因）。映射是
+**白名单**——只有明确的正常完成才算 `completed`，其余轮次（含 unknown/缺失）一律非 completed，
+因此自动已读不会清掉它们的 unread：
 
-| opencode | dsh stopReason |
-|---|---|
-| `length` | `max-tokens` |
-| `content-filter` | `refusal` |
-| `error` / execution.failed | `error` |
-| 用户中断 | `aborted` |
-| 其它 | `completed` |
+| opencode | dsh stopReason | 标记已读 |
+|---|---|---|
+| `stop` / `tool-calls` | `completed` | 是 |
+| `length` | `max-tokens` | 否 |
+| `content-filter` / `safety` | `refusal` | 否 |
+| `error` / execution.failed | `error` | 否 |
+| `unknown`（或缺失且 `rawFinish` 不可识别） | `error`（诊断带 `finish=unknown` / `finish=raw:<值>`） | 否 |
+| 用户中断 | `aborted` | 否 |
+| assistant 读不到（本地传输/解析失败） | `error`（合成 `finish:'unreadable'`，诊断 `assistant unreadable: …`） | 否 |
 
-收益：dsh 工具层可以把 `max-tokens/refusal` 映射成更准确的 `isError` 与结算摘要。
-实现：`lib/delegate.js`（`extractAssistant` 保留 `finish`/`error`）、`lib/provider.js`（`stopReasonFor`），
-测试见 `test/provider.test.js`。
+`finish` 缺失时先按 `rawFinish` 归一化（`end_turn`/`stop_sequence`/`eos` → `stop`，
+`tool_use`/`tool_call`/`function_call` → `tool-calls`，`max_tokens` → `length`，
+`safety`/`recitation` → `content-filter`）；无法识别的 raw 才按 unknown 处理。显式 `finish`
+优先于 `rawFinish`。
+
+收益：dsh 工具层可以把 `max-tokens/refusal` 映射成更准确的 `isError` 与结算摘要；被拦截/未知
+结束不会被误标为已读。
+实现：`lib/delegate.js`（`extractAssistant` 保留 `finish`/`rawFinish`/`error`，`normalizeFinish`
+归一化，`isNormalFinish`/`isCompletedOutcome` 白名单，`unreadableAssistant` 兜底）、
+`lib/provider.js`（`stopReasonFor`、`turnDiagnostic`），测试见 `test/provider.test.js` /
+`test/completion.test.js`。
 
 ### 3.3 `agentOptions` / 模型选择：**有条件可做**
 
@@ -163,7 +176,7 @@ dsh 的 `interrupt(user|ancestor)` 最终走 `dispose`/`signal`；插件 `dispos
 
 | 优先级 | 内容 | 代码点 | 风险 |
 |---|---|---|---|
-| **P1（0.3.0，已完成）** | `stopReason` 保真映射（`finish=length→max-tokens`、`content-filter→refusal`、`error→error`） | `lib/delegate.js`、`lib/provider.js` | 低：纯本地映射 |
+| **P1（0.3.0，已完成；2.2.1 收紧为白名单，见 §3.2）** | `stopReason` 保真映射（`finish=length→max-tokens`、`content-filter/safety→refusal`、`error→error`，只有 `stop`/`tool-calls` 算 `completed`） | `lib/delegate.js`、`lib/provider.js` | 低：纯本地映射 |
 | **P2（1.4.0，已完成一半）** | ✅ `outputSchema: true` + 结构化校验（打通 workflow 的 `agent(...,{schema})`）；⬜ `subagentModelMap` + `agentOptions: true` + 工具行 `modelSelection: true`（打通 `agent(...,{provider,model})`）；`maxTokens` 明确拒绝 | `lib/config.js`、`lib/provider.js`、`lib/structured.js`、profile 配置 | 中：需维护映射；schema 不满足按 seam 语义返回 error |
 | **P3（0.3.0，已完成）** | `opencode-auto` 路由 provider：directory → sticky → least-busy → round-robin，start 失败换台；工具行 `opencode_delegate_auto` | `lib/routing.js`、`lib/provider.js`、`lib/index.js`、`test/routing.test.js` | 中：多 server 时默认开启；续聊不路由 |
 | **P2.5（配置级，无代码）** | 把 `workflow-ptc.provider` 切到 `opencode-<id>`（或 `opencode-auto`），让 workflow 编排跑在远端 opencode | profile patch（agent 工具组内嵌套条目） | 中高：远端并发/成本/延迟、cwd 映射需确认 |
