@@ -1,4 +1,4 @@
-## 1.5.0 (unreleased) — [inbox] steer / queue 投递
+## 1.5.0 (2026-12-01) — [inbox/client] steer / queue 投递 + 清理批次
 
 ### Added
 
