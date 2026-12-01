@@ -594,14 +594,15 @@ test('server-scoped routes resolve a server instead of throwing ReferenceError',
     observation: observation,
     board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return undefined } },
   })
-  // 16 handlers used to call an unbound `findServer`, so every one of them threw
-  // ReferenceError. Validation errors (400) prove the lookup now resolves.
-  const fork = routes.find(function (route) { return route.path === '/api/opencode-client/fork' })
-  const response = await fork.fetch({ url: '/api/opencode-client/fork', json: function () { return Promise.resolve({ server: 'server-a' }) } })
+  // Handlers used to call an unbound `findServer`, so every one of them threw
+  // ReferenceError. Validation errors (400) prove the lookup now resolves;
+  // `/seen` is the server-scoped POST route left after the 2.1.0 HTTP trim.
+  const seen = routes.find(function (route) { return route.path === '/api/opencode-client/seen' })
+  const response = await seen.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'server-a' }) } })
   assert.equal(response.status, 400)
   assert.match((await response.json()).error, /server and session required/)
   // An unknown id falls back to the default server rather than being rejected.
-  const other = await fork.fetch({ url: '/api/opencode-client/fork', json: function () { return Promise.resolve({ server: 'nope' }) } })
+  const other = await seen.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'nope' }) } })
   assert.equal(other.status, 400)
   assert.match((await other.json()).error, /server and session required/)
 })

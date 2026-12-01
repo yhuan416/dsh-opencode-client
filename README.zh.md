@@ -72,7 +72,7 @@ dsh web
 验证：
 
 1. **设置 → 插件 → OpenCode Client** 出现服务器 / 工作区 / 会话区块
-   （`GET /api/opencode-client/list` 能返回已配置的 servers）。
+   （`GET /api/opencode-client/board` 能返回已配置的 servers）。
 2. 让 agent 调用 **`opencode_sessions`** —— 能列出远端会话，说明到 `opencode serve` 的 HTTP
    链路端到端可用。
 3. 可选：把该 server 暴露为原生 subagent（`opencode_subagent_<server>`）——见
@@ -221,12 +221,16 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 
 - **服务配置** — `servers: [{ id, label?, url, password?, directory? }]`，可带每台 server 的默认
   `agent` 与 `model`。
-- **发现** — `GET /api/opencode-client/list`（健康状态、projects、按目录分组的 sessions；
-  目录取自 `location.directory`）。
-- **会话列表** — 工具 `opencode_sessions` + `GET /api/opencode-client/sessions`；每行在服务端提供时带
+- **发现** — `GET /api/opencode-client/list`（每台 server 的健康 / 版本、running 计数、当前工具，
+  以及按目录分组的 sessions；目录取自 `location.directory`）。`/list` 在 1.x 兼容承诺内，
+  保留到 3.0.0 再评估。
+- **看板工具** — 工具 `opencode_board`（needs-you / running / background / idle 分区，以及
+  `health:` 行：探测状态、事件流当前状态与最后错误）；Web 看板从
+  `GET /api/opencode-client/board` 读同一份数据。
+- **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
   model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
   `cursor`/`nextCursor` 可翻过首屏 500 条快照。
-- **会话消息** — 工具 `opencode_messages` + `GET /api/opencode-client/messages`（含 text / tool /
+- **会话消息** — 工具 `opencode_messages`（含 text / tool /
   file part；`content[]` text/reasoning/tool part 会归一化）；tool 行带调用入参摘要与输出首行，
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。
 - **会话信息** — 工具 `opencode_session_info`（title/summary/todos/diff、model#variant、agent、
@@ -244,8 +248,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 
 ### 目录与工具发现
 
-- **Agent 目录** — 工具 `opencode_agents` + `GET /api/opencode-client/agents`（primary/subagent，
-  native/custom）；委派前可用它挑 agent 名。
+- **Agent 目录** — 工具 `opencode_agents`（primary/subagent，native/custom）；
+  委派前可用它挑 agent 名。
 - **目录类** — `opencode_models`（provider/model，凭据已脱敏）、`opencode_commands`、
   `opencode_skills`、`opencode_references`。
 - **命令执行** — `opencode_command` 在会话内执行远端命令（如 `init`）并返回最终文本。
@@ -278,8 +282,9 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   **多客户端共享同一个 OpenCode server 时**，谁先看到 form 谁就能回答/dismiss：请让所有 dsh
   客户端的 `question` 配置保持一致——还配着 `question: reject`（或旧版本插件/旧 Web 构建）的
   客户端会抢先把 form dismiss 掉，看板上的「需要你」卡就一闪而过。
-- **实时** — 每台 server 常驻 SSE（`/api/event`），带重连；权限/提问快速应答、
-  `GET /api/opencode-client/events`、`/status`、`live`/`running` 状态。
+- **实时** — 每台 server 常驻 SSE（`/api/event`），带重连；权限/提问快速应答，
+  实时状态由看板通过 `GET /api/opencode-client/board` 读取（`/events`、`/status` 镜像路由
+  已在 2.1.0 裁剪）。
 - **轮询兜底** — 委派运行期间权限/提问会被应答：SSE 事件立即处理，流不可用时有 15s 轮询兜底。
 
 ### UI

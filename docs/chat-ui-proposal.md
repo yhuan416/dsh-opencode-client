@@ -38,7 +38,13 @@ OpenCode UI: remote execution, permissions, questions and files all stay on the 
 
 ## Reused pieces (no new backend needed for MVP)
 
-Everything below already exists in the plugin:
+> **2.1.0 note:** the host HTTP routes named in this table were trimmed in 2.1.0. Only the routes
+> the bundled UI calls plus `/list` (kept under the 1.x compatibility promise) remain; the tool
+> capabilities stay available through the `opencode_*` tools. This page remains a historical
+> decision record.
+
+Snapshot at proposal time; see the 2.1.0 note above — several host routes in this table no longer
+exist.
 
 | Need | Existing API |
 |---|---|

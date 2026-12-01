@@ -45,7 +45,7 @@ dsh web host process
 │   ├── lib/about.js             own version/repository + GitHub release check (About block, 24 h cache)
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
-│   ├── lib/routes.js            /api/opencode-client/* host HTTP routes
+│   ├── lib/routes.js            /api/opencode-client/* host routes (15: 14 UI + /list, in the 1.x promise until 3.0.0)
 │   └── lib/tools.js             28 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
@@ -165,13 +165,17 @@ GET /api/event (Basic) per server, reconnect/backoff
   → normalizeEvent (lib/events.js): session.text / reasoning / tool / step / execution.* /
     permission.* / form.* → canonical event
   → completionKind: session.execution.* only
-  → server.sessionState (running)         → GET /list, /status (/session/active)
-  → server.progress (tool, elapsed, tail) → opencode_progress, /progress, activeTool
+  → observation hook (onEvent) → GET /board partitions (needs-you / running / background / idle)
+  → server.progress (tool, elapsed, tail) → opencode_progress, GET /list.activeTool
   → completion listeners (execution.succeeded / failed / interrupted) → delegation wait
   → permission.asked / form.created → interaction bridge (SSE fast path)
   → the same canonical events also feed the run-scoped watchInteractions poller as a fallback
     (session-scoped /session/{sid}/permission, /form)
 ```
+
+`GET /list`'s `running` count is not SSE state: the route computes it from `collectStatus`
+(`/session/active`) plus `server.progress`. `server.sessionState` in `lib/sse.js` is written by the
+stream but read by neither `/board` nor `/list`.
 
 ### Interaction bridge
 
