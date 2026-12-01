@@ -1,3 +1,52 @@
+## 2.1.2 (unreleased) — [delegate] 委派/等待完成后自动已读
+
+异步委派（`opencode-<id>` / `opencode-auto` provider 与 `opencode_delegate` 工具）以及同步等待
+（`opencode_prompt(wait=true)` 等走 `waitAssistant` 的路径）在 dsh 消费结果后，自动清掉远端会话的
+「未读」标记，不再把完成的 run 留在看板「刚完成 · 未查看」里；历史与台账里的「委派」chip 不变。
+
+### Added
+
+- **统一的「已读」公共方法**（`lib/sessions.js`）：新增
+  `markSessionSeen(server, sessionId, idleWatermark)`——把「dsh 消费完成时观察到的 idle 水位」直接
+  作为 `POST /session/{id}/view {idle}` 的 body 推送，返回
+  `{supported, ok, idle?, skipped?, error?}` 且**永不 reject**（`ocCall` 内同步 throw 也被折成
+  `ok:false`）。`server.autoSeenDelegations: false` 在这里统一跳过（`skipped: 'disabled'`），两条
+  路径共用一套语义。
+  - **上游语义（OpenCode 2.4.2 `Session.view`，按源码核对）**：`input.idle > session.time.idle`
+    → 204 no-op；`viewed >= input.idle` → 204 no-op；否则
+    `time.viewed = max(input.idle, viewed)`。所以 `Date.now()` 失效的原因不是「不相等」，而是
+    **墙钟晚于该次 idle**，被判 no-op；标记本身是单调的，推一个稍旧的、已捕获的水位是安全的
+    （只标到 dsh 消费的位置，之后新 turn 的 idle 仍是未读）。
+  - **水位在仍持锁时捕获**：`waitAssistant` 在结算该轮时捕获 idle message 的 `time.created`
+    （2.4.2 上等于 `session.time.idle`），并把它传给 `markSessionSeen`；helper **不再回读**会话当前
+    的 `time.idle`——锁释放后新 turn 可能在 GET 前完成，回读会把从未被 dsh 消费的新轮标成已读
+    （由 review 指出）。拿不到水位时返回 `skipped: 'unobserved'` 保守跳过，不猜时钟。
+- **`autoSeenDelegations` server 级开关**（`lib/config.js`）：可选布尔，默认 `true`；设为
+  `false` 时该 server 上**异步委派与同步等待都不自动点掉**（view 写入直接跳过）。
+  `opencode-auto` 复用 per-server `createProvider`，服务端字段自动透传，无需额外配置。
+  `servers/update` 会保留该字段；但 `POST /servers` 是整条替换，**重新添加同 id 的 server 会把
+  它重置回默认 `true`**，需要重新填写（README 两版已提示）。
+
+### Changed
+
+- **异步委派路径**（`lib/provider.js`）：`settle()` 在 dsh 即将消费结果时，对
+  `stopReason === 'completed'` 的 run 调 `markDelegationSeen`（内部走 `markSessionSeen`，水位由
+  `asyncPrompt` 新增的 `onObserved(at)` 从等待层透传），随后 `invalidateSnapshot(server)`；若 host
+  提供了本地 observation，还会调 `observation.markSeen()` 立即把卡片移出「未查看」。写入是
+  **fire-and-forget**：失败被吞掉，不改变 `settle()` 的返回值/时序；台账 chip 来自进程内台账，
+  和远端 read marker 无关，因此「委派」chip 仍在。
+- **同步等待路径**（`lib/delegate.js`）：`waitAssistant` 的 `finish()`
+  （`opencode_prompt(wait=true)`、`runCommand`/`initSession` 等共享）不再写 `Date.now()`，改为同一
+  `markSessionSeen(server, sessionId, 水位)`；只在该轮被 dsh 消费时（`resolve` 之前、水位已在持锁
+  期间捕获）触发，失败吞掉、不影响返回值；写入成功后同样 `invalidateSnapshot`（此前只有异步路径
+  刷，同步路径的看板最多陈旧 10 s）。`asyncPrompt` 新增 `markViewed: false` 与 `onObserved(at)`
+  选项：异步 provider 关闭该共享钩子、由 `settle()` 统一打标记并复用同一个水位——同一 turn 仍然
+  **只写一次** `view`。
+- **失败 / 中止的 run 保持未读（两条路径口径统一）**：`error` / `aborted` / `max-tokens` /
+  `refusal` 不写 read marker，继续留在「刚完成 · 未查看」供用户关注（该分区本来就是为这些 run
+  存在的）。异步 provider 只看 `stopReason === 'completed'`；同步 `waitAssistant.finish()` 对
+  `value.finish` 为 `length` / `content-filter` / `error` 的轮次同样跳过（此前会误写已读）。
+
 ## 2.1.1 (2026-12-01) — [fix] 稳健性 P3
 
 修复 2.1.0 review（`TODO.md` §8）留下的 11 条 P3，并处理 PR #125 两轮 review（deepseek 1 个

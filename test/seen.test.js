@@ -9,7 +9,7 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { createObservation } from '../lib/observation.js'
 import { createRoutes } from '../lib/routes.js'
-import { summarizeSession, markSessionViewed } from '../lib/sessions.js'
+import { summarizeSession, markSessionViewed, markSessionSeen } from '../lib/sessions.js'
 
 function startServer(routes) {
   return new Promise(function (resolve) {
@@ -138,4 +138,64 @@ test('summarizeSession carries busy/idle/viewed and outcome, and v1 simply lacks
   assert.equal(v1.busyAt, undefined)
   assert.equal(v1.idleAt, undefined)
   assert.equal(v1.viewedAt, undefined)
+})
+test('markSessionSeen pushes the captured idle watermark as the read marker', async function () {
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.3.0' } },
+    '/api/session/ses_seen/view': function () { return { __status: 204 } },
+  })
+  try {
+    const server = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw' }])[0]
+    const result = await markSessionSeen(server, 'ses_seen', IDLE)
+    assert.deepEqual(result, { supported: true, ok: true, idle: IDLE })
+    assert.equal(fake.views().length, 1)
+    // The body carries the watermark the wait captured: a wall clock is *later*
+    // than `time.idle`, and upstream treats `input.idle > time.idle` as a no-op.
+    assert.deepEqual(JSON.parse(fake.views()[0].body), { idle: IDLE })
+    // The helper never re-reads the session: a newer idle after the wait lock is
+    // released must not be marked by this (fire-and-forget) write.
+    assert.equal(fake.requests.filter(function (item) { return item.path === '/api/session/ses_seen' }).length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('markSessionSeen honours autoSeenDelegations: false without touching the server', async function () {
+  const fake = await startServer({ '/api/info': function () { return { version: '2.3.0' } } })
+  try {
+    const server = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw', autoSeenDelegations: false }])[0]
+    const result = await markSessionSeen(server, 'ses_seen', IDLE)
+    assert.deepEqual(result, { supported: true, ok: false, skipped: 'disabled' })
+    assert.equal(fake.requests.length, 0, 'the opt-out skips the view write')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('markSessionSeen refuses to guess when there is no observed watermark', async function () {
+  const fake = await startServer({ '/api/info': function () { return { version: '2.3.0' } } })
+  try {
+    const server = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw' }])[0]
+    const result = await markSessionSeen(server, 'ses_seen', undefined)
+    assert.deepEqual(result, { supported: true, ok: false, skipped: 'unobserved' })
+    assert.equal(fake.requests.length, 0, 'no view without an observed watermark')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('markSessionSeen resolves a failed marker write instead of rejecting', async function () {
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.3.0' } },
+    '/api/session/ses_gone/view': function () { return { __status: 404, _tag: 'SessionNotFoundError', message: 'not found' } },
+  })
+  try {
+    const server = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw' }])[0]
+    const result = await markSessionSeen(server, 'ses_gone', IDLE)
+    assert.equal(result.ok, false)
+    assert.equal(typeof result.error, 'string')
+    assert.equal(result.idle, IDLE)
+  } finally {
+    await fake.close()
+  }
 })

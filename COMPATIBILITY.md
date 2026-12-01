@@ -329,8 +329,8 @@ Known upstream issues that shape the integration:
 Covered by the 1.x compatibility promise:
 
 - `opencode_*` tool names and their documented parameters / return shape.
-- The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`),
-  `permission`, `question`, `pathMap`, `routing`.
+- The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`/
+  `autoSeenDelegations`), `permission`, `question`, `pathMap`, `routing`.
 - The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
   (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
   `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus
@@ -342,6 +342,24 @@ Covered by the 1.x compatibility promise:
   answers 400 instead of silently writing the read marker to the first configured server. The
   bundled UI always sends the id it is looking at, so the promise is about route shape, not about
   preserving the old fallback.
+- **Automatic read marker for completed delegations and awaited waits (added in 2.1.2, opt-out)**:
+  once dsh consumes a `completed` delegated run — async provider `settle()` and the synchronous
+  `waitAssistant.finish()` hook used by `opencode_prompt(wait=true)` / `runCommand` / `initSession`
+  alike — it pushes OpenCode's own `POST /session/{id}/view` with the idle watermark captured while
+  the wait still owned the session (`lib/sessions.js` `markSessionSeen`). Upstream `Session.view` is
+  monotonic (`input.idle > time.idle` or an already-viewed marker is a no-op; otherwise
+  `time.viewed = max(input.idle, viewed)`), so a captured — even slightly stale — watermark only
+  marks what dsh consumed and a later turn stays unread; the helper never re-reads the session's
+  current idle. The async provider also drops the cached listing (and clears the local observation
+  row when the host provides one) so the run leaves the board's "finished, not looked at" section
+  instead of waiting for a manual `/seen`. Failed / aborted / `max-tokens` / `refusal` runs are
+  deliberately left unread (the sync hook also skips `length` / `content-filter` / `error`
+  finishes), and a server's `autoSeenDelegations: false` restores the previous "everything stays
+  unread" behaviour for **both** paths (the view write is skipped). Config note:
+  `servers/update` keeps the field, but `POST /servers` replaces the whole entry — **re-adding a
+  server with the same id resets `autoSeenDelegations` to its `true` default**, so re-enter `false`
+  if needed. The endpoint is OpenCode-owned and already used by `/seen`, so no host-route or tool
+  contract changes.
 
 Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` were deprecated in
 `1.4.1`, kept through the 1.x line, and removed in **`2.0.0`**. New integrations use

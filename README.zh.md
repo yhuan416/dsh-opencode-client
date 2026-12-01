@@ -202,14 +202,17 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   `server=` 每次显式选机——一个工具服务任意多台远端，不自动路由、不需要每台一行工具行。支持
   `schema=`（结果校验后以 `Structured result:` 出现在完成通知里）与远端 `agent=`/`model=`/`title=`
   选择；附件暂不支持。它是一次性的，之后可用 `opencode_prompt(session=)` 继续那个远端会话。
-  异步路径不支持附件：把文件放进远端工作区、让远端读取。阻塞工具与 `POST /delegate` 已在 2.0 移除。工具结果与完成通知里带 OpenCode Web UI 深链
+  异步路径不支持附件：把文件放进远端工作区、让远端读取。阻塞工具与 `POST /delegate` 已在 2.0 移除。
+  **已完成**的委派在 dsh 消费结果后会自动把远端标记为已读（看板「刚完成 · 未查看」只留给失败/中止的
+  运行）；某台 server 设 `autoSeenDelegations: false` 可让完成的委派继续保持未读。工具结果与完成通知里带 OpenCode Web UI 深链
   （`/server/<base64url>/session/<id>`）——dsh 子智能体列表对 `mode: external` 条目是禁用点击的，
   深链和插件看板卡片才是打开远端会话的入口；`sessionLink: false` 可关掉通知里那行 provenance。
 - **回合制续聊** — `opencode_prompt` 向已有远端会话发一条消息（默认 fire-and-forget，
   `wait=true` 则阻塞等本轮结束）；用 `opencode_messages`/`opencode_progress` 读回复，再发下一条。
   远端会话可跨 dsh 回合长期存活。
 - **完成等待** — SSE 事件驱动（远端结束立即返回），5s 轮询兜底，再阻塞等待。
-  完成判定来自 `session.execution.succeeded|failed|interrupted`。
+  完成判定来自 `session.execution.succeeded|failed|interrupted`。完成的等待轮次被 dsh 消费后同样
+  自动点掉远端未读（某台 server 设 `autoSeenDelegations: false` 关闭）。
 - **实时进度** — `opencode_progress`（当前工具/步骤、耗时、输出 tail），由 SSE 工具事件驱动；
   委派完成由 SSE 完成事件触发。
 - **中止** — `opencode_abort` 停止远端运行中的会话（`session.interrupt`）；等待中的
@@ -226,7 +229,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   保留到 3.0.0 再评估。
 - **看板工具** — 工具 `opencode_board`（needs-you / running / background / idle 分区，以及
   `health:` 行：探测状态、事件流当前状态与最后错误）；Web 看板从
-  `GET /api/opencode-client/board` 读同一份数据。
+  `GET /api/opencode-client/board` 读同一份数据。完成的委派在 dsh 消费结果后会自动点掉远端未读，
+  不再滞留在「刚完成 · 未查看」；失败/中止的运行仍留在那里，直到你打开它。
 - **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
   model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
   `cursor`/`nextCursor` 可翻过首屏 500 条快照。
@@ -376,6 +380,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
         # directory: /home/user/workspace   # 调用方未给目录时的默认远端目录
         # agent: plan            # 委派默认 agent
         # model: deepseek/deepseek-chat      # 默认模型 "provider/model"
+        # autoSeenDelegations: true          # 委派/等待完成被 dsh 消费后自动标记已读（默认开）
     permission: ask              # ask（默认，审批卡）| allow | reject
     question: ignore             # ignore（默认：挂起 + 看板「需要你」+ 通知）| reject（无人值守时直接 dismiss）
     pathMap:                     # 本地/远端路径布局不同时
@@ -387,6 +392,10 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       sticky: true               # 同一父 agent 的子代理固定在同一台
       failover: true             # start 发布前失败时换下一台
 ```
+
+`autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
+替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填
+`autoSeenDelegations: false`。
 
 `apiVersion: auto`（默认）每台 server 通过 `client.server.info()` 探测一次 `/api/info`。401 表示密码缺失或错误；
 其它探测失败会记录在 `server.versionProbe`（启动时打印一次）并以明确错误呈现。返回 v1 的
