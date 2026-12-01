@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 
 import { apply } from '../lib/index.js'
 import { loadDshTools } from '../lib/dsh-tools.js'
+import { loadHostStorageModules } from '../lib/delegation-registry.js'
 
 function fakeContext(options) {
   const opts = options === undefined || options === null ? {} : options
@@ -59,7 +60,12 @@ test('apply() mounts with an empty server list (boot path does not throw)', asyn
   }
 })
 
-test('apply() opens the durable delegation registry domain and registers opencode_session_archive', async function () {
+test('apply() wires the durable delegation registry domain and the archive tool', async function () {
+  // CI installs no dsh: the storage packages and @deepseek-ai/dsh-tools are not
+  // resolvable there, and the registry correctly falls back to memory. Assert
+  // the full wiring where the host ships it, and the safe fallback otherwise.
+  const hostStorage = await loadHostStorageModules()
+  const dshTools = await loadDshTools()
   const domain = {
     table: function () {
       return {
@@ -68,9 +74,8 @@ test('apply() opens the durable delegation registry domain and registers opencod
         delete: function () { return Promise.resolve(true) },
       }
     },
-    close: function () { state.domainClosed += 1; return Promise.resolve() },
+    close: function () { harness.state.domainClosed += 1; return Promise.resolve() },
   }
-  let state
   const harness = fakeContext({
     storageDomain: {
       open: function (spec) {
@@ -85,37 +90,47 @@ test('apply() opens the durable delegation registry domain and registers opencod
       },
     },
   })
-  state = harness.state
+  const state = harness.state
   // A single (dead) server is enough for the tools block to run; no remote call
   // is required at activation.
   await apply(harness.ctx, { servers: [{ id: 'boot', url: 'http://127.0.0.1:1', password: 'x' }] })
-  // The domain open is deliberately not awaited by apply(): poll briefly.
-  const dshTools = await loadDshTools()
-  const deadline = Date.now() + 5000
-  while (Date.now() < deadline && (state.domainSpecs.length === 0 || (dshTools !== undefined && state.toolDefinitions.length === 0))) {
-    await new Promise(function (resolve) { setTimeout(resolve, 10) })
+  try {
+    // The domain open is deliberately not awaited by apply(): poll briefly.
+    const deadline = Date.now() + 5000
+    while (Date.now() < deadline) {
+      const domainReady = hostStorage === null || state.domainSpecs.length > 0
+      const toolsReady = hostStorage === null || dshTools === undefined || state.toolDefinitions.length > 0
+      if (domainReady && toolsReady) break
+      await new Promise(function (resolve) { setTimeout(resolve, 10) })
+    }
+    if (hostStorage === null) {
+      // No storage stack on this host: the registry stays in memory (fail-open)
+      // and must not even try to open a domain.
+      assert.equal(state.domainSpecs.length, 0)
+    } else {
+      assert.equal(state.domainSpecs.length, 1, 'apply() opens exactly one delegation registry domain')
+      assert.equal(state.domainSpecs[0].name, 'opencode_client_delegations')
+      assert.equal(state.domainSpecs[0].version, 1)
+      assert.equal(state.domainSpecs[0].layout, 'per-record')
+      assert.deepEqual(Object.keys(state.domainSpecs[0].tables), ['delegations'])
+    }
+    if (hostStorage !== null && dshTools !== undefined) {
+      assert.ok(state.toolDefinitions.some(function (definition) { return definition.name === 'opencode_session_archive' }), 'the archive tool is registered at activation')
+    } else {
+      assert.equal(state.toolDefinitions.length, 0)
+    }
+    assert.ok(state.effects.includes('opencode-client: delegation registry storage'), 'the domain has a lifecycle effect')
+  } finally {
+    // Always dispose: apply() starts SSE supervisors and timers, and a leaked
+    // handle after a failed assertion would stall this test process for minutes.
+    for (const dispose of state.disposers) {
+      try {
+        const result = dispose()
+        if (result !== null && typeof result === 'object' && typeof result.then === 'function') await result
+      } catch (error) {}
+    }
   }
-  assert.equal(state.domainSpecs.length, 1, 'apply() opens exactly one delegation registry domain')
-  assert.equal(state.domainSpecs[0].name, 'opencode_client_delegations')
-  assert.equal(state.domainSpecs[0].version, 1)
-  assert.equal(state.domainSpecs[0].layout, 'per-record')
-  assert.deepEqual(Object.keys(state.domainSpecs[0].tables), ['delegations'])
-  if (dshTools === undefined) {
-    // CI installs no dsh: the model-facing tools cannot compile, so only the
-    // registry wiring is asserted there (the tool registration is covered on a
-    // host that ships @deepseek-ai/dsh-tools, and by test/tool-contract.test.js).
-    assert.equal(state.toolDefinitions.length, 0)
-  } else {
-    assert.ok(state.toolDefinitions.some(function (definition) { return definition.name === 'opencode_session_archive' }), 'the archive tool is registered at activation')
-  }
-  assert.ok(state.effects.includes('opencode-client: delegation registry storage'), 'the domain has a lifecycle effect')
-  for (const dispose of state.disposers) {
-    try {
-      const result = dispose()
-      if (result !== null && typeof result === 'object' && typeof result.then === 'function') await result
-    } catch (error) {}
-  }
-  assert.equal(state.domainClosed, 1, 'the opened domain is closed when the plugin is disposed')
+  assert.equal(state.domainClosed, hostStorage === null ? 0 : 1, 'the opened domain is closed when the plugin is disposed')
 })
 
 test('apply() with a configured server still activates its per-server routes', async function () {
