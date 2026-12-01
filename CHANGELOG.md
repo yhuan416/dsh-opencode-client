@@ -20,6 +20,44 @@
 
 ### Changed
 
+- **SDK 化（Phase 1，`feat/2.1.0-sdk-phase1`）**：收口三处 OpenCode 读路径，措辞按实际改动纠正：
+  只有「版本探测」换了传输；「统计」是 deprecated 别名换名；「活跃会话」原本就是 SDK（无实现改动）：
+  - **版本探测** `lib/http.js` `probeApiInfo`：裸 `GET /api/info`（`node:http`）→
+    `client.server.info()`。探测自建最小 SDK 实例（`@opencode/client` 仍精确锁定 `2.4.2`），
+    不 import `lib/oc-client.js`：后者依赖 `requireV2`，且 `ocCall → requireV2 →
+    ensureApiVersion → probeApiInfo` 会自等待、两者还会互相 import 成环；依赖保持单向
+    `http.js → @opencode/client`。生成 client 把 HTTP 状态折进类型化错误，因此用公开的
+    `ClientOptions.fetch` 钩子记录 status/content-type，按状态映射原有诊断，并恢复旧手工传输
+    的三条保证：**不跟随重定向**（`redirect: 'manual'`；否则 3xx 可能被跟成 200 HTML，把一次
+    瞬态跳转钉成永久 v1）、**先解析 JSON 再看 content-type**（200 响应先读 body 并 `JSON.parse`，
+    合法 JSON 即使没有 content-type 或配 `text/plain` 也能识别，不再误记 `non-json`）、
+    **8 MiB 响应上限**（`opencode.response_too_large`：有 `Content-Length` 提前拒绝，chunked 体按
+    reader 逐块计数、超限立即 `cancel()`，不整包缓冲）。请求带 `accept: application/json`；
+    网络错误保留内层 cause（如 `ECONNREFUSED`）；非 http(s) scheme 在发请求前报
+    `opencode.invalid_url`。**错误语义**：探测只写 `versionProbe`（`probe-ok`/`version-1`/
+    `unauthorized`/`forbidden`/`html-response`/`non-json`/`invalid-response`），或抛瞬态的
+    `opencode.probe_http` / `opencode.network` / `opencode.timeout` /
+    `opencode.response_too_large` / `opencode.invalid_url`；401 本身不抛 `opencode.unauthorized`，
+    后续调用才会以 `opencode.v1_unsupported` 拒绝。探测缓存、瞬态负缓存 TTL、`resetApiVersion`
+    与 `TRANSIENT_PROBE_CACHE_MS` 语义不变。超时改为整次探测的墙钟 deadline（旧实现是 5 s
+    静默超时 + 120 s 绝对上限；生成的 client 只暴露 AbortSignal）。
+  - **用量/归因统计** `lib/sessions.js` `collectStats`：`client.session.stats` →
+    `client.experimental.session.stats`（前者已被上游标记为下个小版本移除；路径/载荷相同）。
+    对外归一化形状不变，`tokens.cache` 仍展平为 `cacheRead`/`cacheWrite`。
+  - **活跃会话** `lib/sessions.js` `collectStatus` / `lib/sse.js` 回填：确认原本就走
+    `client.session.active()`（#18/#23 早已迁移，仓库内无裸 `/session/active`），本轮未改实现；
+    失败仍报错、绝不降级成空 map，并加门禁防回退。
+  - **保留的裸 HTTP（`requestRaw`，Phase 2 再收）**：v1 `/global/health` 兜底、`/probe` 路由的
+    二次 `/info` 校验、per-session permission/form 回退。
+- 测试：`test/http.test.js` 新增探测侧 3xx/HTML/non-JSON/无版本/401-非JSON/invalid-url/
+  非 http(s) scheme/网络内层 cause/body 挂起超时用例，以及**真实走非 JSON content-type 的
+  parse-first 用例**（裸 `writeHead(200)`、显式 `text/plain`，两种都会在移除 parse-first 后失败）、
+  **8 MiB 上限用例**（无 Content-Length 的 chunked 超限必须被 cancel 而不是读完整包 + 声明
+  Content-Length 的提前拒绝），
+  新增 `test/sdk-phase1.test.js` 锁定探测/统计/活跃的成功路径与失败不降级；`scripts/check.mjs`
+  增加源码锚点（探测必须 `client.server.info()` 且 `redirect: 'manual'`、统计必须
+  `client.experimental.session.stats`、拦截 deprecated `session.stats` 的引号/方括号变体、禁止裸
+  `/session/active`；语义由测试断言，字符串门禁只当锚点）。
 - 文档同步：README ×2（发现段按 `/list`、`/board`、`opencode_sessions` 的真实分工重写）/
   COMPATIBILITY / ARCHITECTURE ×2 / TODO §2.1+§7 / `docs/chat-ui-proposal.md` 与
   `opencode_progress` 工具描述改为「仅工具面提供 / 已在 2.1.0 裁剪」；TODO §2.1 标注

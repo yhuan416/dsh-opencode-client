@@ -142,6 +142,12 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   权限 `decision`、提问变表单、shell 异步；没有 v1→v2 翻译 shim。
 - **传输统一走 `@opencode/client`**：`oc-client.js` 每台 server 缓存一个实例；剩余 raw 调用只有
   旧版 v2 的 per-session 回退、`/probe` 诊断与启动探测。
+- **探测/统计 SDK 化（2.1.0 Phase 1，2026-12-01）**：启动探测改 `client.server.info()`（`http.js`
+  内自建最小实例，避免 import `oc-client.js` 造成 `requireV2` 循环与自等待；用公开 `fetch` 钩子记录状态码
+  并按状态映射原有诊断，且**不跟随重定向**、先解析 JSON 再看 content-type、8 MiB 上限），统计改
+  `client.experimental.session.stats`，活跃状态确认 `client.session.active()`；探测缓存/瞬态负缓存/
+  错误码语义不变。剩余 raw 调用：v1 `/global/health` 兜底（诊断用）、`/probe` 路由的二次 `/info`
+  校验、per-session pending 回退——留待 Phase 2。
 - **上游 client 锁版本**：`@opencode/client` 固定精确版本（现 `2.4.2`），插件版本独立；只在遇到
   兼容性问题或需要新端点时升级，每次升级单独 PR + `npm run check` + 真机 e2e + 更新 COMPATIBILITY。
   门禁禁止 `^` / `~` / `*`。

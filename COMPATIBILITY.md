@@ -166,15 +166,19 @@ oversized icon, injected syntax error) and fails on all four.
 
 ## OpenCode compatibility
 
-Only OpenCode 2 is supported (**v1 removed in 1.0.0**). Every request goes through
-`@opencode/client` (pinned `2.4.2`) and carries HTTP Basic auth (username `opencode`, password from
-the serve process' `OPENCODE_SERVER_PASSWORD`). `apiVersion: auto|2` is accepted (`auto` probes
-`GET /api/info`); a missing password or HTTP 401 records one diagnosable reason on
-`server.versionProbe`, and any v1 answer is rejected — never silently routed to old paths.
+Only OpenCode 2 is supported (**v1 removed in 1.0.0**). Calls go through
+`@opencode/client` (pinned `2.4.2`) and carry HTTP Basic auth (username `opencode`, password from
+the serve process' `OPENCODE_SERVER_PASSWORD`); a few diagnostic fallbacks (v1 `/global/health`,
+`/probe`'s second `/info`, permission/form polling) still use the hand-written transport. `apiVersion: auto|2` is accepted (`auto` probes
+`/api/info` through `client.server.info()`); a missing password or HTTP 401 records one diagnosable
+reason on `server.versionProbe`, and any v1 answer is rejected — never silently routed to old paths.
+Stats come from `client.experimental.session.stats()` and running sessions from
+`client.session.active()` (2.1.0 SDK Phase 1); the v1 `/global/health` fallback stays the one
+hand-written probe request (diagnosis only, v1 is unsupported).
 
 | Capability | OpenCode 2 |
 |---|---|
-| Version/health probe | `/api/info` |
+| Version/health probe | `/api/info` via `client.server.info()` (v1 fallback `/global/health`, diagnosis only) |
 | Project/session discovery | `/api/project` (`canonical`), `/api/session` (`{data,cursor}`, `location.directory`, `?directory=`) |
 | Messages | `content[]`; first page `order=desc`, later pages `cursor` only; presented oldest-first |
 | Agents | `/api/agent` (`id`/`name`/`mode`/`hidden`) |
@@ -184,7 +188,7 @@ the serve process' `OPENCODE_SERVER_PASSWORD`). `apiVersion: auto|2` is accepted
 | Inbox (1.5.0) | `/session/{id}/inbox` (list/update/cancel) — **requires OpenCode ≥ 2.4**; when the probe reports 2.0–2.3, `opencode_inbox` answers an actionable "requires OpenCode >= 2.4" hint before calling. A failed/inconclusive probe is not reported as an old version. `prompt`'s `delivery` field is not guaranteed on <2.4 (an old server may ignore it or answer 400) |
 | Completion | `session.execution.succeeded\|failed\|interrupted` + `idle` message `outcome` |
 | Abort | `/session/{id}/interrupt` (`{interrupted}`) |
-| Status | `/session/active` |
+| Status | `/session/active` via `client.session.active()` |
 | Permissions | session-scoped `/session/{sid}/permission` + `/reply {decision: once\|always\|reject}` |
 | Questions | forms: `/session/{sid}/form` + `/reply {answer:{key:value}}` / `DELETE` |
 | Shell | asynchronous `POST /api/shell` + `/api/shell/{id}/output` (output pages followed via `cursor`, truncation reported) |

@@ -35,7 +35,7 @@ dsh subagent provider (`opencode-<serverId>`).
 **Compatibility**: **OpenCode 2.x only** (`/api/*` + HTTP Basic auth). The v1 API (OpenCode
 1.18.x) was frozen in 0.7.2 and removed in **1.0.0** — a v1 server now fails with a clear
 "requires OpenCode 2.x" error. `apiVersion: auto|2` is accepted;
-`auto` probes `GET /api/info` and records why a probe failed.
+`auto` probes `/api/info` through `@opencode/client` (`client.server.info()`) and records why a probe failed.
 See [Compatibility & versioning](#compatibility--versioning).
 
 > **Primary role**: register OpenCode as a native dsh subagent backend
@@ -145,7 +145,8 @@ deterministic calls through `@opencode/client` (pinned `2.4.2`, one client per s
 `lib/provider.js` (`opencode-<serverId>`) and `lib/session-run.js` drive delegated runs;
 `lib/sse.js` subscribes to each server's `/api/event` stream with Basic auth and reconnect for
 live progress, completion and permission/question bridging. `lib/http.js` probes
-`GET /api/info` once per server, adds HTTP Basic auth and rejects v1 with an actionable error;
+`/api/info` once per server through a minimal `@opencode/client` instance (`client.server.info()`),
+adds HTTP Basic auth and rejects v1 with an actionable error;
 `lib/oc-client.js` owns the client instance and error mapping.
 
 More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md).
@@ -413,7 +414,7 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
       failover: true             # try the next candidate when a start fails before publication
 ```
 
-`apiVersion: auto` (the default) asks `GET /api/info` once per server. A 401 means the password is
+`apiVersion: auto` (the default) asks `/api/info` once per server through `client.server.info()`. A 401 means the password is
 missing or wrong; any other probe failure is recorded on `server.versionProbe` (logged once) and
 surfaces as a clear error. A server that answers as v1 is rejected with
 `opencode.v1_unsupported`. Force `apiVersion: 2` to skip probing. Sanity-check with
