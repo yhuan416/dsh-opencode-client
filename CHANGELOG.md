@@ -1,4 +1,4 @@
-## 2.1.1 (unreleased) — [fix] 稳健性 P3
+## 2.1.1 (2026-12-01) — [fix] 稳健性 P3
 
 修复 2.1.0 review（`TODO.md` §8）留下的 11 条 P3，并处理 PR #125 两轮 review（deepseek 1 个
 阻塞 + 建议批：wait 锁覆盖 `prepareTurn`、completion 基线改远端对远端、`prepareTurn` 顺序、
