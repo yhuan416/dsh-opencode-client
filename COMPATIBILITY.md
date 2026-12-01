@@ -164,6 +164,7 @@ the serve process' `OPENCODE_SERVER_PASSWORD`). `apiVersion: auto|2` is accepted
 | Models | `/api/provider` + `/api/model` + `/api/model/default` |
 | Commands / skills / references / MCP | `{location,data}`; commands keep name/description, skills expose `path`, MCP `status` is an object |
 | Prompt | `prompt` `{text,files}`; agent/model are session state (`/agent`, `/model`) |
+| Inbox (1.5.0) | `/session/{id}/inbox` (list/update/cancel) — **requires OpenCode ≥ 2.4**; when the probe reports 2.0–2.3, `opencode_inbox` answers an actionable "requires OpenCode >= 2.4" hint before calling. A failed/inconclusive probe is not reported as an old version. `prompt`'s `delivery` field is not guaranteed on <2.4 (an old server may ignore it or answer 400) |
 | Completion | `session.execution.succeeded\|failed\|interrupted` + `idle` message `outcome` |
 | Abort | `/session/{id}/interrupt` (`{interrupted}`) |
 | Status | `/session/active` |

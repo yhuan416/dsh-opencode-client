@@ -9,6 +9,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import http from 'node:http'
 
 import { registerTools } from '../lib/tools.js'
 import { loadDshTools } from '../lib/dsh-tools.js'
@@ -230,4 +231,69 @@ test('opencode_inbox validates the action before the id and rejects unknown serv
   assert.match(text, /session is required/)
   text = await inbox.execute({ server: 'nope', session: 'ses_1', action: 'list' })
   assert.match(text, /unknown server nope/)
+})
+
+test('opencode_inbox rejects a probed <2.4 server with an actionable hint', async function () {
+  const harness = makeHarness({ servers: [{ id: 'old', directory: '/srv/old', versionProbe: { version: '2', reason: 'probe-ok', detail: '2.3.1' } }] })
+  const inbox = definitionOf(harness, 'opencode_inbox')
+  const text = await inbox.execute({ server: 'old', session: 'ses_1', action: 'list' })
+  assert.match(text, /requires OpenCode >= 2\.4/)
+  assert.match(text, /2\.3\.1/)
+})
+
+function startFakeInfo(handler) {
+  return new Promise(function (resolve) {
+    const requests = []
+    const server = http.createServer(function (request, response) {
+      requests.push(request.url)
+      const chunks = []
+      request.on('data', function (chunk) { chunks.push(chunk) })
+      request.on('end', function () { handler(request, response) })
+    })
+    server.listen(0, '127.0.0.1', function () {
+      resolve({
+        url: 'http://127.0.0.1:' + server.address().port,
+        requests: requests,
+        close: function () { return new Promise(function (done) { server.closeAllConnections(); server.close(function () { done() }) }) },
+      })
+    })
+  })
+}
+
+test('opencode_inbox hints on an unprobed 2.3 server without sending an inbox request', async function () {
+  const fake = await startFakeInfo(function (request, response) {
+    if (request.url.indexOf('/api/info') === 0) {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ version: '2.3.1' }))
+      return
+    }
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ data: [] }))
+  })
+  const servers = [{ id: 'old', url: fake.url, password: 'secret' }]
+  try {
+    const harness = makeHarness({ servers: servers })
+    const text = await definitionOf(harness, 'opencode_inbox').execute({ server: 'old', session: 'ses_1', action: 'list' })
+    assert.match(text, /requires OpenCode >= 2\.4/)
+    assert.match(text, /2\.3\.1/)
+    assert.equal(fake.requests.some(function (url) { return /inbox/.test(url) }), false, 'no inbox request may be sent for a proven <2.4 server')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a 404 probe is reported as a failure, never as an old OpenCode version', async function () {
+  const fake = await startFakeInfo(function (request, response) {
+    response.writeHead(404, { 'content-type': 'application/json' })
+    response.end('{}')
+  })
+  const servers = [{ id: 'bad', url: fake.url, password: 'secret' }]
+  try {
+    const harness = makeHarness({ servers: servers })
+    const text = await definitionOf(harness, 'opencode_inbox').execute({ server: 'bad', session: 'ses_1', action: 'list' })
+    assert.doesNotMatch(text, /requires OpenCode >= 2\.4/)
+    assert.match(text, /opencode_inbox failed/)
+  } finally {
+    await fake.close()
+  }
 })
