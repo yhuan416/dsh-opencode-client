@@ -316,7 +316,7 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   tool, messages, create session.
 - **Embedded OpenCode UI** — a server row's "打开" button opens the real OpenCode Web UI in a
   fullscreen overlay; a board card opens that session in an in-panel view with a "← 返回" action
-  and an "↗ 新标签" escape (no iframe chrome, the view is the real OpenCode Web UI). No reimplementation — the embedded page keeps streaming, tool cards, diffs
+  and an "↗ 新标签" escape (embedded frame without its own chrome: the top bar is the panel's). No reimplementation — the embedded page keeps streaming, tool cards, diffs
   and permissions.
 - **Usage & attribution (0.7.1 / 0.8.0)** — per-server cards show today's tokens/cost, the board has a
   "finished, not looked at" zone, and the settings page shows a 7-day per-model / per-directory split

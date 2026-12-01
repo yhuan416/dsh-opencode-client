@@ -18,7 +18,7 @@
 ### Changed
 
 - **client 资源可释放**（#100 C3）：模块级 scheduler timer / `visibilitychange` 监听 / 注入的
-  `<style>` 由 `exports.dispose()` 统一清理（HMR / 插件禁用后不再残留计时器）。
+  `<style>` 由 `apply()` 返回的 fiber disposer 统一清理（HMR / 插件禁用后不再残留计时器）。
 - **骨架去重**（#100 C4）：删除重复的 `insightBarsSkeleton` / `insightActivitySkeleton` 声明。
 - **skills 扫描 abort 语义**（#100 C5）：被新筛选取代的旧扫描不再把 `loading` 置 false，
   不再出现误导性的「0 skills」空态。
