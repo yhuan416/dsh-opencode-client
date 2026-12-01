@@ -236,6 +236,13 @@ assert.match(warmSource, /export function scheduleWarm\(/)
 const toolsSource = readFileSync(new URL('../lib/tools.js', import.meta.url), 'utf8')
 assert.match(toolsSource, /finished, not looked at/)
 assert.match(toolsSource, /snapshot\.unseen/)
+// Tool contract (#97): one shared server resolver, no silent fallback to the
+// first configured server, and mandatory params declared in the schema.
+assert.match(toolsSource, /function resolveTarget\(tool, rawId\)/)
+assert.match(toolsSource, /function resolveFilter\(tool, rawId\)/)
+assert.doesNotMatch(toolsSource, /\|\| defaultServer/)
+assert.match(toolsSource, /required: true,/)
+assert.ok((toolsSource.match(/required: true,/g) || []).length >= 20, 'mandatory tool params must be required in the schema')
 
 // Observation registry: key shape, precedence, and the board projection.
 assert.equal(observationKey('server-a', 'ses_1'), 'server-a\u0000ses_1')

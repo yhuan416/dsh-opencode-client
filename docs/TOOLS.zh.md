@@ -16,10 +16,18 @@
   探测；v1 应答以 `opencode.v1_unsupported` 拒绝。原因记录在 server 上（启动日志可见）。
 - **备注列**：说明该工具在 OpenCode 2 上的行为与限制；`无端点` 表示 OpenCode 2 缺少对应
   端点，调用会返回明确错误，而不是空数据。
-- **server 参数**：省略时使用配置里的第一台 server（默认 server）；`opencode_sessions`、
-  `opencode_search`、`opencode_agents`、`opencode_models`、`opencode_commands`、
-  `opencode_skills`、`opencode_tools`、`opencode_references`、`opencode_mcp`、
-  `opencode_progress`、`opencode_board`、`opencode_usage` 省略时会聚合所有已配置 server。
+- **server 参数（单目标工具）**：`opencode_messages` / `opencode_session_info` / `opencode_command` /
+  `opencode_shell` / `opencode_git_status` / `opencode_git_diff` / `opencode_read_file` /
+  `opencode_find` / `opencode_fork` / `opencode_summarize` / `opencode_init` / `opencode_children` /
+  `opencode_abort` / `opencode_prompt` / `opencode_share` / `opencode_subagent` 只操作一台 server：只配置一台时可以省略
+  `server=`；配置了多台时**必须显式给出**。**未知 id 一律报错并列出已配置的 server**，不再静默回落到
+  第一台（与 `opencode_delegate` 的显式选机策略一致）。
+- **server 参数（聚合工具）**：`opencode_sessions` / `opencode_search` / `opencode_agents` /
+  `opencode_models` / `opencode_commands` / `opencode_skills` / `opencode_tools` /
+  `opencode_references` / `opencode_mcp` / `opencode_progress` / `opencode_board` /
+  `opencode_usage` 省略 `server=` 时聚合所有已配置 server；显式给出未知 id 同样报错。
+- **必填参数**：`task` / `session` / `command` / `path` / `query` / `confirm` 等已写进工具 schema 的
+  `required`，**未提供**参数时由 dsh 在调用入口拒绝；传空字符串仍会进到工具内部检查。
 - **directory 参数**：省略时使用该 server 配置里的 `directory`；两者都没有时由远端 OpenCode
   使用它自己的默认目录。注意会话作用域的操作在 v2 上以会话自身的 `location.directory` 为准：
   `opencode_prompt` / `opencode_command` 的 `directory` 参数在 v2 不生效；`opencode_shell` 例外，
@@ -38,7 +46,7 @@
 | `opencode_subagent`（**deprecated**，2.0 移除） | 把任务委派给远端 OpenCode：新建会话或 `session=` 续用，等待本轮结束并返回最终答案 + 会话 id；新代码请用 `opencode_delegate`（异步且已支持 schema/agent/model/title） | `task`（必填）、`directory`、`server`、`session`、`title`、`agent`、`model`、`schema`、`files` | 可变（会创建会话并驱动远端 agent） | `POST /session`（body 带 `location.directory`、`agent`、`model`）+ `POST /session/{id}/prompt` | 提示词为 `{text, files:[{uri,name}]}`，agent/model 是会话级状态（新建时写入；续聊时发送前写入）；v2 的 `model` 可写 `provider/model#variant` 选择推理档。新建会话标题默认从任务首行派生（`dsh delegate: <摘要>`，去 Markdown、48 字符上限），`title=` 可显式覆盖，让并行派遣的会话在列表/看板可区分  |
 | `opencode_delegate` | **异步委派**：把任务作为 dsh 原生子代理发起，立即返回、不阻塞本回合；完成时 dsh 投递完成通知（空闲会话被唤醒），同一消息内多个调用并行执行。`server=` 每次显式选机，一个工具服务任意多台远端 | `task`（必填）、`server`、`directory`、`label`、`name`、`title`、`agent`、`model`、`schema`（根须为 `type: "object"`）、`files`（不支持，传了会明确报错） | 可变（创建远端会话并驱动 agent） | 走 `ctx.subagents.startActivation`（provider `opencode-<server>`）→ `POST /session` + `/prompt`；完成后远端会话可在看板 / `opencode_sessions` 查看 | 支持 `schema`（结果以 `Structured result:` 出现在完成通知）、`agent`/`model`（远端选择，经 activation spec 的 `opencodeSelection` 透传给 provider）、`title`（显式会话标题）；附件暂不支持（`files=` 会明确报错）；一次性，不支持 `send_message`；返回远端会话 id（= 激活的 childId），可用 `opencode_prompt(session=)` 续聊；需要宿主加载 `dsh-subagent`（web profile 默认有）。返回与完成通知带 OpenCode Web UI 深链（v2 形状 `/server/<base64url>/session/<id>`，可用 `sessionLink: false` 关掉通知那行）；dsh 子智能体列表的 external 条目不可点，用链接或插件看板打开 |
 | `opencode_prompt` | 向已有远端会话发一条消息；默认 fire-and-forget，`wait=true` 阻塞本轮并返回最终文本 | `server`、`session`（必填）、`message`（必填）、`wait`、`agent`、`model`、`directory` | 可变 | `POST /session/{id}/prompt` | `agent`/`model` 在 v2 通过 `POST /session/{id}/agent`、`/session/{id}/model` 写为会话状态（持续影响后续轮次），`wait=true` 依据 `session.execution.*` + `idle` 消息判定完成  |
-| `opencode_delegations` | 回看本进程的委派台账：每次委派一行（server、任务、目录、模型、耗时、状态、失败原因、tokens/成本、父会话） | `limit`、`server`、`status` | 只读 | 无（进程内台账；HTTP 版 `GET /api/opencode-client/delegations`，`DELETE` 清空） | 失败行带 `errorName`/`errorCode`；`finish=length` / `content-filter` / `error` 记为 `failed` 并写明原因（`error` 带远端错误身份）；未报价模型显示 `unpriced`；进程重启即清空 |
+| `opencode_delegations` | 回看本进程的委派台账：每次委派一行（server、任务、目录、模型、耗时、状态、失败原因、tokens/成本、父会话） | `limit`、`server`、`status` | 只读 | 无（进程内台账；HTTP 版 `GET /api/opencode-client/delegations`，`DELETE` 清空）。`server=` 过滤按台账里记录的值匹配，可查已从配置移除的 server（与「未知 id 报错」的远端工具有意不同，因为这是本地只读历史） | 失败行带 `errorName`/`errorCode`；`finish=length` / `content-filter` / `error` 记为 `failed` 并写明原因（`error` 带远端错误身份）；未报价模型显示 `unpriced`；进程重启即清空 |
 | `opencode_progress` | 查看运行中远端任务与**后台任务**的实时进度：当前工具/步骤、后台命令与已跑时长、输出 tail | `server`（省略=全部） | 只读 | SSE 进度缓存 + `GET /session/active` + `GET /experimental/job`（后台 job） | 兜底状态端点用 `/session/active`；后台任务来自 `/experimental/job`。  |
 | `opencode_abort` | 中止运行中的远端会话；等待中的委派会以 abort 错误返回而不是挂起 | `server`、`session`（必填） | 可变 | `POST /session/{id}/interrupt`（响应 `{interrupted}`） | 远端以 `interrupted` 结束；等待中的委派返回 abort 错误。  |
 
@@ -63,8 +71,8 @@
 |---|---|---|---|---|---|
 | `opencode_fork` | 把会话分叉成一个新的分支会话，返回新会话 id | `server`、`session`（必填）、`message`（可选分叉点消息 id） | 可变（仅新建会话） | `POST /session/{id}/fork`（`{before?}`，响应 `{data}`） | 分叉点字段为 `before`。  |
 | `opencode_children` | 列出某会话派生的子会话（例如远端 subagent 创建的） | `server`、`session`（必填） | 只读 | `GET /session?parentID=&limit=200` | 无 `/children`，改用列表过滤。  |
-| `opencode_summarize` | 压缩/总结会话历史（更新会话 summary） | `session`、`model`（可选，`provider/model`）、`server` | 可变 | `POST /session/{id}/compact`（无 body） | 映射为 `compact`，使用会话自身的 agent/model，`model` 可省略。  |
-| `opencode_init` | 运行远端 `/init` 流程（写/更新 AGENTS.md） | `session`、`model`（可选）、`confirm=true`（必填）、`server` | 可变（写文件） | `POST /session/{id}/command {name:"init",text:""}` 并等待本轮 | 通过内置 `init` 命令异步执行并等待该轮结束；`confirm=true` 强制。  |
+| `opencode_summarize` | 压缩/总结会话历史（更新会话 summary） | `session`（必填）、`model`（可选，`provider/model`）、`server` | 可变 | `POST /session/{id}/compact`（无 body） | 映射为 `compact`，使用会话自身的 agent/model，`model` 可省略。  |
+| `opencode_init` | 运行远端 `/init` 流程（写/更新 AGENTS.md） | `session`（必填）、`model`（可选）、`confirm=true`（必填）、`server` | 可变（写文件） | `POST /session/{id}/command {name:"init",text:""}` 并等待本轮 | 通过内置 `init` 命令异步执行并等待该轮结束；`confirm=true` 强制。  |
 
 ## 4. 目录与工具发现
 

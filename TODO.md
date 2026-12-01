@@ -192,17 +192,19 @@
 
 ### P2
 
-- [ ] **工具层 `server=` 静默回落到第一台**（`lib/tools.js` 15 处 `|| defaultServer`，与 `opencode_delegate`
-  的显式拒绝策略冲突）。验收：多 server 时未知/缺省 `server` 返回明确错误，不执行、不写入任何远端。
 - [ ] **无 agent 的表单请求既不回答也不上报**（`lib/interactions.js`：HTTP `/delegate` 起的 run 没有 `run.agent`，
   默认 `question: ignore` 时直接 return，看板没有 "needs you"）。验收：该路径触发表单时挂起并在看板可见。
-- [ ] **参数必填性没进 schema**（`lib/tools.js` 无 `required: true`，而 dsh DSL 支持且内置工具在用）。
-  验收：`task`/`session`/`command`/`path` 等在 schema 里 required，缺参在入口被拒。
 - [ ] **路由未透传 `request.signal`**（`lib/http.js` 已支持 `options.signal`，`lib/routes.js` 未使用）。
   验收：页面关闭/请求断开时 `/usage`、`/board` 的远端请求被中止。
 
 ### P3
 
+- [ ] **HTTP 路由的 `findServer` 仍静默回落第一台**（`lib/routes.js:78`；handler 依赖该行为）。
+  验收：要么与工具层统一为显式拒绝，要么在文档里写明 HTTP 面的回落契约。
+- [ ] **`opencode_board` 过滤后计数仍是全局值**（unseenCount/idleCount/live/health）：行按 server 过滤、
+  标题计数不跟随。验收：过滤后计数只统计选中 server（或标题标注「全局」）。
+- [ ] **`opencode_delegate` 自带 `pickServer`**，与 `lib/server-select.js` 语义相同但文案不同
+  （空列表时 `configured: ` vs `configured: (none)`）。验收：复用 selectServer，避免后续漂移。
 - [ ] **同 session 并发委派重复计费**：台账按"会话在 attach→settle 的差值"记账，同一会话上重叠的两个 run
   无法区分（`trackRun` 不拒绝第二个），cost/tokens 会翻倍；建议同会话串行化或在工具描述里写明。
 - [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、

@@ -1,3 +1,27 @@
+## 1.4.2 (unreleased) — [tools] 工具契约收紧：server= 显式拒绝 + required schema
+
+### Fixed
+
+- **`server=` 不再静默回落到第一台**（#97）：16 个单目标工具（messages / session_info / command /
+  shell / git_status / git_diff / read_file / find / fork / summarize / init / children / abort /
+  prompt / share / subagent）原先用 `servers.find(...) || defaultServer`，多机配置下 typo 会打到错误机器。
+  现在统一走共享 resolver（`lib/server-select.js`，与 `opencode_delegate` 同策略）：显式未知 id 报错并
+  列出已配置 server；多机时省略 `server=` 报 `server is required …`；只有单机时才默认该台。
+- **聚合型工具的未知 server 也报错**：`opencode_board` / `opencode_usage` / `opencode_sessions` /
+  `opencode_search` / `opencode_agents` / `opencode_mcp` / `opencode_progress` 及 catalog 类工具显式给出
+  不存在的 id 时返回错误，而不是空结果。
+
+### Changed
+
+- **必填参数进 schema**（#97）：`task` / `session` / `command` / `path` / `query` / `confirm` 等 20 个
+  参数标注 `required: true`，缺参由 dsh 在入口拒绝；工具描述里的 `server` 说明同步为"多机时必须显式"。
+- 文档同步：`docs/TOOLS.zh.md` 的 server 参数约定拆成「单目标 / 聚合」两段并补充 required 说明。
+
+### Tests
+
+- 新增 `test/tool-contract.test.js`：30 个工具定义用真实 dsh DSL 编译（host 上可用时）、required
+  标注断言、未知/缺省 server 在单机与多机下的行为（且不调用远端）、聚合工具的过滤与未知 id 拒绝。
+
 ## 1.4.1 (2026-12-01) — [delegate] 异步链路补齐，同步入口进入废弃期
 
 ### Added
