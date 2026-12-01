@@ -3,7 +3,21 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.4.1`** (2026-12-01, annotated tag `v1.4.1`): **async delegation parity and the
+**Current release: `1.4.2`** (2026-12-01, annotated tag `v1.4.2`): **tool contract, session hardening
+and board provenance.** The tool layer no longer guesses a remote: `server=` on the 16 single-target
+tools shares one resolver (`lib/server-select.js`) where an unknown id is an error and an omitted id is
+only valid with a single configured remote; fan-out tools reject unknown ids, and 20 mandatory parameters
+are declared `required` in the schema. Session/route hardening: forms whose run has no dsh agent stay
+pending and surface on the board, completion waits bind to the current turn (a failed baseline read no
+longer settles on the previous idle; one awaited turn per session), abort marks are written only for
+confirmed interrupts and expire, agent/model switch failures reject instead of silently prompting with
+the old config, malformed JSON bodies answer 400, and `/usage`/`/board` abort their remote work when the
+request goes away. Client: the board badges dsh-delegated sessions and renders the in-memory delegation
+ledger (latest 5, expandable, remote filter, process-local). P3 cleanup: the v1 `/global/health` fallback
+requires an explicit 1.x version and has its own 2 s budget, `/sse/retry` conflicts carry machine codes,
+the transient probe TTL aligns with the board refresh, and the agents test no longer races on a port.
+
+**1.4.1** (2026-12-01, annotated tag `v1.4.1`): **async delegation parity and the
 start of the blocking entry points' sunset.** `opencode_delegate` now accepts `schema=` / `agent=` /
 `model=` / `title=` — an object-root JSON schema is prechecked before a session is created, the validated
 result arrives as `Structured result:` in the dsh completion notice, and the explicit remote selection

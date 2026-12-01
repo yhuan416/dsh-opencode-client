@@ -1,4 +1,4 @@
-## 1.4.2 (unreleased) — [tools] 工具契约收紧：server= 显式拒绝 + required schema
+## 1.4.2 (2026-12-01) — [tools/sessions/client] 工具契约、会话收口、看板台账
 
 ### Added
 
