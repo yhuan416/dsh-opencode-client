@@ -219,8 +219,17 @@ test('the delegation index joins ledger rows by server and session', () => {
     null,
   ])
   assert.equal(index.size, 2, 'the same session id on another server is a different run')
-  assert.equal(index.get('n100:ses_a').id, 1)
-  assert.equal(index.get('e5:ses_a').status, 'failed')
+  assert.equal(index.get('n100\u0000ses_a').id, 1)
+  assert.equal(index.get('e5\u0000ses_a').status, 'failed')
+})
+
+test('the delegation index keeps the newest run for a continued session', () => {
+  const { exports } = loadClient()
+  const older = { id: 1, server: 'n100', sessionId: 'ses_a', status: 'ok', startedAt: 100, durationMs: 1000 }
+  const newer = { id: 2, server: 'n100', sessionId: 'ses_a', status: 'running', startedAt: 200, durationMs: null }
+  // The ledger is newest-first, but stay correct even if a caller reverses it.
+  assert.equal(exports.__test.delegationIndex([newer, older]).get('n100\u0000ses_a').id, 2)
+  assert.equal(exports.__test.delegationIndex([older, newer]).get('n100\u0000ses_a').id, 2)
 })
 
 test('the ledger dedupe key ignores an unchanged re-fetch and notices status changes', () => {
@@ -287,6 +296,20 @@ test('the ledger panel reports a failed read instead of an endless loading line'
     const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
     assert.match(flat, /读取委派台账失败：HTTP 500/)
     assert.match(flat, /刷新/, 'the panel offers a retry')
+    // The retry must actually re-poll, not just render a label.
+    let refreshes = 0
+    const originalRefresh = exports.__test.ledgerWatch.refresh
+    exports.__test.ledgerWatch.refresh = function () { refreshes += 1 }
+    try {
+      React.reset()
+      const tree = renderTree(React, registered.main({ subject: SUBJECT }))
+      const retry = findNodeWithChild(tree, '刷新')
+      assert.ok(retry !== null, 'retry button is rendered')
+      retry.props.onClick()
+      assert.equal(refreshes, 1, 'clicking retry re-polls the ledger')
+    } finally {
+      exports.__test.ledgerWatch.refresh = originalRefresh
+    }
   } finally {
     exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
     exports.__test.ledgerWatch.publish({ value: null, error: null, lastPollAt: 0 })

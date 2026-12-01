@@ -314,7 +314,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   Backed by `GET /api/opencode-client/board`, polled every 5 s and paused while the page is hidden.
   Delegated sessions carry a `委派` chip (kind / model / status / duration / parent on hover), and a
   "委派台账" panel lists this process's delegation history (latest 5, expandable; process-local —
-  a dsh restart clears it). Both join the board snapshot with `GET /api/opencode-client/delegations`.
+  a dsh restart clears it). The chip joins the board snapshot with `GET /api/opencode-client/delegations`;
+  the panel is an independent recent-50 list filtered by the remote chip.
 - **Plugin page** — "OpenCode Client" section: servers/workspaces/sessions, session ids, active
   tool, messages, create session.
 - **Embedded OpenCode UI** — a server row's "打开" button opens the real OpenCode Web UI in a
