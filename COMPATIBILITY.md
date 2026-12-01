@@ -301,11 +301,12 @@ Covered by the 1.x compatibility promise:
 - `opencode_*` tool names and their documented parameters / return shape.
 - The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`),
   `permission`, `question`, `pathMap`, `routing`.
-- The 15 host routes in the 1.x compatibility promise: the 14 routes the bundled UI calls
-  (`/api/opencode-client/about`, `/board`, `/delegations`, `/insights`, `/insights/activity`,
-  `/insights/skills`, `/probe`, `/seen`, `/servers`, `/servers/remove`, `/servers/update`,
-  `/sse/retry`, `/upgrade`, `/usage`) plus `/list`, which predates the trim and is kept until
-  **`3.0.0`**.
+- The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
+  (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
+  `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus
+  `/delegations`, `/servers/update` and `/sse/retry`, which **2.1.0** explicitly brings under the
+  promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage: removal
+  is a major change, revisited at **`3.0.0`**.
 
 Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` were deprecated in
 `1.4.1`, kept through the 1.x line, and removed in **`2.0.0`**. New integrations use
