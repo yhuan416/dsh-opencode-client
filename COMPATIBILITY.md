@@ -3,7 +3,19 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `2.1.1`** (2026-12-01, annotated tag `v2.1.1`): **P3 robustness batch.** Eleven
+**Current release: `2.1.2`** (2026-12-01, annotated tag `v2.1.2`): **delegated/waiting runs are
+auto-marked read.** When a run that dsh consumed finishes with `completed`, the plugin now pushes the
+remote read marker (`session.view`) with the idle watermark captured for that turn, so delegated and
+`wait=true` results no longer pile up in "finished, not looked at". Only `completed` is marked:
+`error` / `aborted` / `max-tokens` / `refusal` stay unread on purpose. The marker pushes the observed
+watermark and never re-reads the session, so a newer turn started after the wait lock is released keeps
+its own unread state (OpenCode's `session.view` is monotonic: `idle > time.idle` or an already-read
+watermark is a no-op, otherwise `viewed = max(idle, viewed)`, which is why a wall clock like
+`Date.now()` is silently ignored). Configure per server with `autoSeenDelegations: false` to keep all
+runs unread; re-adding a server resets it to the default. The delegation chip and ledger rows are
+unchanged. `2.1.1` was the P3 robustness batch.
+
+**2.1.1** (2026-12-01, annotated tag `v2.1.1`): **P3 robustness batch.** Eleven
 correctness fixes: HTTP `/seen` now rejects unknown ids / omitted ids with several servers (no silent
 first-server fallback); `opencode_board` filtering also scopes the counts/health; the delegation tool
 reuses the shared server resolver; the awaited-turn lock now covers `prepareTurn`'s remote agent/model
