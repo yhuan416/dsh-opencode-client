@@ -211,7 +211,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   `wait=true` 则阻塞等本轮结束）；用 `opencode_messages`/`opencode_progress` 读回复，再发下一条。
   远端会话可跨 dsh 回合长期存活。
 - **完成等待** — SSE 事件驱动（远端结束立即返回），5s 轮询兜底，再阻塞等待。
-  完成判定来自 `session.execution.succeeded|failed|interrupted`。
+  完成判定来自 `session.execution.succeeded|failed|interrupted`。完成的等待轮次被 dsh 消费后同样
+  自动点掉远端未读（某台 server 设 `autoSeenDelegations: false` 关闭）。
 - **实时进度** — `opencode_progress`（当前工具/步骤、耗时、输出 tail），由 SSE 工具事件驱动；
   委派完成由 SSE 完成事件触发。
 - **中止** — `opencode_abort` 停止远端运行中的会话（`session.interrupt`）；等待中的
@@ -379,7 +380,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
         # directory: /home/user/workspace   # 调用方未给目录时的默认远端目录
         # agent: plan            # 委派默认 agent
         # model: deepseek/deepseek-chat      # 默认模型 "provider/model"
-        # autoSeenDelegations: true          # 委派完成被 dsh 消费后自动标记已读（默认开）
+        # autoSeenDelegations: true          # 委派/等待完成被 dsh 消费后自动标记已读（默认开）
     permission: ask              # ask（默认，审批卡）| allow | reject
     question: ignore             # ignore（默认：挂起 + 看板「需要你」+ 通知）| reject（无人值守时直接 dismiss）
     pathMap:                     # 本地/远端路径布局不同时

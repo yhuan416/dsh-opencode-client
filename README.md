@@ -211,7 +211,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   session alive across dsh turns.
 - **Completion wait** — `prompt_async` + SSE event-driven (returns immediately when the remote
   finishes), 5 s polling fallback, then a blocking wait. Completion is detected from
-  `session.execution.succeeded|failed|interrupted`.
+  `session.execution.succeeded|failed|interrupted`. A completed waited turn is likewise marked read
+  on the remote once dsh consumes it (`autoSeenDelegations: false` opts out per server).
 - **Live progress** — `opencode_progress` (current tool/step, elapsed, output tail) fed by SSE
   tool events; delegation completes on the SSE completion event.
 - **Abort** — `opencode_abort` stops a running remote session (`session.interrupt`); a
@@ -407,7 +408,7 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
         # directory: /home/user/workspace   # default remote dir when the caller does not give one
         # agent: plan            # default OpenCode agent for delegation
         # model: deepseek/deepseek-chat      # default model "provider/model"; v2 also "provider/model#variant"
-        # autoSeenDelegations: true          # mark a completed delegation read once dsh consumes it (default on)
+        # autoSeenDelegations: true          # mark a completed run/turn read once dsh consumes it (default on)
     permission: ask              # ask (default, dsh approval card) | allow | reject
     question: ignore             # ignore (default: keep pending on the board + notify) | reject (dismiss, unattended)
     pathMap:                     # only when local and remote path layouts differ

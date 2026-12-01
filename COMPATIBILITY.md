@@ -342,15 +342,18 @@ Covered by the 1.x compatibility promise:
   answers 400 instead of silently writing the read marker to the first configured server. The
   bundled UI always sends the id it is looking at, so the promise is about route shape, not about
   preserving the old fallback.
-- **Automatic read marker for completed delegations (added in 2.1.2, opt-out)**: once dsh consumes a
-  `completed` delegated run, the provider reads that session's `time.idle` and pushes OpenCode's own
-  `POST /session/{id}/view` read marker for exactly that transition, then drops the cached listing,
-  so the run leaves the board's "finished, not looked at" section instead of waiting for a manual
-  `/seen` (the endpoint only matches the observed idle transition, so a wall-clock value is a silent
-  no-op). Failed / aborted / `max-tokens` / `refusal` runs are deliberately left unread, and a
-  server's `autoSeenDelegations: false` restores the previous "everything stays unread" behaviour.
-  The endpoint is OpenCode-owned and already used by `/seen`, so no host-route or tool contract
-  changes.
+- **Automatic read marker for completed delegations and awaited waits (added in 2.1.2, opt-out)**:
+  once dsh consumes a `completed` delegated run — async provider `settle()` and the synchronous
+  `waitAssistant.finish()` hook used by `opencode_prompt(wait=true)` / `runCommand` / `initSession`
+  alike — it reads that session's `time.idle` and pushes OpenCode's own
+  `POST /session/{id}/view` read marker for exactly that transition (`lib/sessions.js`
+  `markSessionSeen`). The async provider also drops the cached listing so the run leaves the board's
+  "finished, not looked at" section instead of waiting for a manual `/seen` (the endpoint only
+  matches the observed idle transition, so a wall-clock value is a silent no-op). Failed / aborted /
+  `max-tokens` / `refusal` runs are deliberately left unread, and a server's
+  `autoSeenDelegations: false` restores the previous "everything stays unread" behaviour for **both**
+  paths (the idle read is skipped too). The endpoint is OpenCode-owned and already used by `/seen`,
+  so no host-route or tool contract changes.
 
 Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` were deprecated in
 `1.4.1`, kept through the 1.x line, and removed in **`2.0.0`**. New integrations use

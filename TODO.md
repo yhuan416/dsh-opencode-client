@@ -214,13 +214,12 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   `parseFailures` 滑动窗口 + `/board` 暴露）；PR #125 两轮 review（deepseek 阻塞 wait 锁未覆盖
   `prepareTurn` + 建议批、grok 的 completion 过滤方向/台账 loading 占位/pre-abort unhandled 等）
   同批修复；无 defer。逐条改法与测试见 CHANGELOG `2.1.1`
-- 2.1.2：委派完成自动已读（`provider.settle()` 对 `completed` 先读会话 `time.idle` 再
-  `markSessionViewed` + `invalidateSnapshot`；`Date.now()` 在 2.4.2 上是 no-op，真机已验证；
-  失败/中止保持未读；`autoSeenDelegations: false` 可关；`opencode-auto` 自动继承；
-  `waitAssistant` 增 `markViewed` 选项避免同 turn 重复写入），台账「委派」chip 不变。
-  已知未覆盖：`lib/delegate.js` 共享 `finish()` 的 `Date.now()` 标记在真实 2.4.2 上同样 no-op
-  （`opencode_prompt(wait=true)` 等同步等待路径），留待下一版统一改为读 `time.idle`。
-  见 CHANGELOG `2.1.2`
+- 2.1.2：委派/等待完成自动已读（`lib/sessions.js` 新增 `markSessionSeen`：读会话 `time.idle` 再
+  `session.view`，`Date.now()` 在 2.4.2 上是 no-op，真机已验证；异步 `provider.settle()` 与同步
+  `waitAssistant.finish()`（`opencode_prompt(wait=true)` 等）都改用它；异步路径再
+  `invalidateSnapshot`；失败/中止保持未读；`autoSeenDelegations: false` 两条路径都关；
+  `opencode-auto` 自动继承；`markViewed` 选项避免同 turn 重复写入），台账「委派」chip 不变。
+  无 defer 项。见 CHANGELOG `2.1.2`
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 

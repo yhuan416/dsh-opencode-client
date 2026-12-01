@@ -9,7 +9,7 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { createObservation } from '../lib/observation.js'
 import { createRoutes } from '../lib/routes.js'
-import { summarizeSession, markSessionViewed } from '../lib/sessions.js'
+import { summarizeSession, markSessionViewed, markSessionSeen } from '../lib/sessions.js'
 
 function startServer(routes) {
   return new Promise(function (resolve) {
@@ -138,4 +138,50 @@ test('summarizeSession carries busy/idle/viewed and outcome, and v1 simply lacks
   assert.equal(v1.busyAt, undefined)
   assert.equal(v1.idleAt, undefined)
   assert.equal(v1.viewedAt, undefined)
+})
+test('markSessionSeen marks the session\'s own idle transition viewed', async function () {
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.3.0' } },
+    '/api/session/ses_seen': function () { return { data: { id: 'ses_seen', time: { created: IDLE - 9000, busy: IDLE - 4000, idle: IDLE } } } },
+    '/api/session/ses_seen/view': function () { return { __status: 204 } },
+  })
+  try {
+    const server = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw' }])[0]
+    const result = await markSessionSeen(server, 'ses_seen')
+    assert.deepEqual(result, { supported: true, ok: true, idle: IDLE })
+    assert.equal(fake.views().length, 1)
+    // The body carries the session's own idle transition, never `Date.now()`:
+    // OpenCode only marks a transition it can match exactly.
+    assert.deepEqual(JSON.parse(fake.views()[0].body), { idle: IDLE })
+  } finally {
+    await fake.close()
+  }
+})
+
+test('markSessionSeen never guesses an idle when the session reports none', async function () {
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.3.0' } },
+    '/api/session/ses_open': function () { return { data: { id: 'ses_open', time: { created: 1, updated: 2 } } } },
+  })
+  try {
+    const server = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw' }])[0]
+    const result = await markSessionSeen(server, 'ses_open')
+    assert.equal(result.ok, false)
+    assert.match(result.error, /idle required/)
+    assert.equal(fake.views().length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('markSessionSeen honours autoSeenDelegations: false without touching the server', async function () {
+  const fake = await startServer({ '/api/info': function () { return { version: '2.3.0' } } })
+  try {
+    const server = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw', autoSeenDelegations: false }])[0]
+    const result = await markSessionSeen(server, 'ses_seen')
+    assert.deepEqual(result, { supported: true, ok: false, skipped: 'disabled' })
+    assert.equal(fake.requests.length, 0, 'the opt-out skips the idle read and the view write')
+  } finally {
+    await fake.close()
+  }
 })
