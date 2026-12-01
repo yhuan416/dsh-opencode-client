@@ -63,7 +63,7 @@
   },
   "scripts": {
     "test": "node --test",
-    "check": "node scripts/check.mjs && node scripts/check-manifest.mjs && node --test",
+    "check": "node scripts/check.mjs && node scripts/check-manifest.mjs && node --test --test-concurrency=1",
     "e2e": "node scripts/e2e-live.mjs",
     "manifest": "node scripts/check-manifest.mjs",
     "prepublishOnly": "npm run check"
