@@ -70,12 +70,12 @@
 
 ### 2.1 HTTP API 面（第三面）
 
-`lib/routes.js` 共 **40 条**宿主路由：
+`lib/routes.js` 共 **39 条**宿主路由：
 
 - 观测台在用 **11 条**：`/board`、`/list`、`/probe`、`/seen`、`/usage`、`/insights`、
   `/insights/activity`、`/insights/skills`、`/upgrade`、`/servers`、`/servers/remove`
-- 其余 **29 条**仓库内**没有调用方**（工具面直连 `lib/*`，e2e 直连 OpenCode）：`/abort`、`/agents`、
-  `/children`、`/command`、`/commands`、`/delegate`、`/events`、`/file`、`/find`、`/fork`、`/git/*`、
+- 其余 **28 条**仓库内**没有调用方**（工具面直连 `lib/*`，e2e 直连 OpenCode）：`/abort`、`/agents`、
+  `/children`、`/command`、`/commands`、`/events`、`/file`、`/find`、`/fork`、`/git/*`、
   `/init`、`/mcp`、`/messages`、`/models`、`/progress`、`/prompt`、`/references`、`/search`、`/session`、
   `/session-info`、`/sessions`、`/share`、`/shell`、`/skills`、`/status`、`/summarize`、`/tools`
 
@@ -191,6 +191,13 @@
 - **文档重整**：2026-11-28 把原 §0.1–§8、§11 的完成清单从本文件移出（内容已在 CHANGELOG 与 git 历史里），
   本文件只保留未完成项、待裁决策与边界。
 
+- 1.5.0：删除 `opencode_share` / `opencode_tools`（OpenCode 2 无端点），工具数 31→29
+- 1.5.0：client bundle 的 scheduler timer / visibilitychange / `<style>` 由 `apply()` 返回的 fiber disposer 清理
+- 1.5.0：删除重复的 `insightBarsSkeleton` / `insightActivitySkeleton` 声明（保留精确网格版）
+- 1.5.0：skills 扫描被新筛选取代后不再把 loading 置 false（消除假空态）
+- 1.5.0：README 两版 UI 描述对齐（面板内视图 + 返回/↗）
+- 2.0.0：删除阻塞派发链路（`opencode_subagent`、`/delegate`、`lib/run.js`），工具数 29→28
+
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 
 来源：对 `58f8a51`（v1.3.0）master 的完整 review（4 路并行审查 + 逐条复核）。已修：1.3.1 修掉 `https://` 静默降级、raw 断流不 settle、raw 无绝对超时/体积上限、SSE 只认 LF-LF；
@@ -199,8 +206,6 @@
 阻塞委派 `finish=error` 记成成功、`outputSchema` 校验改用 dsh `validateJsonSchemaValue`、
 `/probe` 假成功、provider `error` 无 diagnostic、`dsh-tools` 解析失败无告警。
 以下**尚未修**，按严重度排列，每条带验收标准。
-
-### P2
 
 
 ### P3
@@ -227,8 +232,3 @@
 - [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、
   `/insights/activity`、`/upgrade` 仍用 `.catch(function () {})`，失败时用量/服务卡与洞察面板停在骨架或空态。
   本批只修了 `/board` 与设置页的四个块（#96）；验收：任一请求失败时对应面板显示失败态 + 重试。
-- [ ] `opencode_tools`、`opencode_share` 在 OpenCode 2 上永远失败：不再注册（或按版本 gate），同步工具数文档。
-- [ ] client 模块级 `setInterval` / `visibilitychange` / `<style>` 无 disposer（HMR/禁用后旧 bundle 仍在跑）。
-- [ ] `lib/client.js` 两组同名 `insightBarsSkeleton` / `insightActivitySkeleton` 声明，前一份是死代码（会布局跳变）。
-- [ ] skills 扫描 abort 后旧链仍置 `setSkillsLoading(false)`（切窗口后假空态）。
-- [ ] README 两版 UI 描述与实现不符（overlay /「全屏」vs 面板内视图 + 返回/↗）。
