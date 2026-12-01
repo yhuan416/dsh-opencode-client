@@ -230,6 +230,11 @@ test('the delegation index keeps the newest run for a continued session', () => 
   // The ledger is newest-first, but stay correct even if a caller reverses it.
   assert.equal(exports.__test.delegationIndex([newer, older]).get('n100\u0000ses_a').id, 2)
   assert.equal(exports.__test.delegationIndex([older, newer]).get('n100\u0000ses_a').id, 2)
+  // Same millisecond: the higher row id is the later run.
+  const sameA = { id: 10, server: 'n100', sessionId: 'ses_b', status: 'ok', startedAt: 500 }
+  const sameB = { id: 11, server: 'n100', sessionId: 'ses_b', status: 'running', startedAt: 500 }
+  assert.equal(exports.__test.delegationIndex([sameA, sameB]).get('n100\u0000ses_b').id, 11)
+  assert.equal(exports.__test.delegationIndex([sameB, sameA]).get('n100\u0000ses_b').id, 11)
 })
 
 test('the ledger dedupe key ignores an unchanged re-fetch and notices status changes', () => {
