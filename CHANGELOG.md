@@ -1,5 +1,13 @@
 ## 1.4.2 (unreleased) — [tools] 工具契约收紧：server= 显式拒绝 + required schema
 
+### Added
+
+- **看板标记委派来源 + 委派台账面板**（#105 阶段 A）：看板会话卡对台账里存在的会话显示「委派」chip
+  （hover 显示 kind / model / 状态 / 耗时 / parent）；新增「委派台账」区块（最新 5 行，可展开到 50；
+  运行中显示「委派中」，失败行带 `errorName`/`errorCode`；与顶部 server chip 过滤联动；注明「仅本进程」）。
+  数据由 client 侧用 `GET /api/opencode-client/delegations?limit=50` 与 `/board` 快照 join（12s 轮询 +
+  稳定投影去重，失败显示错误 + 重试），Host 无改动。
+
 ### Fixed
 
 - **`server=` 不再静默回落到第一台**（#97）：16 个单目标工具（messages / session_info / command /

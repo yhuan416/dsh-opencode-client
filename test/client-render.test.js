@@ -209,3 +209,86 @@ test('a failed poll keeps the last board value and re-notifies only on a new rea
   assert.equal(boardWatch.state, first, 'the same failure must not re-notify subscribers')
   boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
 })
+
+test('the delegation index joins ledger rows by server and session', () => {
+  const { exports } = loadClient()
+  const index = exports.__test.delegationIndex([
+    { id: 1, server: 'n100', sessionId: 'ses_a', status: 'ok' },
+    { id: 2, server: 'e5', sessionId: 'ses_a', status: 'failed' },
+    { id: 3, server: 'n100', sessionId: null },
+    null,
+  ])
+  assert.equal(index.size, 2, 'the same session id on another server is a different run')
+  assert.equal(index.get('n100:ses_a').id, 1)
+  assert.equal(index.get('e5:ses_a').status, 'failed')
+})
+
+test('the ledger dedupe key ignores an unchanged re-fetch and notices status changes', () => {
+  const { exports } = loadClient()
+  const key = exports.__test.delegationSerializationKey
+  const row = { id: 1, server: 'n100', sessionId: 'ses_a', status: 'running', task: 'work' }
+  const summary = { total: 1, ok: 0, failed: 0, aborted: 0, running: 1 }
+  const first = key({ rows: [row], summary: summary })
+  assert.equal(key({ rows: [row], summary: summary }), first, 'a new object with the same content must not re-render')
+  const done = Object.assign({}, row, { status: 'ok' })
+  assert.notEqual(key({ rows: [done], summary: summary }), first, 'a status change must re-render')
+})
+
+test('the board badges delegated sessions and renders the in-memory ledger panel', () => {
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  const ledgerRow = {
+    id: 7, kind: 'subagent', server: 'n100', sessionId: 'ses_del', status: 'ok',
+    durationMs: 12345, model: 'xai/grok-4.7#high', parent: 'parent_1',
+    startedAt: now - 20000, endedAt: now - 7000, cost: 0.12,
+    tokens: { input: 10, output: 2 }, task: 'review the diff',
+    error: null, errorName: null, errorCode: null,
+  }
+  exports.__test.ledgerWatch.publish({
+    value: { rows: [ledgerRow], summary: { total: 1, ok: 1, failed: 0, aborted: 0, running: 0 } },
+    error: null,
+    lastPollAt: now,
+  })
+  exports.__test.boardWatch.publish({
+    value: {
+      at: now,
+      servers: [{ id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, probe: { at: now }, sse: { state: 'open' }, pending: 0 }],
+      needsMe: [], unseen: [], background: [], unknown: [], idle: [],
+      running: [{ serverId: 'n100', sessionId: 'ses_del', title: 'delegated session', directory: '/tmp', status: 'running', since: now - 5000, updatedAt: now - 5000 }],
+      idleCount: 0,
+      unseenCount: 0,
+    },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /委派台账/, 'the ledger panel is rendered on the board')
+    assert.match(flat, /仅本进程/, 'the panel says the ledger is process-local')
+    assert.match(flat, /dsh 委派 · subagent/, 'the session card carries the delegated chip tooltip')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+    exports.__test.ledgerWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('the ledger panel reports a failed read instead of an endless loading line', () => {
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  exports.__test.ledgerWatch.publish({ value: null, error: 'HTTP 500', lastPollAt: 0 })
+  exports.__test.boardWatch.publish({
+    value: { at: now, servers: [], needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /读取委派台账失败：HTTP 500/)
+    assert.match(flat, /刷新/, 'the panel offers a retry')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+    exports.__test.ledgerWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})

@@ -160,6 +160,13 @@ assert.match(clientSource, /看板读取失败/)
 assert.match(clientSource, /function staleBadge\(error, onRetry\)/)
 assert.match(clientSource, /刷新失败/)
 assert.match(clientSource, /function BoardFreshness\(props\)/)
+// Delegation provenance on the board (#105): one client-side join, a stable
+// dedupe key (no render churn from the 12s ledger poll) and the in-memory caveat.
+assert.match(clientSource, /function delegationIndex\(rows\)/)
+assert.match(clientSource, /function delegationSerializationKey\(payload\)/)
+assert.match(clientSource, /var ledgerWatch = \{/)
+assert.match(clientSource, /boardDelegationSection\(ledgerState, ledgerRows, active/)
+assert.match(clientSource, /仅本进程/)
 assert.match(clientSource, /"更新于 " \+ new Date\(shown\)\.toLocaleTimeString\(\)/)
 // Opt-in instrumentation for the "page still feels janky" question.
 assert.match(clientSource, /function perfMark\(name\)/)
