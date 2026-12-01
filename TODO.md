@@ -214,11 +214,14 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   `parseFailures` 滑动窗口 + `/board` 暴露）；PR #125 两轮 review（deepseek 阻塞 wait 锁未覆盖
   `prepareTurn` + 建议批、grok 的 completion 过滤方向/台账 loading 占位/pre-abort unhandled 等）
   同批修复；无 defer。逐条改法与测试见 CHANGELOG `2.1.1`
-- 2.1.2：委派/等待完成自动已读（`lib/sessions.js` 新增 `markSessionSeen`：读会话 `time.idle` 再
-  `session.view`，`Date.now()` 在 2.4.2 上是 no-op，真机已验证；异步 `provider.settle()` 与同步
-  `waitAssistant.finish()`（`opencode_prompt(wait=true)` 等）都改用它；异步路径再
-  `invalidateSnapshot`；失败/中止保持未读；`autoSeenDelegations: false` 两条路径都关；
-  `opencode-auto` 自动继承；`markViewed` 选项避免同 turn 重复写入），台账「委派」chip 不变。
+- 2.1.2：委派/等待完成自动已读（`lib/sessions.js` 新增 `markSessionSeen(server, sessionId,
+  水位)`：把「消费完成时观察到的 idle 水位」推给 `session.view`；上游是单调语义——`input.idle >
+  time.idle` 或已读即 no-op，否则 `viewed = max(input.idle, viewed)`，所以 `Date.now()`（晚于 idle）
+  才是一直 no-op 的原因；水位在等待仍持锁时捕获、helper 不回读当前 idle，避免锁释放后新 turn 被标
+  已读；异步 `provider.settle()` 与同步 `waitAssistant.finish()`（`opencode_prompt(wait=true)` 等）
+  都用它，成功后都 `invalidateSnapshot`，异步还清本地 observation；`length`/`content-filter`/`error`
+  finish 与失败/中止保持未读；`autoSeenDelegations: false` 两条路径都关；`opencode-auto` 自动继承；
+  `markViewed`/`onObserved` 选项避免同 turn 重复写入并透传水位），台账「委派」chip 不变。
   无 defer 项。见 CHANGELOG `2.1.2`
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）

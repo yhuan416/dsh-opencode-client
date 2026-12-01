@@ -393,6 +393,10 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       failover: true             # start 发布前失败时换下一台
 ```
 
+`autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
+替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填
+`autoSeenDelegations: false`。
+
 `apiVersion: auto`（默认）每台 server 通过 `client.server.info()` 探测一次 `/api/info`。401 表示密码缺失或错误；
 其它探测失败会记录在 `server.versionProbe`（启动时打印一次）并以明确错误呈现。返回 v1 的
 server 会被 `opencode.v1_unsupported` 拒绝。可用 `apiVersion: 2` 跳过探测。可先自检：

@@ -421,6 +421,10 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
       failover: true             # try the next candidate when a start fails before publication
 ```
 
+`autoSeenDelegations` is a server-level field: editing a server through `servers/update` keeps it, but
+`POST /servers` replaces the whole entry, so **re-adding a server with the same id resets it to the
+default `true`** — re-enter `autoSeenDelegations: false` if you want the opt-out back.
+
 `apiVersion: auto` (the default) asks `/api/info` once per server through `client.server.info()`. A 401 means the password is
 missing or wrong; any other probe failure is recorded on `server.versionProbe` (logged once) and
 surfaces as a clear error. A server that answers as v1 is rejected with
