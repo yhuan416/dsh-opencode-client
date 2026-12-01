@@ -143,8 +143,7 @@
 
 ## 6. 决策记录（append-only）
 
-- **阻塞/异步分工（1.5.0，A5）**：`opencode_subagent` + `POST /delegate` **保留为同步等待**路径，
-  定位是「等远端 agent/model/附件结果的同步入口」；`opencode_delegate`（异步激活）是默认推荐。
+- **阻塞/异步分工（1.5.0，A5）**：`opencode_subagent` + `POST /delegate` 是 1.x 的同步等待路径；**2.0 已删除**，`opencode_delegate`（异步激活）是唯一默认入口。
   只有 seam 补齐 `attachments` / `agent+model` 选择后才重新评估收敛；**2.0 已执行**：阻塞路径删除，附件功能按 #101 决策接受缺口并写入 COMPATIBILITY。
 
 - **只支持 OpenCode 2（1.0.0，2026-11-27）**：传输层探测到 v1 直接 `opencode.v1_unsupported`；

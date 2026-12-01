@@ -13,7 +13,9 @@
 ### Changed
 
 - 文档（README×2 / TOOLS / ARCHITECTURE×2 / COMPATIBILITY）收敛为单一路径：异步委派为默认且唯一入口，
-  阻塞路径与双路径说明移除；`package.json` → 2.0.0。
+  阻塞路径与双路径说明移除；版本号由 release PR 升到 2.0.0（当前 dev 树仍 1.5.0）。
+- **行为缺口（接受）**：超时/取消不再 `abortRemote`（该逻辑随 `createDelegate` 删除）；要中止远端请显式
+  `opencode_abort`。附件同样不支持，改走远端工作区。
 
 ## 1.5.0 (2026-12-01) — [inbox/client] steer / queue 投递 + 清理批次
 

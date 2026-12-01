@@ -36,7 +36,7 @@ import { createProvider, createRoutedProvider } from '../lib/provider.js'
 import { normalizeRouting } from '../lib/routing.js'
 import { createInteractions } from '../lib/interactions.js'
 import { buildPrompt } from '../lib/delegate.js'
-import { ensureSession, sendSessionMessage } from '../lib/session-run.js'
+import { ensureSession, sendSessionMessage, trackRun } from '../lib/session-run.js'
 
 const url = process.env.OPC_LIVE_URL || process.env.OCV2_URL
 if (url === undefined || url === '') {
@@ -105,9 +105,17 @@ async function delegate(server, directory, task, sessionId, opts) {
   const id = typeof sessionId === 'string' && sessionId !== ''
     ? sessionId
     : await ensureSession(server, { title: options.title !== undefined ? options.title : 'e2e', directory: directory, agent: options.agent, model: options.model })
+  const fresh = typeof sessionId !== 'string' || sessionId === ''
   const body = await buildPrompt(server, task, options.model === undefined ? {} : { model: options.model })
-  const sent = await sendSessionMessage(server, id, body, { wait: true, directory: directory, agent: options.agent, model: options.model })
-  return { sessionId: id, text: sent.text }
+  // The interaction bridge needs an active run + interaction watcher, exactly
+  // like the removed createDelegate registered for its blocking wait.
+  const stop = trackRun(server, id, { agent: options.dshAgent, activeRuns, watchInteractions: interactions.watchInteractions, directory: fresh ? directory : undefined })
+  try {
+    const sent = await sendSessionMessage(server, id, body, { wait: true, directory: fresh ? directory : undefined, agent: options.agent, model: options.model })
+    return { sessionId: id, text: sent.text }
+  } finally {
+    stop()
+  }
 }
 
 let version = '?'
@@ -176,7 +184,7 @@ await step('async provider: schema', async function () {
     // A mismatch cannot be forced against a compliant remote: the schema is part
     // of the prompt, so the model simply returns a valid value (asking it to
     // violate it does not reliably work). The mismatch → stopReason error path is
-    // covered deterministically by test/delegate-outcome.test.js and
+    // covered deterministically by test/provider.test.js and
     // test/structured.test.js instead.
     return 'structured=' + JSON.stringify(result.structured)
   } finally {

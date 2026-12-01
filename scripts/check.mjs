@@ -263,6 +263,10 @@ assert.match(toolsSource, /function resolveFilter\(tool, rawId\)/)
 assert.doesNotMatch(toolsSource, /\|\| defaultServer/)
 assert.match(toolsSource, /required: true,/)
 assert.ok((toolsSource.match(/required: true,/g) || []).length >= 19, 'mandatory tool params must be required in the schema')
+// 2.0 removed the blocking path for good: neither the tool nor the route may
+// come back without a deliberate breaking release.
+assert.doesNotMatch(toolsSource, /name: 'opencode_subagent'/)
+assert.doesNotMatch(readFileSync(new URL('../lib/routes.js', import.meta.url), 'utf8'), /api\/opencode-client\/delegate'/)
 
 // Observation registry: key shape, precedence, and the board projection.
 assert.equal(observationKey('server-a', 'ses_1'), 'server-a\u0000ses_1')
