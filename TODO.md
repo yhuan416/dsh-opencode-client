@@ -89,6 +89,12 @@
 
 建议：先裁，理由是 1.0 已经清过一轮 v1 死分支，这类「第二份实现」是同类负担。
 
+### 2.1 已裁：裁剪 + 归档（2026-12-01，2.1.0）
+
+**决定**：HTTP 面只保留客户端（观测台 + 设置页）真正调用的路由；其余从 `lib/routes.js` 与发布包删除，
+§7 归档一行一条。后续有真实调用方再按需实现，不再把「工具能力的第二份 HTTP 副本」随包发布。
+保留（客户端在用）：`/about`、`/board`、`/delegations`、`/insights`、`/insights/activity`、`/insights/skills`、`/probe`、`/seen`、`/servers`、`/servers/remove`、`/servers/update`、`/sse/retry`、`/upgrade`、`/usage`。删除（无客户端调用方，共 29 条）：`/list`、`/sessions`、`/messages`、`/fork`、`/summarize`、`/init`、`/children`、`/shell`、`/git/status`、`/git/diff`、`/file`、`/find`、`/models`、`/commands`、`/skills`、`/tools`、`/references`、`/command`、`/agents`、`/session-info`、`/share`、`/events`、`/status`、`/prompt`、`/abort`、`/search`、`/mcp`、`/progress`、`/session`。
+
 ### 2.2 其他待裁
 
 - **版本矩阵**：目前实测只有 OpenCode 2.4.2（2.3.0 有历史记录）。要不要做 2.3/2.4 双向 e2e +
