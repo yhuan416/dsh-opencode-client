@@ -3,7 +3,19 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `2.1.0`** (2026-12-01, annotated tag `v2.1.0`): **HTTP surface trim + SDK-first
+**Current release: `2.1.1`** (2026-12-01, annotated tag `v2.1.1`): **P3 robustness batch.** Eleven
+correctness fixes: HTTP `/seen` now rejects unknown ids / omitted ids with several servers (no silent
+first-server fallback); `opencode_board` filtering also scopes the counts/health; the delegation tool
+reuses the shared server resolver; the awaited-turn lock now covers `prepareTurn`'s remote agent/model
+writes; completion waits use a remote-to-remote baseline and drop stale/late completion events (poll
+fallback); single-flight collection merges per-caller signals; `prepareTurn` is atomic (agent→model,
+rollback on failure); the board reserves the delegation-ledger height so data landing no longer shifts
+the page; the same session rejects a second concurrent run (`opencode.session_busy`) instead of
+double-billing; secondary board requests surface failure + retry; SSE `parseFailures` is a sliding
+window exposed in `/board`. Also fixed: `schedulerSoon` retries during an in-flight run were silently
+dropped. `2.1.0` trimmed the host HTTP surface and moved transport to `@opencode/client`.
+
+**2.1.0** (2026-12-01, annotated tag `v2.1.0`): **HTTP surface trim + SDK-first
 transport.** The plugin's own host HTTP surface is down to **15 routes** (14 used by the bundled UI plus
 `/list`): 28 tool-mirror routes were removed (tool capabilities stay available through the tool layer and
 `@opencode/client`; `/list` remains under the 1.x promise until 3.0.0). Transport now goes through the
