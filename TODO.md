@@ -211,7 +211,8 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 - 2.1.1：§8 P3 11 条全部修复（HTTP `/seen` server 显式拒绝、board 过滤计数、delegate 复用
   `server-select`、wait 锁下沉、SSE completion 时间基线、single-flight per-caller signal、
   `prepareTurn` 原子化、看板台账骨架、同会话并发 run 拒绝、次级请求失败态+重试、
-  `parseFailures` 滑动窗口 + `/board` 暴露）；无 defer。逐条改法与测试见 CHANGELOG `2.1.1`
+  `parseFailures` 滑动窗口 + `/board` 暴露）；PR #125 review 的 1 条阻塞（wait 锁未覆盖
+  `prepareTurn`）与建议批同批修复；无 defer。逐条改法与测试见 CHANGELOG `2.1.1`
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 

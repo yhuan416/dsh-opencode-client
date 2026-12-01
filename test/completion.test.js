@@ -58,7 +58,7 @@ function idleSubscriber(kind) {
   }
 }
 
-async function runWith(kind, subscriber) {
+async function runWith(kind, subscriber, baseline) {
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') {
       replyJson(response, 200, { version: '2.4.2' })
@@ -72,7 +72,7 @@ async function runWith(kind, subscriber) {
   })
   try {
     const server = makeServer({ id: 'done', url: fake.url, password: 'secret', apiVersion: '2' })
-    return await waitAssistant(server, 'ses_1', undefined, undefined, 5000, subscriber === undefined ? idleSubscriber(kind) : subscriber)
+    return await waitAssistant(server, 'ses_1', undefined, undefined, 5000, subscriber === undefined ? idleSubscriber(kind) : subscriber, baseline)
   } finally {
     await fake.close()
   }
@@ -95,26 +95,47 @@ test('a transport error kind still rejects instead of polling forever', async fu
   await assert.rejects(runWith('error'), /remote session failed/)
 })
 
-test('a completion event that predates the wait is a late previous-turn event: it must not settle this turn', async function () {
+test('a completion event created before the baseline idle is a late previous-turn event: it must not settle this turn', async function () {
   // Wire reality check: `session.execution.*` carries no turn/message id, so the
-  // only local discriminator is the event's creation time. A failed event from
-  // the previous turn that is delivered late must be ignored, and the current
-  // turn settled by the id-baselined idle poll.
+  // only discriminator is the remote `created` clock. Compare it with the
+  // previous idle message's remote `time.created` (both from the same server, so
+  // host↔remote skew does not matter). The late failed event must be ignored and
+  // the current turn settled by the id-baselined idle poll.
+  const baseline = { id: 'idle_0', createdAt: 1000 }
   const outcome = await runWith('failed', function (server, sessionId, listener) {
     const timer = setTimeout(function () {
-      listener('failed', { error: { message: 'the previous turn failed' } }, { at: Date.now() - 60000, id: 'evt_old' })
+      listener('failed', { error: { message: 'the previous turn failed' } }, { at: 500 })
     }, 10)
     return function () { clearTimeout(timer) }
-  })
+  }, baseline)
   assert.equal(outcome.text, 'DONE')
 })
 
-test('a completion event created during the wait still settles the turn', async function () {
+test('a completion event created after the baseline idle still settles the turn', async function () {
   const subscriber = function (server, sessionId, listener) {
     const timer = setTimeout(function () {
-      listener('failed', { error: { message: 'this turn failed' } }, { at: Date.now(), id: 'evt_now' })
+      listener('failed', { error: { message: 'this turn failed' } }, { at: 2000 })
     }, 10)
     return function () { clearTimeout(timer) }
   }
-  await assert.rejects(runWith('failed', subscriber), /remote session failed/)
+  await assert.rejects(runWith('failed', subscriber, { id: 'idle_0', createdAt: 1000 }), /remote session failed/)
+})
+
+test('the wait lock is released after a timeout, so the same session can be awaited again', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) return replyJson(response, 200, { data: IDLE_MESSAGE, cursor: { next: null } })
+    return replyJson(response, 200, { data: ASSISTANT_MESSAGE, cursor: { next: null } })
+  })
+  try {
+    const server = makeServer({ id: 'lock-timeout', url: fake.url, password: 'secret', apiVersion: '2' })
+    // Baseline is the idle message that is already there, so polling never
+    // settles and the wait hits its deadline.
+    await assert.rejects(waitAssistant(server, 'ses_1', undefined, undefined, 80, undefined, { id: 'idle_1', createdAt: 3 }), /timeout/)
+    // A leaked lock would reject this with "already being awaited".
+    const outcome = await waitAssistant(server, 'ses_1', undefined, undefined, 5000, undefined, { id: '', createdAt: undefined })
+    assert.equal(outcome.text, 'DONE')
+  } finally {
+    await fake.close()
+  }
 })

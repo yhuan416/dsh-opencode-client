@@ -226,7 +226,12 @@ function handle(entry, response) {
   if (path === '/api/session/ses_switch' && entry.method === 'GET') return json(response, 200, { data: SESSION })
   if (path === '/api/session/ses_switch/model') return json(response, 500, { message: 'switch failed' })
   if (path === '/api/session/ses_switch/agent') return noContent(response)
-  // Agent switch fails after the model switch succeeded: the model must be rolled back.
+  if (path === '/api/session/ses_switch/message') {
+    if (url.searchParams.get('type') === 'idle') return json(response, 200, { data: [{ id: 'msg_idle', type: 'idle', outcome: 'succeeded', time: { created: 300 } }] })
+    return json(response, 200, { data: [{ id: 'msg_a', type: 'assistant', time: { created: 200 }, content: [{ type: 'text', text: 'DONE' }] }] })
+  }
+  if (path === '/api/session/ses_switch/prompt') return json(response, 200, { data: { id: 'msg_new' } })
+  // Agent switch fails first: no model write (and no rollback) may happen.
   if (path === '/api/session/ses_switch2' && entry.method === 'GET') return json(response, 200, { data: SESSION })
   if (path === '/api/session/ses_switch2/model') return noContent(response)
   if (path === '/api/session/ses_switch2/agent') return json(response, 500, { message: 'agent switch failed' })
@@ -439,7 +444,9 @@ test('v2 prompts: create carries location/agent/model, prompt has text, agent/mo
     await prepareTurn(server, 'ses_1', { agent: 'plan' })
     assert.deepEqual(JSON.parse(lastRequest(fake, 'POST', '/api/session/ses_1/agent').body), { agent: 'plan' })
 
-    assert.equal(await captureTurnBaseline(server, 'ses_1'), 'msg_idle')
+    const baseline = await captureTurnBaseline(server, 'ses_1')
+    assert.equal(baseline.id, 'msg_idle', 'the poll baseline is the previous idle id')
+    assert.equal(baseline.createdAt, 300, 'the remote idle time is the completion-clock baseline')
     assert.equal(extractAssistant({ type: 'assistant', content: [{ type: 'text', text: 'answer' }] }).text, 'answer')
   } finally {
     await fake.close()
@@ -860,21 +867,25 @@ test('v2 completion: a direct waitAssistant is locked too, and runCommand/initSe
   }
 })
 
-test('v2 sessions: prepareTurn switches the model before the agent so a model failure leaves the agent untouched', async function () {
+test('v2 sessions: prepareTurn applies the agent first and rolls it back when the model switch fails', async function () {
   const fake = await startServer()
   try {
     const server = makeServer(fake)
     await assert.rejects(
-      prepareTurn(server, 'ses_switch', { agent: 'build', model: { providerID: 'p', modelID: 'm1' } }),
+      prepareTurn(server, 'ses_switch', { agent: 'plan', model: { providerID: 'p', modelID: 'm1' } }),
       function (error) { return /request failed|HTTP 500/.test(String(error !== null && error.message !== undefined ? error.message : error)) },
     )
-    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch/agent') >= 0 }).length, 0, 'the agent is not switched when the model failed')
+    const agentCalls = fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch/agent') >= 0 })
+    assert.equal(agentCalls.length, 2, 'the agent is applied, then the previous agent restored')
+    assert.deepEqual(JSON.parse(agentCalls[0].body), { agent: 'plan' })
+    assert.deepEqual(JSON.parse(agentCalls[1].body), { agent: 'build' }, 'the rollback restores the session baseline agent')
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch/prompt') >= 0 }).length, 0, 'no prompt runs on the half-applied turn')
   } finally {
     await fake.close()
   }
 })
 
-test('v2 sessions: prepareTurn rolls the model back when the agent switch fails', async function () {
+test('v2 sessions: an agent switch failure happens before any model write', async function () {
   const fake = await startServer()
   try {
     const server = makeServer(fake)
@@ -882,9 +893,51 @@ test('v2 sessions: prepareTurn rolls the model back when the agent switch fails'
       prepareTurn(server, 'ses_switch2', { agent: 'build', model: { providerID: 'p', modelID: 'm2' } }),
       function (error) { return /request failed|HTTP 500/.test(String(error !== null && error.message !== undefined ? error.message : error)) },
     )
-    const modelCalls = fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch2/model') >= 0 })
-    assert.equal(modelCalls.length, 2, 'the requested model is applied, then the previous one restored')
-    assert.deepEqual(JSON.parse(modelCalls[1].body).model, { id: 'm1', providerID: 'p', variant: 'high' }, 'the rollback restores the session baseline model')
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch2/model') >= 0 }).length, 0, 'the model is not switched when the agent failed')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a second wait=true prompt is rejected before it switches agent/model on the remote', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    const controller = new AbortController()
+    // Hold the one-wait-per-session lock with a wait that cannot settle (its
+    // baseline is the idle message that is already there).
+    const first = waitAssistant(server, 'ses_1', undefined, controller.signal, 5000, undefined, { id: 'msg_idle', createdAt: 300 })
+    first.catch(function () {})
+    await wait(80)
+
+    const agentBefore = fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_1/agent') >= 0 }).length
+    const modelBefore = fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_1/model') >= 0 }).length
+    await assert.rejects(
+      sendSessionMessage(server, 'ses_1', { text: 'second turn' }, { wait: true, agent: 'plan', model: { providerID: 'p', modelID: 'm2' } }),
+      /another turn is already being awaited on session ses_1/,
+    )
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_1/agent') >= 0 }).length, agentBefore, 'the rejected turn must not switch the agent')
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_1/model') >= 0 }).length, modelBefore, 'the rejected turn must not switch the model (nor roll it back)')
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_1/prompt') >= 0 }).length, 0, 'the rejected turn must not prompt')
+    controller.abort()
+    await assert.rejects(first)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a failed prepareTurn releases the wait lock for the next turn', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    await assert.rejects(
+      sendSessionMessage(server, 'ses_switch', { text: 'x' }, { wait: true, agent: 'plan', model: { providerID: 'p', modelID: 'm1' } }),
+      function (error) { return /request failed|HTTP 500/.test(String(error !== null && error.message !== undefined ? error.message : error)) },
+    )
+    // The lock must have been released even though the turn failed before the
+    // prompt: a leaked lock would reject this wait as "already being awaited".
+    const outcome = await waitAssistant(server, 'ses_switch', undefined, undefined, 5000, undefined, { id: '', createdAt: undefined })
+    assert.equal(outcome.text, 'DONE')
   } finally {
     await fake.close()
   }
@@ -916,6 +969,19 @@ test('a second live run on one session is rejected instead of double-counting it
   const again = trackRun(server, 'ses_busy', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
   other()
   again()
+})
+
+test('the live-run guard is server-scoped: the same session id on another server is not rejected', function () {
+  const activeRuns = new Map()
+  const n100 = { id: 'n100' }
+  const e5 = { id: 'e5' }
+  const first = trackRun(n100, 'ses_same', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
+  const second = trackRun(e5, 'ses_same', { directory: '/work', activeRuns: activeRuns, watchInteractions: function () { return function () {} } })
+  // The first settle must not untrack the second server's run.
+  first()
+  assert.equal(activeRuns.get('ses_same').serverId, 'e5', 'the newer entry survives the older settle')
+  second()
+  assert.equal(activeRuns.has('ses_same'), false)
 })
 
 test('v2 sessions: abort marks are scoped to the wait that started after them', function () {

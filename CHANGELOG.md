@@ -1,8 +1,17 @@
 ## 2.1.1 (unreleased) — [fix] 稳健性 P3
 
-修复 2.1.0 review（`TODO.md` §8）留下的 11 条 P3。无工具/路由增删，`opencode_*` 与 15 条宿主路由
-形状不变；行为变化仅两处收紧（`/seen` 的 server 解析、同会话并发 run 拒绝），见下。
-无 defer 项：11 条全部落地。
+修复 2.1.0 review（`TODO.md` §8）留下的 11 条 P3，并处理 PR #125 review（1 个阻塞 + 建议批：
+wait 锁覆盖 `prepareTurn`、completion 基线改远端对远端、`prepareTurn` 顺序、锁释放兜底、
+单飞/台账守卫作用域、看板骨架两档、`/usage` stale 行高等）。
+无工具/路由增删，`opencode_*` 与 15 条宿主路由形状不变。无 defer 项：11 条全部落地。
+
+### 行为变化（patch 内收紧，需知会）
+
+- **`POST /api/opencode-client/seen`**：`server` 未知 id、或配置了多台但省略 `server` → **400**
+  （与工具层同一契约），不再静默回落到第一台。单机省略 `server` 仍隐式选中；仓库内 UI 一直显式
+  带 server，故现有流程不受影响。外部手写 HTTP 调用若依赖旧回落需改显式 id。
+- **同 session 并发**：第二个 `wait=true` prompt / await 在**任何**远端写入（含 `prepareTurn` 的
+  agent/model 切换与回滚）之前被拒；同 session 第二个 `trackRun` 抛 `opencode.session_busy`。
 
 ### Fixed
 
@@ -17,18 +26,23 @@
 - **`opencode_delegate` 复用共享选机策略**（`lib/activation.js`）：删除自带的 `pickServer`，
   改用 `selectServer` / `serverIds`，空列表错误文案也与其他工具一致（`configured: (none)`）。
   防止两套语义以后漂移。
-- **wait lock 下沉到 `waitAssistant`**（`lib/delegate.js`，以及 `lib/catalog.js`、`lib/manage.js`）：
-  原来只有 `asyncPrompt` 持锁，`runCommand` / `initSession` / `syncPrompt` 直调 `waitAssistant`
-  仍可与另一个等待并发。现在 `waitAssistant` 自身默认加锁；会发远端副作用的入口统一走
-  `withWaitLock`，**在发送 prompt/command 之前**取锁，因此「prompt 已发出、锁获取失败」的
-  场景不存在（并发者被可读错误拒绝且无远端副作用，无需回滚）；`{ lock: false }` 只用于已持锁
-  的调用方。补直接 `waitAssistant` 并发、`runCommand`/`initSession` 发送前拒绝两条用例。
-- **SSE completion 事件加保守时间基线**（`lib/delegate.js` + `lib/events.js` + `lib/sse.js`）：
-  `subscribeIdle` 监听器新增第三参 `{ at, id, wireType }`，`waitAssistant` 丢弃
-  `created < waitStartedAt - 5s` 的完成事件（上一轮迟到的 `failed`/`interrupted`），改走
-  idle-message id 基线的轮询结算。**限制**：上游 `session.execution.*` 协议不带 turn/message id，
-  无法可靠关联本轮；时间基线依赖 dsh 与远端时钟大致同步（>5s 偏差时只会退化为轮询，不会错结算）。
-  补「上一轮迟到 failed 不结算本轮」与「本轮新 failed 仍结算」用例。
+- **wait lock 下沉并覆盖 `prepareTurn`**（`lib/delegate.js`、`lib/session-run.js`、`lib/catalog.js`、
+  `lib/manage.js`）：原来只有 `asyncPrompt` 持锁，`runCommand` / `initSession` / `syncPrompt`
+  直调 `waitAssistant` 仍可并发；PR #125 review 又发现 `sendSessionMessage` 在取锁**之前**先
+  `prepareTurn()`，第二个 `wait=true` 会先改（甚至回滚）远端 session 的 agent/model 才被拒。
+  现在：`waitAssistant` 自身默认加锁；`asyncPrompt` 增加「调用方已持锁」参数；`sendSessionMessage`
+  在 `prepareTurn` **之前**取锁，被拒的并发 turn 不再产生任何 `/agent`、`/model` 请求。
+  `withWaitLock` 的 release 幂等，`waitAssistant` 的 setup 异常也走 `finish()` 释放锁，避免永久
+  占用。补：第二个 `wait=true` 被拒时零 agent/model 请求、prepareTurn 失败后锁已释放、timeout
+  后同会话可再次等待、直接 `waitAssistant`/`runCommand`/`initSession` 发送前拒绝等用例。
+- **SSE completion 事件用远端对远端时间基线**（`lib/delegate.js` + `lib/sse.js`）：
+  `captureTurnBaseline` 现在返回 `{ id, createdAt }`（上一条 idle 消息的 id 与远端
+  `time.created`）；`subscribeIdle` 监听器第三参只带 `{ at }`（事件远端 `created`，移除了无用的
+  `id`/`wireType` 死参数），`waitAssistant` 丢弃 `at < baseline.createdAt` 的完成事件（上一轮
+  迟到的 `failed`/`interrupted`），改走 idle-message id 基线的轮询结算。两端都是**同一台远端
+  服务器**的时钟，因此 dsh↔远端 skew 不再影响判定。**限制**：上游 `session.execution.*` 协议不带
+  turn/message id，无法按轮次可靠关联；首轮（无上一条 idle）没有基线、也没有可迟到的上一轮事件；
+  误判只会退化为 poll，不会错结算。补「上一轮迟到 failed 不结算本轮」与「本轮新 failed 仍结算」用例。
 - **single-flight 合并 per-caller signal**（`lib/sessions.js`）：`collectServer` / `collectStats` 的
   共享请求改用自己的 `AbortController`，调用方 signal 通过 `joinInflight` 各自竞速：一个调用方
   abort 只结束它自己的 promise，其他并发调用方继续拿到同一份结果；按 refcount，**最后一个**
@@ -36,22 +50,29 @@
   对 abort 调用方保留既有 `{ supported:false, error:'aborted' }` 形状。补两路并发、一路 abort
   的用例。
 - **`prepareTurn` 的 agent/model 切换原子化**（`lib/session-run.js`）：先本地校验 model ref（非法
-  model 在任何远端写入前拒绝）；切换顺序改为 **model 先、agent 后**（model 失败时 agent 保持
-  原样）；agent 失败时用 `session.get` 读到的旧 model 回滚后再抛错（读不到旧值则保留原始错误）。
-  补 model 失败不动 agent / agent 失败回滚 model / 非法 model 零请求三条用例。
-- **看板骨架为委派台账预留高度**（`lib/client.js`）：首帧 `boardSkeleton` 增加
-  `boardDelegationSkeleton`（「委派台账」标题 + 5 行骨架，对应折叠态行数与行高），台账数据
-  落地不再把下面的会话分区顶下去。补 client-render 断言。
-- **同 session 并发委派拒绝而不是重复计费**（`lib/session-run.js` + 工具描述）：台账按「会话
-  attach→settle 的 usage 差值」记账，同会话两个重叠 run 会各自领走整段差值；`trackRun` 现在
-  对已在飞的同 session 抛 `opencode.session_busy` 可读错误（不再覆盖第一个 run 的跟踪与交互
-  路由），`opencode_prompt` / `opencode_delegations` 的描述写明「一个 session 同时只允许一个
-  live/awaited run」。provider 每次委派新建 session，此条为防回归守卫；补单元用例。
+  model 在任何远端写入前拒绝）；顺序按 PR #125 review 改回 **agent 先、model 后**（上游
+  `switchModel` 是否独立于当前 agent 未被文档确认，model-first 会让「只对新 agent 合法」的模型
+  提前失败）；model 失败时用 `session.get` 读到的旧 agent 回滚后再抛错（读不到旧值则保留原始
+  错误）；agent 失败则尚未写 model。补 agent 失败不动 model / model 失败回滚 agent / 非法 model
+  零请求三条用例。
+- **看板骨架为委派台账预留高度**（`lib/client.js`）：首帧 `boardSkeleton` 增加两档
+  `boardDelegationSkeleton`——冷访问/空台账按「空态一行」高度预留，之后按上次 `/delegations`
+  记住的折叠行数（≤5）预留，数据落地既不顶动也不向上缩。补 client-render 两档断言。
+- **同 session 并发委派拒绝而不是重复计费**（`lib/session-run.js`、`lib/provider.js`、
+  `lib/ledger.js` + 工具描述）：台账按「会话 attach→settle 的 usage 差值」记账，同会话两个重叠
+  run 会各自领走整段差值；`trackRun` 现在对已在飞的同 session 抛 `opencode.session_busy` 可读
+  错误（键按 server 作用域，跨 server 同 id 不误拒；settle 只摘自己的 entry），
+  `opencode_prompt` / `opencode_delegations` 的描述写明「一个 session 同时只允许一个 live/awaited
+  run」。provider 侧被该守卫拒绝的 start 不再留下 error 台账行（`ledger.discard`；provider 每次
+  委派新建 session，守卫是防回归检查，且 OpenCode 2 无 session-delete 端点，刚创建的空会话无法
+  回收——已注释说明）。补同 session 拒绝 / 跨 server 不误拒 / 被拒 start 无台账行三条用例。
 - **看板次级请求不再静默失败**（`lib/client.js`）：`/usage`（7 天）、`/insights`、
   `/insights/skills`、`/insights/activity`、`/upgrade` 去掉 `.catch(function () {})`。无数据时对应
   面板显示失败态 + 「重试」（复用 `asyncSlot` 错误行；活跃度用同尺寸失败卡），已有数据时失败
   刷新用 `staleBadge`（「· 刷新失败 + 重试」）；`/upgrade` 失败在页头显示「版本检查失败 · 重试」。
-  重试通过 scheduler key 立即重跑对应请求。补 client-render 断言（失败分支直接渲染 + 重试回调）。
+  `/usage` 的「已有数据但刷新失败」放进卡片已预留的 16px 单行槽（不再撑高 34px 用量行）。
+  重试通过 scheduler key 立即重跑；若请求仍在飞，scheduler 的 pending 机制会在其结束后立即补跑，
+  不会丢失。补 client-render 断言（失败分支直接渲染 + 重试回调 + stale 单行槽）。
 - **SSE `parseFailures` 改为滑动窗口并暴露到健康行**（`lib/sse.js` + `lib/routes.js` +
   `lib/tools.js`）：计数改为 10 分钟窗口（`parseFailureTimes` / `recentParseFailures()`），长时间
   健康后自然过期，不再把偶发坏帧攒成生命周期总数；窗口内仍达到 `maxAttempts` 才 `gave-up`，
@@ -61,7 +82,7 @@
 
 ### Tests
 
-- `npm run check`：`check.mjs` + `check-manifest.mjs` + **400** 个 node test 全绿（仍为
+- `npm run check`：`check.mjs` + `check-manifest.mjs` + **407** 个 node test 全绿（仍为
   `--test-concurrency=1`）。
 - 真机（e5 / n100，OpenCode 2.4.2）：
   - `scripts/e2e-live.mjs` 两台各 **11/11** 步通过（probe、read surface、delegate、schema、

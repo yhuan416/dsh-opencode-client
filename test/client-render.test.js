@@ -37,11 +37,15 @@ function makeReact() {
   }
 }
 
-function loadClient() {
+function loadClient(seed) {
+  const store = Object.assign({}, seed || {})
   const head = { appendChild() {} }
   const document = { head, getElementById: () => null, createElement: () => ({ id: '', set textContent(value) {} }) }
   const window = {
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: {
+      getItem: (key) => (Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null),
+      setItem: (key, value) => { store[key] = String(value) },
+    },
     addEventListener() {},
     removeEventListener() {},
     performance: { now: () => 0, mark() {} },
@@ -148,13 +152,23 @@ test('the board page renders its first-frame skeleton before /board lands', () =
   assert.doesNotMatch(flat, /正在采集会话状态/)
 })
 
-test('the board skeleton reserves the delegation ledger height', () => {
+test('the board skeleton reserves the empty delegation-ledger height on a cold visit', () => {
   const { exports } = loadClient()
   const tree = exports.__test.boardDelegationSkeleton()
   const flat = JSON.stringify(tree)
   assert.match(flat, /委派台账/)
-  // Five collapsed row placeholders (the collapsed ledger render) + the header.
-  assert.equal((flat.match(/sk-del-/g) || []).length, 5)
+  // No remembered rows: the real ledger renders its one-line empty state, so the
+  // skeleton must reserve exactly that (no five-row block that later collapses).
+  assert.match(flat, /sk-del-empty/)
+  assert.doesNotMatch(flat, /sk-del-0/)
+})
+
+test('the board skeleton remembers the collapsed delegation ledger row count', () => {
+  const { exports } = loadClient({ 'dsh-opencode-ledger-rows': '3' })
+  const flat = JSON.stringify(exports.__test.boardDelegationSkeleton())
+  assert.match(flat, /委派台账/)
+  assert.equal((flat.match(/sk-del-\d/g) || []).length, 3, 'three remembered rows are reserved')
+  assert.doesNotMatch(flat, /sk-del-empty/)
 })
 
 test('a failed /usage renders a failure state with a working retry on the server card', () => {
@@ -176,6 +190,28 @@ test('a failed /usage renders a failure state with a working retry on the server
   assert.ok(retry !== null)
   retry.props.onClick({ stopPropagation() {} })
   assert.equal(retries, 1, 'the retry button re-requests /usage')
+})
+
+test('a failed /usage refresh with data present uses the reserved 16px row instead of growing the card', () => {
+  const { exports } = loadClient()
+  let retries = 0
+  const usage = { servers: [{ id: 'n100', supported: true, tokens: { input: 10, output: 5 }, cost: 0.12, models: [{ model: 'p/m', cost: 0.12 }] }] }
+  const tree = exports.__test.serverOverview(
+    { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
+    usage,
+    function () {},
+    null,
+    'HTTP 500 用量读取失败',
+    function () { retries += 1 },
+  )
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /用量刷新失败/)
+  assert.match(flat, /重试/)
+  assert.doesNotMatch(flat, /用量读取失败，稍后自动重试/, 'a stale refresh must not claim there is no usage at all')
+  const retry = findNodeWithChild(tree, '重试')
+  assert.ok(retry !== null)
+  retry.props.onClick({ stopPropagation() {} })
+  assert.equal(retries, 1)
 })
 
 test('failed /insights, /insights/skills and /insights/activity render failure states with retries', () => {

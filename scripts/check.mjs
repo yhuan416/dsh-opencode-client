@@ -140,16 +140,6 @@ assert.match(clientSource, /state === "error" && typeof props\.onRetry === "func
 assert.match(clientSource, /function readBoardShape\(\)/)
 assert.match(clientSource, /function boardSkeletonSection\(title, count\)/)
 assert.match(clientSource, /function serverOverviewSkeleton\(count\)/)
-// 2.1.1 §8 P3: the delegation ledger gets its own skeleton row block, and every
-// secondary request has a failure state instead of a silent `.catch`.
-assert.match(clientSource, /function boardDelegationSkeleton\(/)
-assert.match(clientSource, /setChromeError\("usage"/)
-assert.match(clientSource, /setChromeError\("insights"/)
-assert.match(clientSource, /setChromeError\("skills"/)
-assert.match(clientSource, /setChromeError\("activity"/)
-assert.match(clientSource, /setChromeError\("upgrade"/)
-assert.match(clientSource, /版本检查失败 · 重试/)
-assert.match(clientSource, /function insightActivityFailure\(error, onRetry\)/)
 // The usage chips wrap onto a second line at normal card widths, so the card
 // reserves a 34px usage row plus dedicated 16px health and top-model slots;
 // they must not share a wrapping row or the card grows when /usage lands.
@@ -258,18 +248,8 @@ assert.match(httpSource, /redirect: 'manual'/)
 assert.doesNotMatch(httpSource, /requestRaw\(server, '\/api\/info'/)
 assert.match(routesSource, /code: 'retrying'/)
 assert.match(clientSource, /payload\.code === "retrying"/)
-// 2.1.1 §8 P3: the HTTP server contract matches the tools (no silent fallback),
-// and the board health row carries the windowed parse-failure diagnostics.
-assert.match(routesSource, /function resolveBodyServer\(rawId\)/)
-assert.match(routesSource, /selectServer\(servers, rawId\)/)
-assert.match(routesSource, /recentParseFailures\(sse\)/)
-assert.match(routesSource, /lastParseError: sse\.lastParseError/)
 const sessionsSource = readFileSync(new URL('../lib/sessions.js', import.meta.url), 'utf8')
 assert.match(sessionsSource, /statsInflight/)
-// 2.1.1 §8 P3: single-flight is per-caller signal + refcount, not one shared
-// abort. The helper is the only place allowed to abort the shared request.
-assert.match(sessionsSource, /function joinInflight\(entry, signal, onAbandon, abortValue\)/)
-assert.match(sessionsSource, /entry\.controller\.abort\(\)/)
 // `client.session.stats` is deprecated upstream (removed in the next minor);
 // also catch the quoted/bracket spellings of the same call.
 const deprecatedStatsCall = /client(?:\s*\.\s*session\s*\.\s*stats|\[\s*['"]session['"]\s*\]\s*\.\s*stats|\s*\.\s*session\s*\[\s*['"]stats['"]\s*\]|\[\s*['"]session['"]\s*\]\s*\[\s*['"]stats['"]\s*\])\s*\(/
@@ -293,10 +273,9 @@ assert.match(sseSource, /droppedFrames/)
 // distinctly; keep both anchored.
 assert.match(sseSource, /headers: \{ accept: 'text\/event-stream' \}/)
 assert.match(sseSource, /parseFailures/)
-// 2.1.1 §8 P3: the parse-failure counter is windowed, never a lifetime total.
-assert.match(sseSource, /export const PARSE_FAILURE_WINDOW_MS/)
+// 2.1.1 §8 P3: the parse-failure counter must stay windowed (behavior is
+// asserted in test/sse.test.js) — this is only an existence anchor.
 assert.match(sseSource, /export function recentParseFailures\(sse, now\)/)
-assert.match(sseSource, /lastParseErrorCode = code/)
 // PR #123 review: one enqueue per frame (the SDK rejects a >16 MiB read buffer
 // before splitting frames), never follow redirects (a 302→401 must stay a
 // transient http-3xx), and a complete dropped frame must not enter skip mode.
@@ -329,10 +308,6 @@ assert.match(toolsSource, /function resolveFilter\(tool, rawId\)/)
 assert.doesNotMatch(toolsSource, /\|\| defaultServer/)
 assert.match(toolsSource, /required: true,/)
 assert.ok((toolsSource.match(/required: true,/g) || []).length >= 19, 'mandatory tool params must be required in the schema')
-// 2.1.1 §8 P3: the board tool filters before partitioning and surfaces windowed
-// parse failures in the health line.
-assert.match(toolsSource, /serverId: wanted/)
-assert.match(toolsSource, /recentParseFailures\(sse, at\)/)
 // 2.0 removed the blocking path for good: neither the tool nor the route may
 // come back without a deliberate breaking release.
 assert.doesNotMatch(toolsSource, /name: 'opencode_subagent'/)
@@ -425,13 +400,10 @@ assert.equal(smokeV2.sessionId, 'ses_1')
 const smokeV2Done = normalizeEvent('2', { type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
 assert.equal(completionKind('2', smokeV2Done), 'succeeded')
 assert.equal(completionKind('2', normalizeEvent('2', { type: 'session.idle', data: { sessionID: 'ses_1' } })), undefined)
+// 2.1.1 §8 P3: keep only an existence anchor for the wait-lock primitive
+// (serialization behavior is asserted in test/v2-surface.test.js).
 const delegateSource = readFileSync(new URL('../lib/delegate.js', import.meta.url), 'utf8')
 assert.match(delegateSource, /export function withWaitLock\(server, id, work\)/)
-assert.match(delegateSource, /COMPLETION_CLOCK_SKEW_MS/)
-assert.match(delegateSource, /waitAssistant\(server, id, directory, waitSignal, 900000, subscribeIdle, baseline, \{ lock: false \}\)/)
-const sessionRunSource = readFileSync(new URL('../lib/session-run.js', import.meta.url), 'utf8')
-assert.match(sessionRunSource, /already has a run in flight/)
-assert.match(sessionRunSource, /switchModel\(server, sessionId, previous\.model\)/)
 assert.equal(normalizeEvent('2', { type: 'future.event', data: {} }).kind, 'unknown')
 
 assert.deepEqual(parseStructured('\u0060\u0060\u0060json\n{"answer":"42"}\n\u0060\u0060\u0060', { type: 'object', required: ['answer'] }), { answer: '42' })
