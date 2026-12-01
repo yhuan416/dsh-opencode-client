@@ -16,6 +16,24 @@ const ASSISTANT_MESSAGE = [{
   time: { created: 1, completed: 2 },
 }]
 const IDLE_MESSAGE = [{ type: 'idle', id: 'idle_1', outcome: 'succeeded', time: { created: 3, completed: 3 } }]
+/** An assistant message that is an explicit normal completion (read-marker whitelist). */
+const DONE_MESSAGE = [{
+  type: 'assistant',
+  id: 'msg_done',
+  finish: 'stop',
+  content: [{ type: 'text', text: 'DONE' }],
+  time: { created: 1, completed: 2 },
+}]
+
+/** Bounded poll helper for background (fire-and-forget) assertions. */
+async function waitFor(check, timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (check() === true) return true
+    await new Promise(function (resolve) { setTimeout(resolve, 20) })
+  }
+  return check() === true
+}
 
 function startServer(handler) {
   return new Promise(function (resolve) {
@@ -176,6 +194,104 @@ test('a completion event created after the wait starts still settles the turn', 
     return function () { clearTimeout(timer) }
   }
   await assert.rejects(runWith('failed', subscriber, { id: 'idle_0', createdAt: Date.now() - 60000 }), /remote session failed/)
+})
+
+test('a failure while reading the selected turn does not mark it read', async function () {
+  // The wait selected the first new idle message, then `readLastAssistant` fails;
+  // the fallback outcome has no finish. That is not an explicit normal
+  // completion, so the shared hook must not push a read marker (the unread dot
+  // stays) — and the fallback must not crash on the missing finish either.
+  const WATERMARK = 1_760_000_003_000
+  let viewBody
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK } }] })
+      return
+    }
+    if (request.url.indexOf('/view') !== -1) {
+      let body = ''
+      request.on('data', function (chunk) { body += chunk })
+      request.on('end', function () {
+        viewBody = body
+        response.writeHead(204)
+        response.end()
+      })
+      return
+    }
+    replyJson(response, 500, { _tag: 'UnknownError', message: 'assistant read failed' })
+  })
+  try {
+    const server = makeServer({ id: 'readfail', url: fake.url, password: 'secret', apiVersion: '2' })
+    const outcome = await waitAssistant(server, 'ses_readfail', undefined, undefined, 5000, idleSubscriber('succeeded'), { id: 'idle_0', createdAt: 1 })
+    assert.equal(outcome.text, '')
+    // Give a wrongly-fired marker a bounded chance; the unread dot must stay.
+    assert.equal(await waitFor(function () { return viewBody !== undefined }, 400), false, 'a turn with no verifiable finish is not marked read')
+  } finally {
+    await fake.close()
+  }
+})
+
+// Regression for TODO §8 P3 (2.1.2 review): `pollV2` captured the idle watermark
+// on every poll. A completion event arriving between the selection and `finish`
+// (while `readLastAssistant` was in flight) could run a second poll, see a newer
+// turn's idle message and overwrite the watermark — pushing a read marker for a
+// turn dsh never consumed. The selection must freeze after the first capture.
+test('a second completion event cannot replace the idle watermark a wait selected', async function () {
+  const WATERMARK_1 = 1_760_000_001_000
+  const WATERMARK_2 = 1_760_000_002_000
+  let idleReads = 0
+  let assistantReads = 0
+  let listenerRef
+  let viewBody
+  let observed
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      idleReads += 1
+      // A real instance would return the *same* idle on a re-poll; answering a
+      // newer one here is the adversarial case: it must never win.
+      const idle = idleReads === 1
+        ? { id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK_1 } }
+        : { id: 'idle_turn_2', type: 'idle', outcome: 'succeeded', time: { created: WATERMARK_2 } }
+      replyJson(response, 200, { data: [idle], cursor: { next: null } })
+      // Fire the completion event while the wait is still reading the assistant
+      // message (delayed below), i.e. after it selected `idle_turn_1`.
+      setTimeout(function () {
+        if (typeof listenerRef === 'function') listenerRef('succeeded', {}, { at: Date.now() + 1000 })
+      }, 60)
+      return
+    }
+    if (request.url.indexOf('/view') !== -1) {
+      let body = ''
+      request.on('data', function (chunk) { body += chunk })
+      request.on('end', function () {
+        viewBody = body
+        response.writeHead(204)
+        response.end()
+      })
+      return
+    }
+    assistantReads += 1
+    // The first assistant read stays in flight long enough for the second
+    // completion event above to reach `poll()`.
+    setTimeout(function () { replyJson(response, 200, { data: DONE_MESSAGE, cursor: { next: null } }) }, assistantReads === 1 ? 200 : 0)
+  })
+  try {
+    const server = makeServer({ id: 'freeze', url: fake.url, password: 'secret', apiVersion: '2' })
+    const outcome = await waitAssistant(server, 'ses_freeze', undefined, undefined, 5000, function (srv, id, listener) {
+      listenerRef = listener
+      return function () {}
+    }, { id: 'idle_0', createdAt: 1 }, { onObserved: function (at) { observed = at } })
+    assert.equal(outcome.text, 'DONE')
+    assert.equal(observed, WATERMARK_1, 'the wait keeps the watermark of the idle it selected')
+    assert.equal(idleReads, 1, 'a selected idle stops later polls')
+    assert.equal(assistantReads, 1, 'no second assistant read after the selection froze')
+    assert.equal(await waitFor(function () { return viewBody !== undefined }, 5000), true, 'the read marker was pushed')
+    assert.deepEqual(JSON.parse(viewBody), { idle: WATERMARK_1 }, 'the marker never carries a later turn watermark')
+  } finally {
+    await fake.close()
+  }
 })
 
 test('the wait lock is released after a timeout, so the same session can be awaited again', async function () {

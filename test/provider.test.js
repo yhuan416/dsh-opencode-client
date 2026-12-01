@@ -29,17 +29,24 @@ test('extractAssistant keeps finish and error from v1 and v2 messages', function
 })
 
 test('stopReasonFor maps OpenCode finish reasons onto dsh stop reasons', function () {
+  // `completed` is a whitelist: only explicit normal finishes count.
   assert.equal(stopReasonFor({ finish: 'stop' }, false), 'completed')
   assert.equal(stopReasonFor({ finish: 'tool-calls' }, false), 'completed')
   assert.equal(stopReasonFor({ finish: 'length' }, false), 'max-tokens')
   assert.equal(stopReasonFor({ finish: 'content-filter' }, false), 'refusal')
+  // `safety` is the same intercepted outcome as `content-filter` (the board
+  // already labels both as 被拦截); it must not settle as completed either.
+  assert.equal(stopReasonFor({ finish: 'safety' }, false), 'refusal')
   assert.equal(stopReasonFor({ finish: 'error' }, false), 'error')
-  assert.equal(stopReasonFor({ finish: 'unknown' }, false), 'completed')
-  assert.equal(stopReasonFor({}, false), 'completed')
+  // Unknown / missing finish is not proof of a normal completion.
+  assert.equal(stopReasonFor({ finish: 'unknown' }, false), 'error')
+  assert.equal(stopReasonFor({}, false), 'error')
   assert.equal(stopReasonFor({ error: { message: 'failed' } }, false), 'error')
+  // A remote error wins over a whitelisted finish.
+  assert.equal(stopReasonFor({ finish: 'stop', error: { message: 'failed' } }, false), 'error')
   // Cancellation wins over any finish reason the remote reported.
   assert.equal(stopReasonFor({ finish: 'length' }, true), 'aborted')
-  assert.equal(stopReasonFor(undefined, false), 'completed')
+  assert.equal(stopReasonFor(undefined, false), 'error')
 })
 
 test('sessionOutputBlocks appends one provenance line with the web link', function () {
@@ -445,6 +452,37 @@ test('an aborted async delegation stays unread', async function () {
   }
 })
 
+test('an intercepted (safety / content-filter) async delegation stays unread', async function () {
+  // `safety` and `content-filter` are both intercepted outputs: the board labels
+  // them 被拦截, so `stopReasonFor` maps them to `refusal` and the run must stay
+  // in the unread section instead of being silently marked as read.
+  for (const finish of ['safety', 'content-filter']) {
+    const fixture = await startAutoSeenFixture({ finish: finish })
+    try {
+      const result = await settleAutoSeenRun(fixture)
+      assert.equal(result.stopReason, 'refusal', finish + ' maps to refusal')
+      assert.match(String(result.diagnostic), new RegExp('finish=' + finish))
+      assert.equal(await viewAppears(fixture), false, finish + ' must stay unread')
+    } finally {
+      await fixture.close()
+    }
+  }
+})
+
+test('an unknown finish is not treated as a completed async delegation', async function () {
+  // The whitelist means an unknown finish is an explicit non-success: the
+  // parent gets an `error` (with the finish in the diagnostic), not "completed".
+  const fixture = await startAutoSeenFixture({ finish: 'unknown' })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'error')
+    assert.match(String(result.diagnostic), /finish=unknown/)
+    assert.equal(await viewAppears(fixture), false, 'an unknown finish stays unread')
+  } finally {
+    await fixture.close()
+  }
+})
+
 test('autoSeenDelegations: false keeps a completed delegation unread', async function () {
   const fixture = await startAutoSeenFixture({ serverConfig: { autoSeenDelegations: false } })
   try {
@@ -540,6 +578,26 @@ test('a completed run clears the local observation row too', async function () {
   }
 })
 
+test('a completed run without an observed watermark keeps the local observation row', async function () {
+  // The local card and the remote marker must agree: `markSessionSeen` skips as
+  // `unobserved` when the wait captured no idle watermark, so hiding the local
+  // card immediately would make it reappear on the next listing. Leave the row
+  // to the remote marker / polling instead.
+  const seen = []
+  const observation = { markSeen: function (serverId, sessionId) { seen.push([serverId, sessionId]) } }
+  const fixture = await startAutoSeenFixture({ omitIdleMessageTime: true, observation: observation })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(await viewAppears(fixture), false, 'no marker without an observed watermark')
+    // Also give a (wrongly) asynchronous local clear a bounded chance to fire.
+    await new Promise(function (resolve) { setTimeout(resolve, 100) })
+    assert.deepEqual(seen, [], 'no watermark means no remote marker and no local clear')
+  } finally {
+    await fixture.close()
+  }
+})
+
 test('failed / opted-out runs never touch the local observation row', async function () {
   const failedSeen = []
   const failed = await startAutoSeenFixture({
@@ -621,11 +679,12 @@ test('autoSeenDelegations: false also disables the synchronous wait marker', asy
   }
 })
 
-test('a max-tokens / refusal synchronous wait keeps the session unread', async function () {
-  // `stopReasonFor` maps `length` → max-tokens and `content-filter` → refusal;
-  // both are abnormal endings, so the shared finish hook must stay consistent
-  // with the async provider and leave the unread dot in place.
-  for (const finish of ['length', 'content-filter']) {
+test('a max-tokens / refusal / errored / intercepted synchronous wait keeps the session unread', async function () {
+  // `finish` is whitelisted: only `stop`/`tool-calls` are a completion. `length`
+  // (max-tokens), `content-filter` and `safety` (intercepted) and a bare `error`
+  // ending are abnormal, so the shared finish hook must leave the unread dot in
+  // place — same rule as the async provider's `stopReasonFor`.
+  for (const finish of ['length', 'content-filter', 'safety', 'error']) {
     const base = await startAutoSeenServer({ finish: finish })
     try {
       const outcome = await runSyncTurn(base)

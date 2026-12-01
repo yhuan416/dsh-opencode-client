@@ -1,3 +1,32 @@
+## 2.2.1 (unreleased) — [fix] `Session.view` 自动已读收尾
+
+2.1.2「完成后自动已读」的 4 条 non-blocking 审查项收尾：读标记的水位只能来自被 dsh 消费的那次
+idle、被拦截/未知 finish 不再算 completed、同步负向用例补齐、本地卡片与远端 marker 口径一致。
+无工具 / 路由 / 配置形状变化。
+
+### Fixed
+
+- **`observedAt` 冻结（`lib/delegate.js`）**：`waitAssistant.pollV2` 首次看到新的 idle message 时
+  先记下 `selectedIdleId` 与本轮水位（idle 的 `time.created`），并**停掉后续 poll**；在
+  `readLastAssistant` 尚未返回的窗口里到达的完成事件不再启动第二次轮询，避免读到更晚一轮的 idle
+  把水位覆盖成 dsh 没消费过的 turn（极端时还会用更晚一轮的 outcome 结算）。补「首次选中后二次
+  completion 事件不覆盖水位」用例：假 server 第二次 idle 读返回更新的水位，断言只读一次 idle、
+  只读一次 assistant、`onObserved` 与 `POST /view` body 都还是第一次选中的水位。
+  （2.1.2 审查 ①）
+- **`safety` 与「被拦截」finish 白名单（`lib/delegate.js`、`lib/provider.js`）**：`finish` 改为
+  白名单，只有 `stop` / `tool-calls` 算正常完成；`stopReasonFor` 把 `safety` 与 `content-filter`
+  一样映射成 `refusal`，对 `unknown` / 缺失 finish 及远端 `error` 一律非 `completed`（未知 finish
+  归 `error`，诊断里带 `finish=…`）。同步 `waitAssistant.finish()` 复用同一白名单
+  （`isCompletedOutcome`），不再用「排除 length/content-filter/error」的黑名单，被拦截轮次不会
+  再把会话标成已读。补 `safety` 的异步/同步用例与 `unknown` finish 用例。（2.1.2 审查 ③）
+- **本地 `observation.markSeen` 只在拿到水位时清卡片（`lib/provider.js`）**：`settle()` 要求
+  `observedCompletionAt` 为有限正数（与 `markSessionSeen` 的 `skipped: 'unobserved'` 同一判据）
+  才本地 `markSeen`；无水位时不再「本地卡片先消失、下一次 listing 又回来」，交给远端 marker /
+  轮询。补「无水位 → 不本地 markSeen」用例。（2.1.2 审查 ④）
+- **同步负向补 `finish === 'error'`**（`test/provider.test.js`）：同步等待的异常 finish 用例从
+  `length` / `content-filter` 扩展到 `error`，并与 `safety` 一起断言 0 次 `view`。
+  （2.1.2 审查 ②）
+
 ## 2.2.0 (2026-12-01) — [delegate] 薄接入：只读上下文占用 + prompt 返回 inbox id
 
 2.2.0 只做两项「薄接入」（只读 / 元数据），不接管远端会话内部：`opencode_session_context`
