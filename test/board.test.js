@@ -629,11 +629,45 @@ test('server-scoped routes resolve a server instead of throwing ReferenceError',
   const seen = routes.find(function (route) { return route.path === '/api/opencode-client/seen' })
   const response = await seen.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'server-a' }) } })
   assert.equal(response.status, 400)
-  assert.match((await response.json()).error, /server and session required/)
-  // An unknown id falls back to the default server rather than being rejected.
+  assert.match((await response.json()).error, /session required/)
+  // 2.1.1: the HTTP surface follows the same server contract as the tools — an
+  // unknown id is rejected instead of silently falling back to the first
+  // configured server (the old regression test pinned the fallback).
   const other = await seen.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'nope' }) } })
   assert.equal(other.status, 400)
-  assert.match((await other.json()).error, /server and session required/)
+  assert.match((await other.json()).error, /unknown server nope \(configured: server-a\)/)
+})
+
+test('POST /seen requires an explicit server when several are configured, single server is implicit', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  function routeFor(servers) {
+    const observation = createObservation()
+    const routes = createRoutes({
+      servers: servers,
+      delegate: {},
+      observation: observation,
+      board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return undefined } },
+    })
+    return routes.find(function (route) { return route.path === '/api/opencode-client/seen' })
+  }
+  function call(route, body) {
+    return route.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve(body) } })
+  }
+  const two = routeFor([{ id: 'a', url: 'http://127.0.0.1:4096' }, { id: 'b', url: 'http://127.0.0.1:4096' }])
+  let response = await call(two, { session: 'ses_1', idle: 1 })
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /server is required when several servers are configured \(configured: a, b\)/)
+
+  // One configured server stays the implicit target: existing UI calls that
+  // omit `server` must not regress.
+  const single = routeFor([{ id: 'only', url: 'http://127.0.0.1:9' }])
+  response = await call(single, { session: 'ses_1', idle: 1 })
+  // It reaches the remote call and answers about `only` instead of a 400
+  // server-resolution error, which proves the implicit single server was used.
+  assert.notEqual(response.status, 400)
+  const body = await response.json()
+  assert.equal(body.server, 'only')
 })
 
 test('GET /board reports probe reason and current SSE health, not lifetime counts', async function () {
@@ -648,6 +682,9 @@ test('GET /board reports probe reason and current SSE health, not lifetime count
       state: 'open', attempts: 0, connects: 4, openedAt: 1700000001000,
       healthySince: now - 60000, lastError: undefined, reconnectAt: undefined,
       recentReconnectUntil: undefined, failedAt: undefined,
+      // One recent corrupt frame plus one that already aged out of the window.
+      parseFailureTimes: [now - 600000 * 2, now - 3000],
+      lastParseError: 'Malformed JSON event', lastParseErrorCode: 'MalformedResponse', lastParseErrorAt: now - 3000,
     },
   }
   const routes = createRoutes({
@@ -668,6 +705,41 @@ test('GET /board reports probe reason and current SSE health, not lifetime count
   assert.equal(row.sse.recentReconnect, false, 'a healthy stream shows no reconnect warning')
   assert.equal(row.sse.retryable, false)
   assert.equal(row.sse.healthySince, now - 60000)
+  // Parse failures are windowed diagnostics, exposed on the /board health row
+  // together with the last error so a field report can name the cause.
+  assert.equal(row.sse.parseFailures, 1, 'only the in-window parse failure counts')
+  assert.equal(row.sse.lastParseError, 'Malformed JSON event')
+  assert.equal(row.sse.lastParseErrorCode, 'MalformedResponse')
+  assert.equal(row.sse.parseFailureWindowMs, 600000)
+})
+
+test('GET /board drops a parse-error message once it falls out of the window', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const now = Date.now()
+  const server = {
+    id: 'stale-parse', label: 'stale-parse', url: 'http://127.0.0.1:4096', detectedVersion: '2',
+    sse: {
+      state: 'open', attempts: 0, connects: 2, openedAt: now - 3600000,
+      // The only failure is hours old: the count is 0, so the message must not
+      // linger on the health row next to "0 failures".
+      parseFailureTimes: [now - 3600000],
+      lastParseError: 'Malformed JSON event', lastParseErrorCode: 'MalformedResponse', lastParseErrorAt: now - 3600000,
+    },
+  }
+  const routes = createRoutes({
+    servers: [server],
+    delegate: {},
+    observation: observation,
+    board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return { version: null, state: 'online', groups: 0 } } },
+  })
+  const route = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/board' })
+  const payload = await (await route.fetch({ url: '/api/opencode-client/board' })).json()
+  const sse = payload.servers[0].sse
+  assert.equal(sse.parseFailures, 0)
+  assert.equal(sse.lastParseError, undefined, 'an out-of-window parse error is not exposed')
+  assert.equal(sse.lastParseErrorAt, undefined)
 })
 
 test('GET /board exposes a failed stream reason and marks it retryable', async function () {

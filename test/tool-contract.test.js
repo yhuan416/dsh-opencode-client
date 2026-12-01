@@ -36,7 +36,10 @@ function makeHarness(options) {
     delegate: spy('delegate', { text: 'ok', sessionId: 'ses_test' }),
     board: {
       refreshAll: spy('refreshAll', undefined),
-      snapshot: function () { return { needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 } },
+      // Tests that assert the filtered board pass a real observation projection.
+      snapshot: typeof opts.snapshot === 'function'
+        ? opts.snapshot
+        : function () { return { needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 } },
     },
     collectStats: spy('collectStats', { supported: true, sessions: 0, steps: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 }, cost: 0, tools: { succeeded: 0, calls: 0 }, models: [] }),
     collectSessionRows: spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
@@ -199,6 +202,41 @@ test('opencode_delegations passes an unknown server= to the ledger instead of re
   assert.equal(calls.length, 1)
   assert.equal(calls[0].server, 'removed-machine', 'the ledger filter keeps the recorded value (local history)')
   assert.doesNotMatch(text, /unknown server/)
+})
+
+test('opencode_board with server= counts only that server in the header and partitions', async function () {
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  // Two remotes, each with one finished-but-unread session, plus one running
+  // session on n100. A filtered board must count 1/1 of both partitions and
+  // must not claim the other machine's rows; the global board sees 2 unseen.
+  for (const serverId of ['n100', 'e5']) {
+    observation.observeIdentity(serverId, { id: 'ses_' + serverId, title: serverId + ' session', idleAt: 2000, viewedAt: 500 })
+    observation.observeEvent(serverId, { kind: 'run.started', sessionId: 'ses_' + serverId, at: 1000 })
+    observation.observeEvent(serverId, { kind: 'run.finished', sessionId: 'ses_' + serverId, at: 3000, data: { outcome: 'succeeded' } })
+  }
+  observation.observeIdentity('n100', { id: 'ses_run', title: 'running session', idleAt: 1, viewedAt: 1 })
+  observation.observeIdentity('n100', { id: 'ses_idle', title: 'idle session', idleAt: 2000, viewedAt: 2000 })
+  observation.observeIdentity('e5', { id: 'ses_idle', title: 'idle session', idleAt: 2000, viewedAt: 2000 })
+  observation.observeRunning('e5', new Set(), true)
+  observation.observeRunning('n100', new Set(['ses_run']), true)
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'open' } }, { id: 'e5', sse: { state: 'open' } }],
+    snapshot: function (options) { return observation.board(options) },
+  })
+  const tool = definitionOf(harness, 'opencode_board')
+
+  const filtered = await tool.execute({ server: 'n100' })
+  assert.match(filtered, /^opencode board · n100 · 1\/1 live/m)
+  assert.match(filtered, /running \(1\)/)
+  assert.match(filtered, /finished, not looked at \(1\)/)
+  assert.match(filtered, /idle 1 \(showing 1\)/)
+  assert.doesNotMatch(filtered, /e5/, 'a filtered board must not mention another machine')
+
+  const global = await tool.execute({})
+  assert.match(global, /^opencode board · 2\/2 live/m)
+  assert.match(global, /running \(1\)/)
+  assert.match(global, /finished, not looked at \(2\)/, 'the unfiltered board still reports both servers')
 })
 
 test('opencode_prompt rejects an invalid delivery before touching the remote', async function () {

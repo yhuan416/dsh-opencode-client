@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
-import { createEventStream } from '../lib/sse.js'
+import { createEventStream, recentParseFailures, PARSE_FAILURE_WINDOW_MS } from '../lib/sse.js'
 import { normalizeServers } from '../lib/config.js'
 
 const SES = 'ses_00000000000000000000000002'
@@ -1339,4 +1339,16 @@ test('sdk: repeated malformed frames on healthy streams eventually stop retrying
     if (dispose !== undefined) dispose()
     await fake.close()
   }
+})
+
+test('parse failure counts live in a sliding window instead of accumulating for the stream lifetime', function () {
+  const now = Date.now()
+  // Two corrupt frames now and one an hour ago: only the recent two count.
+  const state = { parseFailureTimes: [now - 3600000, now - 5000, now], parseFailureWindowMs: PARSE_FAILURE_WINDOW_MS }
+  assert.equal(recentParseFailures(state, now), 2)
+  // A long healthy period ages the old failures out without needing an event.
+  assert.equal(recentParseFailures(state, now + PARSE_FAILURE_WINDOW_MS + 1), 0)
+  // Legacy/malformed state does not throw and reports no false failures.
+  assert.equal(recentParseFailures({}, now), 0)
+  assert.equal(recentParseFailures(null, now), 0)
 })

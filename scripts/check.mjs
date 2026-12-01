@@ -250,6 +250,9 @@ assert.match(routesSource, /code: 'retrying'/)
 assert.match(clientSource, /payload\.code === "retrying"/)
 const sessionsSource = readFileSync(new URL('../lib/sessions.js', import.meta.url), 'utf8')
 assert.match(sessionsSource, /statsInflight/)
+// Per-caller signal + refcount single-flight: only the last waiter aborts the
+// shared request. Behavior is covered by test/cancellation.test.js.
+assert.match(sessionsSource, /entry\.controller\.abort\(\)/)
 // `client.session.stats` is deprecated upstream (removed in the next minor);
 // also catch the quoted/bracket spellings of the same call.
 const deprecatedStatsCall = /client(?:\s*\.\s*session\s*\.\s*stats|\[\s*['"]session['"]\s*\]\s*\.\s*stats|\s*\.\s*session\s*\[\s*['"]stats['"]\s*\]|\[\s*['"]session['"]\s*\]\s*\[\s*['"]stats['"]\s*\])\s*\(/
@@ -273,6 +276,9 @@ assert.match(sseSource, /droppedFrames/)
 // distinctly; keep both anchored.
 assert.match(sseSource, /headers: \{ accept: 'text\/event-stream' \}/)
 assert.match(sseSource, /parseFailures/)
+// 2.1.1 §8 P3: the parse-failure counter must stay windowed (behavior is
+// asserted in test/sse.test.js) — this is only an existence anchor.
+assert.match(sseSource, /export function recentParseFailures\(sse, now\)/)
 // PR #123 review: one enqueue per frame (the SDK rejects a >16 MiB read buffer
 // before splitting frames), never follow redirects (a 302→401 must stay a
 // transient http-3xx), and a complete dropped frame must not enter skip mode.
@@ -305,6 +311,8 @@ assert.match(toolsSource, /function resolveFilter\(tool, rawId\)/)
 assert.doesNotMatch(toolsSource, /\|\| defaultServer/)
 assert.match(toolsSource, /required: true,/)
 assert.ok((toolsSource.match(/required: true,/g) || []).length >= 19, 'mandatory tool params must be required in the schema')
+// opencode_board filters before partitioning (behavior in test/tool-contract.test.js).
+assert.match(toolsSource, /serverId: wanted/)
 // 2.0 removed the blocking path for good: neither the tool nor the route may
 // come back without a deliberate breaking release.
 assert.doesNotMatch(toolsSource, /name: 'opencode_subagent'/)
@@ -397,6 +405,10 @@ assert.equal(smokeV2.sessionId, 'ses_1')
 const smokeV2Done = normalizeEvent('2', { type: 'session.execution.succeeded', data: { sessionID: 'ses_1' } })
 assert.equal(completionKind('2', smokeV2Done), 'succeeded')
 assert.equal(completionKind('2', normalizeEvent('2', { type: 'session.idle', data: { sessionID: 'ses_1' } })), undefined)
+// 2.1.1 §8 P3: keep only an existence anchor for the wait-lock primitive
+// (serialization behavior is asserted in test/v2-surface.test.js).
+const delegateSource = readFileSync(new URL('../lib/delegate.js', import.meta.url), 'utf8')
+assert.match(delegateSource, /export function withWaitLock\(server, id, work\)/)
 assert.equal(normalizeEvent('2', { type: 'future.event', data: {} }).kind, 'unknown')
 
 assert.deepEqual(parseStructured('\u0060\u0060\u0060json\n{"answer":"42"}\n\u0060\u0060\u0060', { type: 'object', required: ['answer'] }), { answer: '42' })

@@ -6,6 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic, createProvider } from '../lib/provider.js'
+import { runKey } from '../lib/session-run.js'
 import { extractAssistant } from '../lib/delegate.js'
 import { createLedger } from '../lib/ledger.js'
 import { normalizeServers } from '../lib/config.js'
@@ -74,6 +75,25 @@ test('a provider start that never creates a session still lands a failed ledger 
   assert.equal(rows[0].tokens, null, 'no session means no usage to attribute')
   assert.equal(rows[0].steps, 0)
   assert.ok(typeof rows[0].error === 'string' && rows[0].error.length > 0, 'the failure keeps its message')
+})
+
+test('a start rejected by the duplicate-run guard leaves no failed ledger row', async function () {
+  const fake = await startFakeServer(function (request, response) {
+    if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
+    if (request.method === 'POST' && request.path === '/api/session') return jsonReply(response, { data: { id: 'ses_prov_busy', title: 'x', location: { directory: '/tmp' } } })
+    return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+  })
+  const servers = normalizeServers([{ id: 'busy', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const ledger = createLedger()
+  // Another live run already owns this session id on this server: the guard
+  // rejects the new start. It never became a run, so the ledger must not record
+  // a misleading failed row.
+  const activeRuns = new Map([[runKey({ id: 'busy' }, 'ses_prov_busy'), { serverId: 'busy', directory: '/tmp' }]])
+  const provider = createProvider(servers[0], { pathMap: [], ledger: ledger, activeRuns: activeRuns })
+  await assert.rejects(provider.start({ prompt: [{ type: 'text', text: 'dup' }], label: 'dup' }), /already has a run in flight/)
+  assert.equal(ledger.list().rows.length, 0, 'a rejected duplicate start is not a failed delegation')
+  assert.equal(ledger.size(), 0)
+  await fake.close()
 })
 
 test('applyOutputSchema returns the value, or the failure the parent must see', function () {

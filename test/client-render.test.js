@@ -37,11 +37,22 @@ function makeReact() {
   }
 }
 
-function loadClient() {
+function loadClient(seed) {
+  const store = Object.assign({}, seed || {})
   const head = { appendChild() {} }
-  const document = { head, getElementById: () => null, createElement: () => ({ id: '', set textContent(value) {} }) }
+  const document = {
+    head,
+    getElementById: () => null,
+    createElement: () => ({ id: '', set textContent(value) {} }),
+    addEventListener() {},
+    removeEventListener() {},
+    visibilityState: 'visible',
+  }
   const window = {
-    localStorage: { getItem: () => null, setItem() {} },
+    localStorage: {
+      getItem: (key) => (Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null),
+      setItem: (key, value) => { store[key] = String(value) },
+    },
     addEventListener() {},
     removeEventListener() {},
     performance: { now: () => 0, mark() {} },
@@ -54,11 +65,23 @@ function loadClient() {
   }
   window.document = document
   const React = makeReact()
+  const fetches = []
+  const fetch = function (url, init) {
+    fetches.push({ url: url, init: init })
+    // Minimal Response shape used by the bundle (`readJsonPayload` / markSeen).
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ ok: true, rows: [], summary: null }),
+    })
+  }
   const sandbox = {
     window,
     document,
     React,
     console,
+    fetch: fetch,
     navigator: { userAgent: 'node' },
     performance: window.performance,
     setTimeout: window.setTimeout,
@@ -88,7 +111,7 @@ function loadClient() {
     effect: (fn) => { fn() },
     get: () => undefined,
   })
-  return { registered, React, exports }
+  return { registered, React, exports, fetches }
 }
 
 function renderTree(React, node, depth = 0) {
@@ -142,7 +165,252 @@ test('the board page renders its first-frame skeleton before /board lands', () =
   const flat = JSON.stringify(renderTree(React, registered['main']({})))
   assert.match(flat, /OpenCode 会话/)
   assert.match(flat, /洞察/)
+  // The ledger (header + its collapsed 5 rows) gets its own placeholder: it
+  // lands from a second poll and used to push every section below it down.
+  assert.match(flat, /委派台账/, 'the first frame reserves the delegation ledger block')
   assert.doesNotMatch(flat, /正在采集会话状态/)
+})
+
+test('the board skeleton reserves the empty delegation-ledger height on a cold visit', () => {
+  const { exports } = loadClient()
+  const tree = exports.__test.boardDelegationSkeleton()
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /委派台账/)
+  // No remembered rows: the real ledger renders its one-line empty state, so the
+  // skeleton must reserve exactly that (no five-row block that later collapses).
+  assert.match(flat, /sk-del-empty/)
+  assert.doesNotMatch(flat, /sk-del-0/)
+})
+
+test('the board skeleton remembers the collapsed delegation ledger row count', () => {
+  const { exports } = loadClient({ 'dsh-opencode-ledger-rows': '3' })
+  const flat = JSON.stringify(exports.__test.boardDelegationSkeleton())
+  assert.match(flat, /委派台账/)
+  assert.equal((flat.match(/sk-del-\d/g) || []).length, 3, 'three remembered rows are reserved')
+  assert.doesNotMatch(flat, /sk-del-empty/)
+})
+
+test('the ledger loading body matches the remembered shape while /delegations is still loading', () => {
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  // /board has landed, the ledger poll has not. No remembered rows (a process
+  // that never delegated) must reserve the one-line empty state, not five rows
+  // that later collapse.
+  exports.__test.boardWatch.publish({
+    value: {
+      at: now,
+      servers: [],
+      needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [],
+      idleCount: 0, unseenCount: 0,
+    },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /委派台账/)
+    assert.match(flat, /sk-ledger-empty/, 'loading reserves the empty-tier height when nothing was remembered')
+    assert.equal((flat.match(/sk-ledger-\d/g) || []).length, 0, 'no hardcoded five-row block')
+    assert.doesNotMatch(flat, /读取委派台账…/)
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('the ledger loading body reserves the remembered row count', () => {
+  const { registered, React, exports } = loadClient({ 'dsh-opencode-ledger-rows': '3' })
+  const now = Date.now()
+  exports.__test.boardWatch.publish({
+    value: { at: now, servers: [], needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.equal((flat.match(/sk-ledger-\d/g) || []).length, 3, 'the remembered three rows are reserved while loading')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('the first-frame skeleton and the board-arrived/ledger-pending frame reserve the same height', () => {
+  const { registered, React, exports } = loadClient({ 'dsh-opencode-ledger-rows': '3' })
+  const now = Date.now()
+  // First frame: /board has not landed yet (boardSkeleton).
+  React.reset()
+  const skeletonFlat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+  assert.equal((skeletonFlat.match(/sk-del-\d/g) || []).length, 3, 'first frame reserves the remembered three rows')
+  // Landing frame: /board is here, /delegations is not. Same remembered tier.
+  exports.__test.boardWatch.publish({
+    value: { at: now, servers: [], needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const landingFlat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.equal((landingFlat.match(/sk-ledger-\d/g) || []).length, 3, 'landing frame reserves the same three rows')
+    // Body minHeight is identical (3 rows x 18px + 2 x 4px gap = 62px) in both.
+    assert.match(skeletonFlat, /"minHeight":"62px"/)
+    assert.match(landingFlat, /"minHeight":"62px"/)
+    // Header height is shared too (20px) so the refresh button cannot shift it.
+    assert.match(skeletonFlat, /"height":"20px"/)
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('markSeen skips a missing server id instead of sending a body the host rejects', () => {
+  const { exports, fetches } = loadClient()
+  exports.__test.markSeen(undefined, 'ses_1', 123)
+  exports.__test.markSeen('', 'ses_1', 123)
+  assert.equal(fetches.length, 0, 'no request may go out without a server id')
+  exports.__test.markSeen('n100', 'ses_1', 123)
+  assert.equal(fetches.length, 1)
+  assert.match(fetches[0].url, /\/api\/opencode-client\/seen/)
+  assert.equal(JSON.parse(fetches[0].init.body).server, 'n100')
+})
+
+test('a scheduled retry re-runs the request function via schedulerSoon, even while one is in flight', async () => {
+  const { exports } = loadClient()
+  let calls = 0
+  let release
+  exports.__test.schedulerEvery('retry-probe', {
+    intervalMs: 3600000,
+    run: function () {
+      calls += 1
+      return new Promise(function (resolve) { release = resolve })
+    },
+  })
+  exports.__test.schedulerSoon('retry-probe')
+  assert.equal(calls, 1, 'schedulerSoon starts the request immediately')
+  // A retry clicked while the request is in flight is deferred, not dropped.
+  exports.__test.schedulerSoon('retry-probe')
+  release()
+  // Flush the promise/finish microtask chain (the second run intentionally never
+  // resolves, so this stays timer-free).
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(calls, 2, 'the pending retry runs after the in-flight request settles')
+})
+
+test('a scheduler task replaced while running never executes its stale closure again', async () => {
+  const { exports } = loadClient()
+  let oldCalls = 0
+  let release
+  exports.__test.schedulerEvery('replace-probe', {
+    intervalMs: 3600000,
+    run: function () { oldCalls += 1; return new Promise(function (resolve) { release = resolve }) },
+  })
+  exports.__test.schedulerSoon('replace-probe')
+  assert.equal(oldCalls, 1)
+  // Queue a retry on the old task, then replace the key while it is in flight.
+  exports.__test.schedulerSoon('replace-probe')
+  let newCalls = 0
+  exports.__test.schedulerEvery('replace-probe', {
+    intervalMs: 3600000,
+    delayMs: 3600000,
+    run: function () { newCalls += 1; return Promise.resolve() },
+  })
+  release()
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(oldCalls, 1, 'the disposed task did not run its stale closure')
+  exports.__test.schedulerSoon('replace-probe')
+  assert.equal(newCalls, 1, 'the replacement task is the one that runs')
+})
+
+test('a stopped scheduler task drops a queued retry instead of running after settle', async () => {
+  const { exports } = loadClient()
+  let calls = 0
+  let release
+  const stop = exports.__test.schedulerEvery('stop-probe', {
+    intervalMs: 3600000,
+    run: function () { calls += 1; return new Promise(function (resolve) { release = resolve }) },
+  })
+  exports.__test.schedulerSoon('stop-probe')
+  exports.__test.schedulerSoon('stop-probe')
+  stop()
+  release()
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(calls, 1, 'the queued retry on a stopped task is dropped')
+})
+
+test('a failed /usage renders a failure state with a working retry on the server card', () => {
+  const { exports } = loadClient()
+  let retries = 0
+  const tree = exports.__test.serverOverview(
+    { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
+    null,
+    function () {},
+    null,
+    'HTTP 500 用量读取失败',
+    function () { retries += 1 },
+  )
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /用量读取失败/)
+  assert.match(flat, /HTTP 500 用量读取失败/, 'the host reason is kept as the title')
+  assert.match(flat, /重试/)
+  const retry = findNodeWithChild(tree, '重试')
+  assert.ok(retry !== null)
+  retry.props.onClick({ stopPropagation() {} })
+  assert.equal(retries, 1, 'the retry button re-requests /usage')
+})
+
+test('a failed /usage refresh with data present uses the reserved 16px row instead of growing the card', () => {
+  const { exports } = loadClient()
+  let retries = 0
+  const usage = { servers: [{ id: 'n100', supported: true, tokens: { input: 10, output: 5 }, cost: 0.12, models: [{ model: 'p/m', cost: 0.12 }] }] }
+  const tree = exports.__test.serverOverview(
+    { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
+    usage,
+    function () {},
+    null,
+    'HTTP 500 用量读取失败',
+    function () { retries += 1 },
+  )
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /用量刷新失败/)
+  assert.match(flat, /重试/)
+  assert.doesNotMatch(flat, /用量读取失败，稍后自动重试/, 'a stale refresh must not claim there is no usage at all')
+  const retry = findNodeWithChild(tree, '重试')
+  assert.ok(retry !== null)
+  retry.props.onClick({ stopPropagation() {} })
+  assert.equal(retries, 1)
+})
+
+test('failed /insights, /insights/skills and /insights/activity render failure states with retries', () => {
+  const { exports } = loadClient()
+  const calls = []
+  const tree = exports.__test.insightSection(
+    null, 7, function () {}, null, false, null, 'tokens', function () {},
+    {
+      insightsError: 'HTTP 500 洞察',
+      skillsError: 'HTTP 500 技能',
+      activityError: 'HTTP 500 活跃度',
+      onRetryInsights: function () { calls.push('insights') },
+      onRetrySkills: function () { calls.push('skills') },
+      onRetryActivity: function () { calls.push('activity') },
+    },
+  )
+  const flat = JSON.stringify(tree)
+  assert.match(flat, /洞察读取失败：HTTP 500 洞察/)
+  assert.match(flat, /技能明细读取失败：HTTP 500 技能/)
+  assert.match(flat, /活跃度读取失败：HTTP 500 活跃度/)
+  // Every failed block offers a retry, and the buttons are wired to the loader.
+  assert.ok((flat.match(/重试/g) || []).length >= 3, 'each failed panel shows a retry')
+  const retries = []
+  ;(function collect(node) {
+    if (node === null || typeof node !== 'object') return
+    if (Array.isArray(node)) { node.forEach(collect); return }
+    if (node.props !== undefined && node.props !== null) {
+      if (node.props.children === '重试' && typeof node.props.onClick === 'function') retries.push(node.props.onClick)
+      collect(node.props.children)
+    }
+  })(tree)
+  assert.ok(retries.length >= 3)
+  for (const click of retries) click()
+  assert.ok(calls.length >= 3, 'retry callbacks reach the scheduled loaders')
 })
 
 test('the board dedupe key ignores server clocks but keeps content changes', () => {
