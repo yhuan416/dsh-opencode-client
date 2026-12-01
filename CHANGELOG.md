@@ -4,8 +4,8 @@
 
 - **inbox 投递（#99）**：`opencode_prompt` 新增 `delivery` 参数（`steer` 在下一次模型调用前插入 /
   `queue` 等当前工作结束；服务端默认 steer），新工具 `opencode_inbox`（`action=list|steer|queue|cancel`）
-  走原生 `session.inbox.{list,update,cancel}`；`lib/delegate.js` 透出 `delivery` 与 `resume`
-  （`resume:false` 只入 inbox，不启动 agent）。
+  走原生 `session.inbox.{list,update,cancel}`；`lib/delegate.js` 的 prompt body 支持 `delivery`
+  与 `resume`（`resume:false` 只入 inbox、不启动 agent；`resume` 暂为 helper 能力，未暴露成工具参数）。
 
 ## 1.4.2 (2026-12-01) — [tools/sessions/client] 工具契约、会话收口、看板台账
 

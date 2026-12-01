@@ -203,3 +203,36 @@ test('opencode_delegations passes an unknown server= to the ledger instead of re
   assert.equal(calls[0].server, 'removed-machine', 'the ledger filter keeps the recorded value (local history)')
   assert.doesNotMatch(text, /unknown server/)
 })
+
+test('opencode_prompt rejects an invalid delivery before touching the remote', async function () {
+  const harness = makeHarness()
+  const prompt = definitionOf(harness, 'opencode_prompt')
+  const text = await prompt.execute({ server: 'n100', session: 'ses_1', message: 'hi', delivery: 'steer! ' })
+  assert.match(text, /delivery must be "steer" or "queue"/)
+  // No remote call happened: buildPrompt/sendSessionMessage are only reached
+  // after the argument checks.
+  assert.equal(harness.calls.length, 0)
+})
+
+test('opencode_prompt rejects wait=true with delivery="queue" instead of returning the wrong turn', async function () {
+  const harness = makeHarness()
+  const prompt = definitionOf(harness, 'opencode_prompt')
+  const text = await prompt.execute({ server: 'n100', session: 'ses_1', message: 'hi', delivery: 'queue', wait: true })
+  assert.match(text, /cannot be combined with delivery="queue"/)
+  assert.equal(harness.calls.length, 0)
+})
+
+test('opencode_inbox validates the action before the id and rejects unknown servers', async function () {
+  const harness = makeHarness()
+  const inbox = definitionOf(harness, 'opencode_inbox')
+  // Unknown action + no id must name the action, not the id.
+  let text = await inbox.execute({ server: 'n100', session: 'ses_1', action: 'drain' })
+  assert.match(text, /action must be list, steer, queue or cancel/)
+  text = await inbox.execute({ server: 'n100', session: 'ses_1', action: 'cancel' })
+  assert.match(text, /id is required for action=cancel/)
+  text = await inbox.execute({ server: 'n100', session: '', action: 'list' })
+  assert.match(text, /session is required/)
+  text = await inbox.execute({ server: 'nope', session: 'ses_1', action: 'list' })
+  assert.match(text, /unknown server nope/)
+  assert.equal(harness.calls.length, 0)
+})
