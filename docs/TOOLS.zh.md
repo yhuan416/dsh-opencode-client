@@ -111,7 +111,7 @@
    `opencode_messages` 读取；也可以用 `opencode_fork` 从某个分叉点另开分支。
 
 以上流程在 OpenCode 2 上一致，端点与参数见上表；
-调用时会得到明确提示；`opencode_find(kind=text)` 与 `opencode_session_info` 的 todo 已通过
+`opencode_find(kind=text)` 与 `opencode_session_info` 的 todo 已通过
 OpenCode 2 原生能力补回（shell grep / `todowrite` 推导）。
 
 ## 注意
