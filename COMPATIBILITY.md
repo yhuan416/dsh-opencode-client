@@ -3,7 +3,18 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `1.4.2`** (2026-12-01, annotated tag `v1.4.2`): **tool contract, session hardening
+**Current release: `1.5.0`** (2026-12-01, annotated tag `v1.5.0`): **inbox/steer-queue and the 1.5.0
+cleanup batch.** `opencode_prompt` accepts `delivery: steer|queue` (server default steer) and the new
+`opencode_inbox` tool lists/changes/drops pending inbox items via the native
+`session.inbox.{list,update,cancel}` endpoints; both require **OpenCode ≥ 2.4**, and a probed 2.0–2.3
+server answers an actionable version hint instead of a bare 404 (a failed probe is never reported as an
+old version). Cleanup: `opencode_share` / `opencode_tools` were removed (no v2 endpoint; host routes keep
+an explicit error), tool count 31 → 29; the client bundle releases its scheduler timer / visibility
+listener / injected styles through the fiber disposer returned by `apply()`; duplicate insight skeletons
+were removed; an aborted skills scan no longer clears its loading state; README UI sections and the
+blocking-vs-async decision record were aligned.
+
+**1.4.2** (2026-12-01, annotated tag `v1.4.2`): **tool contract, session hardening
 and board provenance.** The tool layer no longer guesses a remote: `server=` on the 16 single-target
 tools shares one resolver (`lib/server-select.js`) where an unknown id is an error and an omitted id is
 only valid with a single configured remote; fan-out tools reject unknown ids, and 20 mandatory parameters
