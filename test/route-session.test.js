@@ -71,3 +71,25 @@ test('POST /session returns a v2 web sessionUrl, not the v1 shape', async functi
     await fake.close()
   }
 })
+
+test('POST /prompt rejects bad delivery / wait+queue before touching the remote', async function () {
+  const servers = normalizeServers([{ id: 'n100', url: 'http://127.0.0.1:1', password: 'secret' }])
+  const routes = createRoutes({ servers: servers, delegate: function () {}, observation: {}, board: {}, config: {} })
+  const route = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/prompt' })
+  assert.ok(route !== undefined, 'the prompt route is registered')
+  function call(body) {
+    return route.fetch({ url: '/api/opencode-client/prompt', method: 'POST', json: function () { return Promise.resolve(body) } })
+  }
+
+  let response = await call({ server: 'n100', session: 'ses_1', message: 'hi', delivery: 'steer!' })
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /delivery must be "steer" or "queue"/)
+
+  response = await call({ server: 'n100', session: 'ses_1', message: 'hi', delivery: 'queue', wait: true })
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /cannot be combined with delivery="queue"/)
+
+  response = await call({ server: 'n100', session: '', message: '' })
+  assert.equal(response.status, 400)
+  assert.match((await response.json()).error, /server, session and message required/)
+})
