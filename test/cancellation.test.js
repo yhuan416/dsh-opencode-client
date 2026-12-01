@@ -245,3 +245,58 @@ test('single-flight: one collectStats caller aborting resolves its own sentinel 
     await fake.close()
   }
 })
+
+test('a caller whose signal is already aborted leaves no unhandled rejection and clears the single-flight slot', async function () {
+  const fake = await startSlowServer(120, {
+    '/api/project': [{ id: 'p1', canonical: '/work' }],
+    '/api/session': { data: [] },
+  })
+  const unhandled = []
+  const onUnhandled = function (reason) { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const server = makeServer(fake)
+    const controller = new AbortController()
+    controller.abort()
+    const started = Date.now()
+    await assert.rejects(
+      collectServer(server, { signal: controller.signal }),
+      function (error) { return /abort/i.test(String(error !== null && error.message !== undefined ? error.message : error)) },
+    )
+    // Let the aborted shared request settle before checking handlers/slots.
+    await new Promise(function (resolve) { setTimeout(resolve, 300) })
+    assert.equal(server.collecting, undefined, 'the single-flight slot is released')
+    assert.equal(server.snapshot, undefined, 'an aborted scan is never cached')
+    process.removeListener('unhandledRejection', onUnhandled)
+    assert.equal(unhandled.length, 0, 'no unhandled rejection from the pre-aborted shared request')
+    assert.ok(Date.now() - started < 1000, 'the aborted scan does not outlive the caller')
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+    await fake.close()
+  }
+})
+
+test('a pre-aborted collectStats caller gets the sentinel, clears its slot, and caches nothing', async function () {
+  const fake = await startSlowServer(120, {
+    '/api/experimental/session/stats': { data: { sessions: 1 } },
+  })
+  const unhandled = []
+  const onUnhandled = function (reason) { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const server = makeServer(fake)
+    const controller = new AbortController()
+    controller.abort()
+    const value = await collectStats(server, { from: Date.now() - 86400000, signal: controller.signal })
+    assert.equal(value.supported, false)
+    assert.match(String(value.error), /abort/i)
+    await new Promise(function (resolve) { setTimeout(resolve, 300) })
+    assert.equal(server.statsInflight instanceof Map ? server.statsInflight.size : 0, 0, 'the single-flight slot is released')
+    assert.equal(server.statsCache instanceof Map ? server.statsCache.size : 0, 0, 'an aborted scan is never cached')
+    process.removeListener('unhandledRejection', onUnhandled)
+    assert.equal(unhandled.length, 0, 'no unhandled rejection from the pre-aborted shared request')
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled)
+    await fake.close()
+  }
+})

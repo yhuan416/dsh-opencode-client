@@ -40,7 +40,14 @@ function makeReact() {
 function loadClient(seed) {
   const store = Object.assign({}, seed || {})
   const head = { appendChild() {} }
-  const document = { head, getElementById: () => null, createElement: () => ({ id: '', set textContent(value) {} }) }
+  const document = {
+    head,
+    getElementById: () => null,
+    createElement: () => ({ id: '', set textContent(value) {} }),
+    addEventListener() {},
+    removeEventListener() {},
+    visibilityState: 'visible',
+  }
   const window = {
     localStorage: {
       getItem: (key) => (Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null),
@@ -58,11 +65,23 @@ function loadClient(seed) {
   }
   window.document = document
   const React = makeReact()
+  const fetches = []
+  const fetch = function (url, init) {
+    fetches.push({ url: url, init: init })
+    // Minimal Response shape used by the bundle (`readJsonPayload` / markSeen).
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: () => Promise.resolve({ ok: true, rows: [], summary: null }),
+    })
+  }
   const sandbox = {
     window,
     document,
     React,
     console,
+    fetch: fetch,
     navigator: { userAgent: 'node' },
     performance: window.performance,
     setTimeout: window.setTimeout,
@@ -92,7 +111,7 @@ function loadClient(seed) {
     effect: (fn) => { fn() },
     get: () => undefined,
   })
-  return { registered, React, exports }
+  return { registered, React, exports, fetches }
 }
 
 function renderTree(React, node, depth = 0) {
@@ -169,6 +188,65 @@ test('the board skeleton remembers the collapsed delegation ledger row count', (
   assert.match(flat, /委派台账/)
   assert.equal((flat.match(/sk-del-\d/g) || []).length, 3, 'three remembered rows are reserved')
   assert.doesNotMatch(flat, /sk-del-empty/)
+})
+
+test('the ledger section reserves its collapsed height while /delegations is still loading', () => {
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  // /board has landed, the ledger poll has not: this is the frame where the old
+  // one-line "读取委派台账…" body made the 12s payload push sections down.
+  exports.__test.boardWatch.publish({
+    value: {
+      at: now,
+      servers: [],
+      needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [],
+      idleCount: 0, unseenCount: 0,
+    },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /委派台账/)
+    assert.equal((flat.match(/sk-ledger-\d/g) || []).length, 5, 'five placeholder rows keep the block height stable')
+    assert.doesNotMatch(flat, /读取委派台账…/)
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('markSeen skips a missing server id instead of sending a body the host rejects', () => {
+  const { exports, fetches } = loadClient()
+  exports.__test.markSeen(undefined, 'ses_1', 123)
+  exports.__test.markSeen('', 'ses_1', 123)
+  assert.equal(fetches.length, 0, 'no request may go out without a server id')
+  exports.__test.markSeen('n100', 'ses_1', 123)
+  assert.equal(fetches.length, 1)
+  assert.match(fetches[0].url, /\/api\/opencode-client\/seen/)
+  assert.equal(JSON.parse(fetches[0].init.body).server, 'n100')
+})
+
+test('a scheduled retry re-runs the request function via schedulerSoon, even while one is in flight', async () => {
+  const { exports } = loadClient()
+  let calls = 0
+  let release
+  exports.__test.schedulerEvery('retry-probe', {
+    intervalMs: 3600000,
+    run: function () {
+      calls += 1
+      return new Promise(function (resolve) { release = resolve })
+    },
+  })
+  exports.__test.schedulerSoon('retry-probe')
+  assert.equal(calls, 1, 'schedulerSoon starts the request immediately')
+  // A retry clicked while the request is in flight is deferred, not dropped.
+  exports.__test.schedulerSoon('retry-probe')
+  release()
+  // Flush the promise/finish microtask chain (the second run intentionally never
+  // resolves, so this stays timer-free).
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+  assert.equal(calls, 2, 'the pending retry runs after the in-flight request settles')
 })
 
 test('a failed /usage renders a failure state with a working retry on the server card', () => {

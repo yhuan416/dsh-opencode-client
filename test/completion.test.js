@@ -50,10 +50,15 @@ function makeServer(input) {
   return servers[0]
 }
 
-/** Fake subscribeIdle that reports one completion kind shortly after subscribing. */
-function idleSubscriber(kind) {
+/**
+ * Fake subscribeIdle that reports one completion kind shortly after subscribing.
+ * A fresh wire `created` (remote clock slightly ahead of the local wait start)
+ * is passed so the fast path settles; stale/timestamp-less events are covered by
+ * their own tests below, which must fall back to the poll.
+ */
+function idleSubscriber(kind, at) {
   return function (server, sessionId, listener) {
-    const timer = setTimeout(function () { listener(kind) }, 10)
+    const timer = setTimeout(function () { listener(kind, undefined, { at: at === undefined ? Date.now() + 1000 : at }) }, 10)
     return function () { clearTimeout(timer) }
   }
 }
@@ -95,30 +100,52 @@ test('a transport error kind still rejects instead of polling forever', async fu
   await assert.rejects(runWith('error'), /remote session failed/)
 })
 
-test('a completion event created before the baseline idle is a late previous-turn event: it must not settle this turn', async function () {
-  // Wire reality check: `session.execution.*` carries no turn/message id, so the
-  // only discriminator is the remote `created` clock. Compare it with the
-  // previous idle message's remote `time.created` (both from the same server, so
-  // host↔remote skew does not matter). The late failed event must be ignored and
-  // the current turn settled by the id-baselined idle poll.
-  const baseline = { id: 'idle_0', createdAt: 1000 }
+test('a failed event created just before the wait starts is dropped, not settled', async function () {
+  // grok review: the old `at < waitStartedAt - 5000` window accepted a failed /
+  // interrupted event created up to 5s BEFORE the wait began and settled the
+  // wrong turn. The conservative filter must drop it and let the id-baselined
+  // poll settle the current (successful) turn.
+  const now = Date.now()
+  const baseline = { id: 'idle_0', createdAt: now - 60000 }
   const outcome = await runWith('failed', function (server, sessionId, listener) {
     const timer = setTimeout(function () {
-      listener('failed', { error: { message: 'the previous turn failed' } }, { at: 500 })
+      listener('failed', { error: { message: 'the previous turn failed' } }, { at: now - 1000 })
     }, 10)
     return function () { clearTimeout(timer) }
   }, baseline)
   assert.equal(outcome.text, 'DONE')
 })
 
-test('a completion event created after the baseline idle still settles the turn', async function () {
+test('a failed event created before the baseline idle is dropped too', async function () {
+  const now = Date.now()
+  const baseline = { id: 'idle_0', createdAt: now - 5000 }
+  const outcome = await runWith('failed', function (server, sessionId, listener) {
+    const timer = setTimeout(function () {
+      listener('failed', { error: { message: 'older than the baseline' } }, { at: now - 6000 })
+    }, 10)
+    return function () { clearTimeout(timer) }
+  }, baseline)
+  assert.equal(outcome.text, 'DONE')
+})
+
+test('a completion event without a wire timestamp is dropped (poll settles)', async function () {
+  const outcome = await runWith('failed', function (server, sessionId, listener) {
+    const timer = setTimeout(function () {
+      listener('failed', { error: { message: 'no created field' } }, {})
+    }, 10)
+    return function () { clearTimeout(timer) }
+  }, { id: 'idle_0', createdAt: Date.now() - 5000 })
+  assert.equal(outcome.text, 'DONE', 'a fabricated/missing timestamp must not settle the turn')
+})
+
+test('a completion event created after the wait starts still settles the turn', async function () {
   const subscriber = function (server, sessionId, listener) {
     const timer = setTimeout(function () {
-      listener('failed', { error: { message: 'this turn failed' } }, { at: 2000 })
+      listener('failed', { error: { message: 'this turn failed' } }, { at: Date.now() + 1000 })
     }, 10)
     return function () { clearTimeout(timer) }
   }
-  await assert.rejects(runWith('failed', subscriber, { id: 'idle_0', createdAt: 1000 }), /remote session failed/)
+  await assert.rejects(runWith('failed', subscriber, { id: 'idle_0', createdAt: Date.now() - 60000 }), /remote session failed/)
 })
 
 test('the wait lock is released after a timeout, so the same session can be awaited again', async function () {

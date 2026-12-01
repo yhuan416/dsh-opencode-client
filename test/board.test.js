@@ -713,6 +713,35 @@ test('GET /board reports probe reason and current SSE health, not lifetime count
   assert.equal(row.sse.parseFailureWindowMs, 600000)
 })
 
+test('GET /board drops a parse-error message once it falls out of the window', async function () {
+  const { createRoutes } = await import('../lib/routes.js')
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const now = Date.now()
+  const server = {
+    id: 'stale-parse', label: 'stale-parse', url: 'http://127.0.0.1:4096', detectedVersion: '2',
+    sse: {
+      state: 'open', attempts: 0, connects: 2, openedAt: now - 3600000,
+      // The only failure is hours old: the count is 0, so the message must not
+      // linger on the health row next to "0 failures".
+      parseFailureTimes: [now - 3600000],
+      lastParseError: 'Malformed JSON event', lastParseErrorCode: 'MalformedResponse', lastParseErrorAt: now - 3600000,
+    },
+  }
+  const routes = createRoutes({
+    servers: [server],
+    delegate: {},
+    observation: observation,
+    board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function (options) { return observation.board(options) }, serverInfo: function () { return { version: null, state: 'online', groups: 0 } } },
+  })
+  const route = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/board' })
+  const payload = await (await route.fetch({ url: '/api/opencode-client/board' })).json()
+  const sse = payload.servers[0].sse
+  assert.equal(sse.parseFailures, 0)
+  assert.equal(sse.lastParseError, undefined, 'an out-of-window parse error is not exposed')
+  assert.equal(sse.lastParseErrorAt, undefined)
+})
+
 test('GET /board exposes a failed stream reason and marks it retryable', async function () {
   const { createRoutes } = await import('../lib/routes.js')
   const { createObservation } = await import('../lib/observation.js')

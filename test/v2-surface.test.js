@@ -235,6 +235,17 @@ function handle(entry, response) {
   if (path === '/api/session/ses_switch2' && entry.method === 'GET') return json(response, 200, { data: SESSION })
   if (path === '/api/session/ses_switch2/model') return noContent(response)
   if (path === '/api/session/ses_switch2/agent') return json(response, 500, { message: 'agent switch failed' })
+  // Baseline read fails: no rollback target, the original model error must win.
+  if (path === '/api/session/ses_switch3' && entry.method === 'GET') return json(response, 500, { message: 'session read failed' })
+  if (path === '/api/session/ses_switch3/agent') return noContent(response)
+  if (path === '/api/session/ses_switch3/model') return json(response, 500, { message: 'switch failed' })
+  // Rollback write itself fails: still surface the original model error.
+  if (path === '/api/session/ses_switch4' && entry.method === 'GET') return json(response, 200, { data: SESSION })
+  if (path === '/api/session/ses_switch4/agent') {
+    const body = entry.body === '' ? {} : JSON.parse(entry.body)
+    return body.agent === 'plan' ? noContent(response) : json(response, 500, { message: 'rollback failed' })
+  }
+  if (path === '/api/session/ses_switch4/model') return json(response, 500, { message: 'switch failed' })
   return json(response, 404, { message: 'not found: ' + path })
 }
 
@@ -938,6 +949,38 @@ test('a failed prepareTurn releases the wait lock for the next turn', async func
     // prompt: a leaked lock would reject this wait as "already being awaited".
     const outcome = await waitAssistant(server, 'ses_switch', undefined, undefined, 5000, undefined, { id: '', createdAt: undefined })
     assert.equal(outcome.text, 'DONE')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('prepareTurn rollback is best-effort when the previous selection cannot be read', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    await assert.rejects(
+      prepareTurn(server, 'ses_switch3', { agent: 'plan', model: { providerID: 'p', modelID: 'm2' } }),
+      function (error) { return /request failed|HTTP 500/.test(String(error !== null && error.message !== undefined ? error.message : error)) },
+    )
+    // No baseline agent was readable, so there is nothing to roll back: the agent
+    // stays applied and the original model error is what the caller sees.
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch3/agent') >= 0 }).length, 1)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a failed rollback write still surfaces the original model error', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    await assert.rejects(
+      prepareTurn(server, 'ses_switch4', { agent: 'plan', model: { providerID: 'p', modelID: 'm2' } }),
+      function (error) { return /request failed|HTTP 500/.test(String(error !== null && error.message !== undefined ? error.message : error)) },
+    )
+    const agentCalls = fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch4/agent') >= 0 })
+    assert.equal(agentCalls.length, 2, 'the rollback was attempted')
+    assert.deepEqual(JSON.parse(agentCalls[1].body), { agent: 'build' })
   } finally {
     await fake.close()
   }
