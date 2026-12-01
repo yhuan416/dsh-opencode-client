@@ -52,8 +52,10 @@ async function loadHostStorageRuntime() {
 
 /** Minimal duck-typed storage-domain vocabulary (the real one is used in the integration tests). */
 function fakeModules() {
+  // Scope D's optional marker exercises `.optional()` too.
   const schema = function () {
-    return { min: function () { return {} }, nullable: function () { return {} } }
+    const unit = { min: function () { return unit }, nullable: function () { return unit }, optional: function () { return unit } }
+    return unit
   }
   return {
     defineDomain: function (spec) { return spec },
@@ -92,9 +94,18 @@ test('recordStart/recordSettle/markArchived keep the minimal row shape and list 
     stopReason: 'completed',
     settledAt: 5000,
     archivedAt: 4242,
+    archiveHandledAt: 4242,
+    lastArchiveAttemptAt: null,
+    archiveFailures: 0,
+    lastArchiveError: null,
   })
   assert.equal(registry.get('n100', 'ses_a').stopReason, null, 'a started-but-unsettled row reads as running')
   assert.equal(registry.markArchived('n100', 'ses_unknown', 1), false, 'never invent a row from an archive action')
+  // Scope D: a manual unarchive clears archivedAt but not the once-only marker,
+  // so the automatic sweep cannot chase a session the user restored.
+  assert.equal(registry.markArchived('n100', 'ses_b', null), true)
+  assert.equal(registry.get('n100', 'ses_b').archivedAt, null)
+  assert.equal(registry.get('n100', 'ses_b').archiveHandledAt, 4242)
   const listed = registry.list()
   assert.equal(listed.total, 2)
   assert.deepEqual(listed.rows.map(function (row) { return row.sessionId }), ['ses_a', 'ses_b'], 'equal createdAt: ties keep insertion (creation) order')
@@ -102,6 +113,39 @@ test('recordStart/recordSettle/markArchived keep the minimal row shape and list 
   assert.equal(filtered.total, 0)
   assert.equal(registry.has('n100', 'ses_a'), true)
   assert.equal(registry.has('e5', 'ses_a'), false, 'session ids are only unique per server')
+})
+
+test('markArchiveHandled / markArchiveFailure never claim archivedAt, and a success resets retries', function () {
+  const registry = createDelegationRegistry({ now: function () { return 5000 } })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_sweep' })
+  registry.recordSettle('n100', 'ses_sweep', { stopReason: 'completed' })
+  // A vanished session (or one already archived): handled marker + diagnostic only.
+  // An unconfirmed PATCH never uses this entry point (it goes through markArchiveFailure).
+  assert.equal(registry.markArchiveHandled('n100', 'ses_sweep', { at: 6000, error: 'session.get 404' }), true)
+  let row = registry.get('n100', 'ses_sweep')
+  assert.equal(row.archiveHandledAt, 6000)
+  assert.equal(row.archivedAt, null, 'markArchiveHandled must never write archivedAt')
+  assert.match(String(row.lastArchiveError), /session.get 404/)
+  // A failed PATCH: retry bookkeeping only, the row stays a candidate.
+  assert.equal(registry.markArchiveFailure('n100', 'ses_sweep', { at: 7000, error: 'HTTP 500: boom' }), true)
+  row = registry.get('n100', 'ses_sweep')
+  assert.equal(row.lastArchiveAttemptAt, 7000)
+  assert.equal(row.archiveFailures, 1)
+  assert.equal(row.archivedAt, null)
+  assert.match(String(row.lastArchiveError), /HTTP 500/)
+  registry.markArchiveFailure('n100', 'ses_sweep', { at: 8000, error: 'HTTP 500: boom again' })
+  assert.equal(registry.get('n100', 'ses_sweep').archiveFailures, 2)
+  // Neither helper invents a row from an unknown session.
+  assert.equal(registry.markArchiveHandled('n100', 'ses_unknown', { at: 1 }), false)
+  assert.equal(registry.markArchiveFailure('n100', 'ses_unknown', { at: 1 }), false)
+  // A confirmed archive clears the retry bookkeeping.
+  registry.markArchived('n100', 'ses_sweep', 4242)
+  row = registry.get('n100', 'ses_sweep')
+  assert.equal(row.archivedAt, 4242)
+  assert.equal(row.archiveHandledAt, 4242)
+  assert.equal(row.archiveFailures, 0)
+  assert.equal(row.lastArchiveAttemptAt, null)
+  assert.equal(row.lastArchiveError, null)
 })
 
 test('a settle without a start still registers the session, classified as error (never completed)', function () {
@@ -157,7 +201,7 @@ test('writes made before the storage attaches are buffered and flushed afterward
   // The two buffered rows were written once each, with the minimal shape.
   assert.equal(puts.length, 2)
   assert.deepEqual(puts.map(function (entry) { return registryKeyParts(entry.key).sessionId }).sort(), ['ses_early', 'ses_early_2'])
-  assert.deepEqual(Object.keys(puts[0].value).sort(), ['archivedAt', 'createdAt', 'serverId', 'sessionId', 'settledAt', 'stopReason'])
+  assert.deepEqual(Object.keys(puts[0].value).sort(), ['archiveFailures', 'archiveHandledAt', 'archivedAt', 'createdAt', 'lastArchiveAttemptAt', 'lastArchiveError', 'serverId', 'sessionId', 'settledAt', 'stopReason'])
   // Writes after the attach go straight through the domain handle.
   registry.recordSettle('n100', 'ses_early', { stopReason: 'completed' })
   await new Promise(function (done) { setTimeout(done, 10) })
@@ -224,6 +268,17 @@ test('the declared domain spec is accepted by the host vocabulary and validates 
     archivedAt: null,
   })
   assert.throws(function () { schema.parse({ serverId: 'n100', sessionId: 'ses_a', createdAt: 'yesterday', stopReason: null, settledAt: null, archivedAt: null }) })
+  // Scope D's marker is additive/optional: rows written before it still parse,
+  // and a new row keeps its value.
+  assert.deepEqual(schema.parse({ serverId: 'n100', sessionId: 'ses_a', createdAt: 1, stopReason: 'completed', settledAt: 2, archivedAt: null }), {
+    serverId: 'n100',
+    sessionId: 'ses_a',
+    createdAt: 1,
+    stopReason: 'completed',
+    settledAt: 2,
+    archivedAt: null,
+  })
+  assert.equal(schema.parse({ serverId: 'n100', sessionId: 'ses_a', createdAt: 1, stopReason: 'completed', settledAt: 2, archivedAt: 3, archiveHandledAt: 3 }).archiveHandledAt, 3)
 })
 
 test('integration: real domain + JSON backend — rows survive a registry restart (new instance reloads them)', async function (t) {
@@ -312,7 +367,32 @@ test('integration: the JSON root holds one inspectable document per delegation (
     await new Promise(function (done) { setTimeout(done, 20) })
     const doc = JSON.parse(readFileSync(join(root, DOMAIN_NAME, TABLE_NAME, registryKey('n100', 'ses_doc') + '.json'), 'utf8'))
     assert.equal(doc.version, 1)
-    assert.deepEqual(doc.record, { serverId: 'n100', sessionId: 'ses_doc', createdAt: doc.record.createdAt, stopReason: 'completed', settledAt: doc.record.settledAt, archivedAt: null })
+    assert.deepEqual(doc.record, {
+      serverId: 'n100',
+      sessionId: 'ses_doc',
+      createdAt: doc.record.createdAt,
+      stopReason: 'completed',
+      settledAt: doc.record.settledAt,
+      archivedAt: null,
+      archiveHandledAt: null,
+      lastArchiveAttemptAt: null,
+      archiveFailures: 0,
+      lastArchiveError: null,
+    })
+    // Rollback compatibility: an older build's schema (the scope-B/C fields
+    // only) must still parse a document written by this build — it strips the
+    // additive scope-D fields instead of rejecting the record. That is why the
+    // domain version stays 1 instead of bumping with `compatibleVersions`.
+    const oldSchema = hostStorage.z.object({
+      serverId: hostStorage.z.string().min(1),
+      sessionId: hostStorage.z.string().min(1),
+      createdAt: hostStorage.z.number(),
+      stopReason: hostStorage.z.string().nullable(),
+      settledAt: hostStorage.z.number().nullable(),
+      archivedAt: hostStorage.z.number().nullable(),
+    })
+    assert.doesNotThrow(function () { oldSchema.parse(doc.record) })
+    assert.equal(oldSchema.parse(doc.record).sessionId, 'ses_doc')
     assert.ok(typeof doc.record.settledAt === 'number' && doc.record.settledAt >= doc.record.createdAt, 'the completion time is stored for the scope D threshold')
     assert.doesNotMatch(JSON.stringify(doc.record), /prompt|message|token|password/i, 'only the minimal identity fields are stored')
     await registry.close()

@@ -444,7 +444,25 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
       policy: [directory, sticky, least-busy, round-robin]
       sticky: true               # keep one parent agent on the server that accepted its first child
       failover: true             # try the next candidate when a start fails before publication
+    delegate:                    # delegation lifecycle, fleet-wide
+      autoArchiveAfterHours: 0   # 0 = off (default); 72 = archive completed delegated sessions 3 days after they finished
 ```
+
+`delegate.autoArchiveAfterHours` (default `0` = off) enables the automatic sweep: at most once an
+hour the plugin **reversibly archives** delegated sessions whose run *completed* more than N hours
+ago. The value must be a YAML **number** (an unquoted `72`; the string `"72"` falls back to `0`),
+values below one minute also fall back to off, and a first pass runs about 2 minutes after activation
+before the hourly cadence. It only touches sessions the durable delegation registry proves this
+plugin created, skips `error`/`aborted` runs and already-archived sessions, caps one pass at 50
+attempts, re-reads each session first (a completed session continued after its settle time is
+deferred, a vanished one is only retired), pauses a server for an hour when its archive endpoint
+seems unsupported rather than hammering it, and never re-archives a session you restored with
+`opencode_session_archive action=unarchive`. Archiving is the same reversible
+`PATCH /session/{id} {archived:true}` (no deletion, no message/history changes) and is paused while
+the profile has no `storage-domain` (an in-memory registry cannot identify sessions delegated before
+a restart). The last pass is visible on `GET /api/opencode-client/board` under `autoArchive`
+(always present, `enabled:false` when off; `lastSweepAt`, `lastArchived`, `lastError`, …) and in the
+host log.
 
 `autoSeenDelegations` is a server-level field: editing a server through `servers/update` keeps it, but
 `POST /servers` replaces the whole entry, so **re-adding a server with the same id resets it to the

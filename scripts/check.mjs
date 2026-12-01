@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as entry from '../lib/index.js'
-import { normalizeServers, normalizeApiVersion, parseModel, parsePathMap } from '../lib/config.js'
+import { normalizeServers, normalizeApiVersion, normalizeDelegateOptions, normalizeAutoArchiveHours, parseModel, parsePathMap } from '../lib/config.js'
 import { apiPath, describeApiVersion, jsonResponse, OpenCodeError } from '../lib/http.js'
 import { completionKind, eventTarget, normalizeEvent } from '../lib/events.js'
 import { extractAssistant } from '../lib/delegate.js'
@@ -399,6 +399,11 @@ assert.equal(servers[0].url, 'http://127.0.0.1:4096')
 assert.equal(servers[0].label, 'server-a')
 assert.deepEqual(normalizeServers([{ id: '', url: 'http://x' }]), [])
 assert.deepEqual(parsePathMap([{ from: '/a/', to: '/b/' }]), [{ from: '/a', to: '/b' }])
+assert.equal(normalizeAutoArchiveHours(72), 72)
+assert.equal(normalizeAutoArchiveHours('72'), 0, 'a non-number means off, never "archive now"')
+assert.equal(normalizeAutoArchiveHours(-1), 0)
+assert.deepEqual(normalizeDelegateOptions(undefined), { autoArchiveAfterHours: 0 })
+assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: 72 }), { autoArchiveAfterHours: 72 })
 assert.equal(normalizeApiVersion(undefined), 'auto')
 assert.equal(normalizeApiVersion('2'), '2')
 assert.equal(normalizeApiVersion('1'), 'auto')
