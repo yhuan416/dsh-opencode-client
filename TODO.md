@@ -140,14 +140,28 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   13 个 lib 文件的 v1 死分支已清。
 - **语义跟随上游**：prompt 为 `{text,files}`、agent/model 走会话状态、完成看 `session.execution.*`、
   权限 `decision`、提问变表单、shell 异步；没有 v1→v2 翻译 shim。
-- **传输统一走 `@opencode/client`**：`oc-client.js` 每台 server 缓存一个实例；剩余 raw 调用只有
-  旧版 v2 的 per-session 回退、`/probe` 诊断与启动探测。
+- **传输统一走 `@opencode/client`**：`oc-client.js` 每台 server 缓存一个实例；SSE 走
+  `client.event.subscribe`（2.1.0 Phase 2）。尚未 SDK 化的裸 HTTP：v1 `/global/health` 诊断兜底、
+  per-session permission/form 回退里的 parse-first 补读（仅旧构建裸数组 / 非 JSON 时触发）、
+  `scripts/e2e-live.mjs` 的 `/config/providers`。
 - **探测/统计 SDK 化（2.1.0 Phase 1，2026-12-01）**：启动探测改 `client.server.info()`（`http.js`
   内自建最小实例，避免 import `oc-client.js` 造成 `requireV2` 循环与自等待；用公开 `fetch` 钩子记录状态码
   并按状态映射原有诊断，且**不跟随重定向**、先解析 JSON 再看 content-type、8 MiB 上限），统计改
   `client.experimental.session.stats`，活跃状态确认 `client.session.active()`；探测缓存/瞬态负缓存/
-  错误码语义不变。剩余 raw 调用：v1 `/global/health` 兜底（诊断用）、`/probe` 路由的二次 `/info`
-  校验、per-session pending 回退——留待 Phase 2。
+  错误码语义不变。
+- **SSE 传输 SDK 化（2.1.0 Phase 2，2026-12-01）**：`lib/sse.js` 的手写 `GET /api/event` 帧解析 +
+  重连循环 → `client.event.subscribe({signal})` 的 AsyncIterable。**SDK 不自动重连**（实测服务端侧
+  断流后迭代以 `ClientError(Transport)` 结束），supervisor 仍是插件的：health 状态、退避/放弃/
+  `retry()`/`dispose()`、心跳 40s 与连接 10s 看门狗、`subscribeIdle`、事件归一化输出全部不变。
+  SDK 默认行为弱于旧实现的两处用公开 `ClientOptions.fetch` 钩子补回：①单帧 >16 MiB 会被 SDK
+  `SseEventTooLarge` 终止整条订阅 → 钩子在 body 层整帧丢弃（保留 `droppedFrames` 计数，并把完整
+  超限帧也纳入；`skipping` 只用于无终止符续帧）；
+  ②401 的 SDK 声明错误不带 status → 钩子记录 status/content-type，沿用 `unauthorized`/`not-found`/
+  `http-NNN`/`bad-content-type` 诊断。**接受的语义变化**：坏 JSON 帧「跳过」→「重连」；
+  `types` 过滤不用（实测纯客户端过滤、不省带宽；board/observation 要全集）。证据：
+  `docs/plans/2026-12-01-sdk-phase2-event-subscribe-spike.md`。同轮 `/probe` 去掉第二次手写 `/info`
+  （版本由探测结果 `detail` 带出），per-session permission/form 回退改用 `client.permission.list` /
+  `client.session.form.list`（全局列表缺失时的回退语义不变）。
 - **上游 client 锁版本**：`@opencode/client` 固定精确版本（现 `2.4.2`），插件版本独立；只在遇到
   兼容性问题或需要新端点时升级，每次升级单独 PR + `npm run check` + 真机 e2e + 更新 COMPATIBILITY。
   门禁禁止 `^` / `~` / `*`。
@@ -201,7 +215,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 1.4.0 修掉看板假 idle（`collectStatus` 吞失败）、`/usage` 缓存键与 SWR 无界增长、阻塞委派超时不中止远端；
 **发版前评审**又修掉：SSE 大帧误伤（上限对齐 16 MiB 且只丢帧不拆流）、`title=` / board 健康行合并回退、
 阻塞委派 `finish=error` 记成成功、`outputSchema` 校验改用 dsh `validateJsonSchemaValue`、
-`/probe` 假成功、provider `error` 无 diagnostic、`dsh-tools` 解析失败无告警。
+`/probe` 假成功、provider `error` 无 diagnostic、`dsh-tools` 解析失败无告警；
+**2.1.0（SDK Phase 2）** 把 SSE wire、`/probe` 二次 `/info`、per-session pending 回退收进
+`@opencode/client`（见 §6），并保留/替代了原有的帧上限、健康语义与全部 sse/board 测试。
 以下**尚未修**，按严重度排列，每条带验收标准。
 
 
@@ -229,3 +245,7 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 - [ ] **看板页的次级请求仍是静默失败**：`/usage`（7 天）、`/insights`、`/insights/skills`、
   `/insights/activity`、`/upgrade` 仍用 `.catch(function () {})`，失败时用量/服务卡与洞察面板停在骨架或空态。
   本批只修了 `/board` 与设置页的四个块（#96）；验收：任一请求失败时对应面板显示失败态 + 重试。
+- [ ] **SSE 的 `parseFailures` 是生命周期计数，不是滑动窗口**：长命流偶发坏帧会一直累计，长期健康后
+  也可能攒到 `maxAttempts` 进入 `gave-up`（healthy 只重置通用 `attempts`）；且该计数没有在 `/board`
+  暴露，现场排障只看得到 `gave-up` 与最后一条 parse error。验收：改为时间窗口/连续失败计数并在长期
+  健康后重置（或滑动窗口），并把 `parseFailures` 与最后一次 parse error 带进 `/board` 的 sse 健康行。

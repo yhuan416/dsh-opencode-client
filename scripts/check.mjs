@@ -257,6 +257,34 @@ assert.doesNotMatch(sessionsSource, deprecatedStatsCall)
 assert.match(sessionsSource, /client\.experimental\.session\.stats\(/)
 assert.match(sessionsSource, /client\.session\.active\(/)
 assert.doesNotMatch(sessionsSource, /opencodeValue\(server, '\/session\/active'/)
+// SDK Phase 2: the SSE wire is parsed by the generated client (no hand-written
+// `GET /api/event` parser / reconnect loop), and neither the probe route nor the
+// per-session pending fallback may re-introduce a second transport for the same
+// URL. The supervisor keeps its own health/reconnect state.
+const sseSource = readFileSync(new URL('../lib/sse.js', import.meta.url), 'utf8')
+assert.match(sseSource, /client\.event\.subscribe\(/)
+assert.doesNotMatch(sseSource, /transport\.transport\.request\(/)
+assert.doesNotMatch(sseSource, /function handleEventBlock\(/)
+// The frame guard is the one remaining wire-level protection; it must stay
+// (match the call point, not the function definition).
+assert.match(sseSource, /return limitEventFrames\(response/)
+assert.match(sseSource, /droppedFrames/)
+// The old transport sent `accept: text/event-stream` and handled parse failures
+// distinctly; keep both anchored.
+assert.match(sseSource, /headers: \{ accept: 'text\/event-stream' \}/)
+assert.match(sseSource, /parseFailures/)
+// PR #123 review: one enqueue per frame (the SDK rejects a >16 MiB read buffer
+// before splitting frames), never follow redirects (a 302→401 must stay a
+// transient http-3xx), and a complete dropped frame must not enter skip mode.
+assert.match(sseSource, /for \(const block of frames\) controller\.enqueue\(/)
+assert.match(sseSource, /redirect: 'manual'/)
+assert.match(sseSource, /skip: function \(\) \{ sse\.skipping = true \}/)
+assert.doesNotMatch(routesSource, /opencodeValue\(/)
+assert.match(sessionsSource, /client\.permission\.list\(\{ sessionID/)
+assert.match(sessionsSource, /client\.session\.form\.list\(\{ sessionID/)
+// The parse-first fallback is deliberate and must stay a call point: the SDK
+// refuses non-JSON content types and only unwraps `{data}`.
+assert.match(sessionsSource, /opencodeValue\(server, target, \{ timeoutMs: 5000/)
 const insightsSource = readFileSync(new URL('../lib/insights.js', import.meta.url), 'utf8')
 assert.match(insightsSource, /dailyActivityCache/)
 assert.ok(existsSync(new URL('../lib/warm.js', import.meta.url)), 'lib/warm.js must exist')

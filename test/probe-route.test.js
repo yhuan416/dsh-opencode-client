@@ -98,22 +98,35 @@ test('probe: a v1-looking server is rejected instead of reported as connected', 
   }
 })
 
-test('probe: a v2 probe whose follow-up /info call fails is a failure', async function () {
+test('probe: the version comes from the single SDK probe (no second /info request)', async function () {
   let infoCalls = 0
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') {
       infoCalls += 1
-      if (infoCalls === 1) {
-        response.writeHead(200, { 'content-type': 'application/json' })
-        response.end(JSON.stringify({ version: '2.4.2', pid: 1, urls: [] }))
-        return
-      }
-      response.writeHead(500, { 'content-type': 'application/json' })
-      response.end('{"error":"boom"}')
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify({ version: '2.4.2', pid: 1, urls: [] }))
       return
     }
     response.writeHead(404, { 'content-type': 'application/json' })
     response.end('{}')
+  })
+  try {
+    const result = await probe(makeProbe(), { url: fake.url, password: 'secret' })
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.version, '2.4.2')
+    // Phase 1 made the probe use @opencode/client's `server.info`; the route used
+    // to repeat it over the hand-written transport just to read the version.
+    assert.equal(infoCalls, 1, 'the version is carried by the probe result, not a second request')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('probe: a v2-looking answer that is not /info (HTML) is still a failure', async function () {
+  const fake = await startServer(function (request, response) {
+    // A v2 SPA answering the API URL with HTML: the SDK probe rejects it.
+    response.writeHead(200, { 'content-type': 'text/html' })
+    response.end('<html></html>')
   })
   try {
     const result = await probe(makeProbe(), { url: fake.url, password: 'secret' })

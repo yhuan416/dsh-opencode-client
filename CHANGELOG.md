@@ -48,7 +48,8 @@
     `client.session.active()`（#18/#23 早已迁移，仓库内无裸 `/session/active`），本轮未改实现；
     失败仍报错、绝不降级成空 map，并加门禁防回退。
   - **保留的裸 HTTP（`requestRaw`，Phase 2 再收）**：v1 `/global/health` 兜底、`/probe` 路由的
-    二次 `/info` 校验、per-session permission/form 回退。
+    二次 `/info` 校验、per-session permission/form 回退。（Phase 2 已收口后两项的传输，见下条
+    Phase 2；`parse-first` 补读与 v1 兜底仍保留。）
 - 测试：`test/http.test.js` 新增探测侧 3xx/HTML/non-JSON/无版本/401-非JSON/invalid-url/
   非 http(s) scheme/网络内层 cause/body 挂起超时用例，以及**真实走非 JSON content-type 的
   parse-first 用例**（裸 `writeHead(200)`、显式 `text/plain`，两种都会在移除 parse-first 后失败）、
@@ -62,6 +63,54 @@
   COMPATIBILITY / ARCHITECTURE ×2 / TODO §2.1+§7 / `docs/chat-ui-proposal.md` 与
   `opencode_progress` 工具描述改为「仅工具面提供 / 已在 2.1.0 裁剪」；TODO §2.1 标注
   「已执行（2026-12-01）」。
+- **SDK 化（Phase 2，`feat/2.1.0-sdk-phase2`）**：把剩余「裸 HTTP / 手写 wire」收进
+  `@opencode/client@2.4.2`（先做可行性 spike，结论见
+  `docs/plans/2026-12-01-sdk-phase2-event-subscribe-spike.md`；本地协议 13 项 + 真机 e5/n100 各 15 项全过）：
+  - **SSE 传输** `lib/sse.js`：自建 `GET /api/event` 帧解析（CR/LF/CRLF、帧上限、重连 supervisor）→
+    `client.event.subscribe({ signal })` 的 `AsyncIterable`。SDK 只负责 wire 解码与事件 JSON 解析；
+    插件保留原有对外语义：版本探测门槛、`sse.state`/`phase`/`attempts`/`connects`/`lastError*` 健康模型、
+    指数退避 + 10 分钟/20 次放弃 + 手动 `retry()`/`dispose()`、40s 心跳 idle 看门狗、10s 连接看门狗、
+    `subscribeIdle`、事件归一化（`normalizeEvent` 输出不变，board/observation/SSE 消费者零改动）。
+    对 SDK 未提供的两处保护做等价替代：**单帧上限**（SDK 的解析器遇到 >16 MiB 帧会终止整条订阅，
+    现在由公开的 `ClientOptions.fetch` 钩子在 body 层整帧丢弃；保留 `droppedFrames`/`lastDroppedAt`
+    丢弃计数，并把**完整**超限帧也纳入计数（旧实现只统计未终止的超限帧），一条超大事件不再拆掉所有
+    session 的流）与 **HTTP 诊断**（401 的 SDK 声明错误不带 status；403/404/非 SSE 200 用钩子记录的
+    status/content-type 分类，错误码/文案保持 `unauthorized`/`not-found`/`http-NNN`/`bad-content-type`；
+    连接失败的诊断码优先取 `cause` 链里的 OS/undici code 如 `UND_ERR_SOCKET`，不再退化成 SDK class 名
+    `Transport`；请求头补回旧传输的 `accept: text/event-stream`）。帧守卫的两个边界条件（PR #123 review）：
+    守卫**一帧一次 enqueue**（SDK 先累计 read buffer 再拆帧，多帧拼一个 chunk 会让「近上限帧 + 尾随小帧」
+    触发 16 MiB read-buffer 上限而误杀整条订阅）；「完整超大帧」只丢该帧、不进入 skip 状态
+    （`skipping` 只用于无终止符的续帧）。fetch 钩子同探测一样 `redirect: 'manual'`：3xx 记 `http-NNN`
+    退避，不跟随到跨源 401 而误判终态 `unauthorized`。**口径**：200 但 content-type 缺失/不是
+    `text/event-stream` 记 `bad-content-type` 并退避重试（旧解析器不看 content-type，只是静默无事件）；
+    坏 JSON 帧从「跳过该帧」变为「重连」（JSON 解码已归 SDK）；长命流上的解析错误
+    （`MalformedResponse`/`SseEventTooLarge`）保留真实 code/message 并单独累计 `parseFailures`，
+    达到 `maxAttempts` 进入 `gave-up`（healthy 3s 会重置通用 `attempts`，单靠它无法收敛）；
+    `types` 过滤未使用（实测是纯客户端过滤、不省带宽，board/observation 需要全集）。重连仍由插件
+    supervisor 做（实测 SDK 不自动重连：服务端侧断流后迭代以 `ClientError(Transport)` 结束，
+    重新 `subscribe()` 即恢复）。
+  - **`/probe` 路由** `lib/routes.js`：去掉第二次手写 `/info`（`opencodeValue`）——版本串已由 Phase 1 的
+    `client.server.info()` 探测结果 `detail` 带出，同一 URL 不再有两种传输。**取舍**：旧「二次 `/info`
+    校验失败 → `ok:false`」这条路径随之消失（探测本身失败仍然 `ok:false`）；代价是少了一次可重复校验，
+    换来同一 URL 只有一种传输。
+  - **per-session permission/form 回退** `lib/sessions.js`：`opencodeValue(...)` → 生成 client 的
+    `client.permission.list({ sessionID })` / `client.session.form.list({ sessionID })`；全局列表端点
+    缺失时的回退语义（`unsupported` → 逐会话）不变。生成 client 强制 `application/json` 且只解
+    `{data}`，旧版可能回裸数组或 `text/plain` + 合法 JSON——这两种「SDK 解不开」的结果按旧语义用
+    parse-first 的 `opencodeValue` 补读一次（合规 server 仍只发一次请求），不静默报「无待办」。
+  - **尚未 SDK 化的裸 HTTP**：v1 `/global/health` 诊断兜底（Phase 1 已决定保留）、per-session
+    permission/form 回退里的 parse-first 补读（仅旧构建裸数组 / 非 JSON 时触发，见上一条）、
+    `scripts/e2e-live.mjs` 的 `/config/providers`。
+  - 测试：`test/sse.test.js` +14 条 SDK supervisor 用例（迭代抛错→重连恢复、dispose 取消待重连、
+    dispose 关闭在连流、403/404 终态、非 SSE 200（HTML / 无 content-type）重试恢复且锁 `bad-content-type`、完整超大帧丢弃不置
+    `skipping`、坏帧重连、3xx 不跟随、近上限帧+尾随小帧不重连、连接失败保留 cause code、
+    心跳窗口内不被 idle 看门狗误杀、长命流坏帧最终 `gave-up`、SSE 请求带 `accept`）；
+    `test/board.test.js` +3 条 per-session 回退（SDK 方法、裸数组、`text/plain` + 合法 JSON）；
+    `test/probe-route.test.js` 改为锁定「版本来自单次 SDK 探测、无第二次 `/info`」；
+    `scripts/check.mjs` 增加 Phase 2 源码门禁（必须 `client.event.subscribe`，禁止
+    `transport.transport.request`/`handleEventBlock`，保留 `limitEventFrames`/`droppedFrames`/
+    `accept: text/event-stream`/`parseFailures`，`/probe` 禁止 `opencodeValue`，回退必须走 SDK 方法）。
+  - 文档：ARCHITECTURE ×2 的 SSE 管道/进程树、TODO §6 决策记录与 §8 已修摘要同步。
 
 ## 2.0.0 (2026-12-01) — [breaking] 删除阻塞派发链路
 

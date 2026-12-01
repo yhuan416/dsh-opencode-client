@@ -140,6 +140,8 @@ test('v2: probes /api/info, subscribes /api/event with Basic auth, completes on 
     const eventRequest = fake.requests.find(function (request) { return request.url === '/api/event' })
     assert.equal(probe.headers.authorization, BASIC)
     assert.equal(eventRequest.headers.authorization, BASIC)
+    // The old transport sent this explicitly; the generated descriptor does not.
+    assert.equal(eventRequest.headers.accept, 'text/event-stream')
 
     const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
     writeEvent(stream, { id: 'evt_1', created: 1, type: 'session.execution.started', data: { sessionID: SES } })
@@ -877,6 +879,462 @@ test('health: a skip in progress is reset on reconnect (first new frame survives
       }),
     ])
     assert.equal(received, 'succeeded', 'the first frame of the new stream must not be swallowed')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+// --- SDK Phase 2 (client.event.subscribe) supervisor -------------------------
+// The wire is parsed by @opencode/client since 2.1.0; these pin the contract
+// the plugin still owns: classify the iterator outcome, reconnect, dispose and
+// keep the frame guard. See docs/plans/2026-12-01-sdk-phase2-event-subscribe-spike.md.
+
+test('sdk: an event-stream error reconnects and restores the healthy state', async function () {
+  let opens = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      response.write(': heartbeat\n\n')
+      if (opens === 1) {
+        // The SDK iteration rejects (transport error); the supervisor must treat
+        // a short-lived attempt as a failure streak and reconnect.
+        setTimeout(function () { response.destroy() }, 15)
+        return
+      }
+      stream = response
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 60, backoffMs: 10, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-recover', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 }, 4000)
+    assert.equal(opens, 2, 'one failed attempt, then a fresh subscribe')
+    assert.equal(server.sse.attempts, 0, 'a healthy open clears the failure streak')
+    assert.equal(server.sse.lastErrorCode, undefined, 'the recovery clears the last error')
+    assert.ok(stream !== undefined)
+    const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
+    writeEvent(stream, { id: 'evt_after_recover', created: 1, type: 'session.execution.succeeded', data: { sessionID: SES } })
+    assert.equal(await idle, 'succeeded')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: dispose cancels a scheduled reconnect and never opens a second stream', async function () {
+  let opens = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      // A 200 that ends before it can be trusted: the supervisor schedules a retry.
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      response.end('')
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 500, backoffMs: 40, maxAttempts: 10 })
+  const server = makeServer({ id: 'sdk-dispose-retry', url: fake.url, apiVersion: '2' })
+  try {
+    const dispose = events.subscribeEvents(server)
+    await waitFor(function () { return opens === 1 && server.sse.state === 'reconnecting' }, 3000)
+    dispose()
+    await new Promise(function (resolve) { setTimeout(resolve, 120) })
+    assert.equal(opens, 1, 'the pending retry timer was cleared by dispose')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('sdk: dispose closes the live event connection', async function () {
+  let opens = 0
+  let active = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      active += 1
+      openSse(response)
+      response.on('close', function () { active -= 1 })
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-dispose-open', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.connects === 1 && active === 1 }, 3000)
+    dispose()
+    await waitFor(function () { return active === 0 }, 2000)
+    await new Promise(function (resolve) { setTimeout(resolve, 80) })
+    assert.equal(opens, 1, 'dispose must not allow a reconnect')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: an HTTP 403 event stream ends in failed (unauthorized)', async function () {
+  let opens = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      replyJson(response, 403, { _tag: 'ForbiddenError', message: 'nope' })
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 40, backoffMs: 10 })
+  const server = makeServer({ id: 'sdk-forbidden', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'failed' }, 3000)
+    assert.equal(server.sse.lastErrorCode, 'unauthorized')
+    assert.match(server.sse.lastError, /HTTP 403/)
+    assert.equal(opens, 1, 'an auth rejection cannot be fixed by retrying')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a non-SSE 200 is retried and recovers', async function () {
+  let opens = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      if (opens === 1) {
+        // Wrong port / proxy answering with an HTML page.
+        response.writeHead(200, { 'content-type': 'text/html' })
+        response.end('<html></html>')
+        return
+      }
+      openSse(response)
+      stream = response
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 300, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-html', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.lastErrorCode === 'bad-content-type' }, 3000)
+    assert.equal(server.sse.connects, 0, 'a non-SSE 200 must never count as a healthy open')
+    assert.equal(server.sse.state, 'reconnecting')
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 && stream !== undefined }, 4000)
+    assert.ok(opens >= 2, 'the non-SSE answer was retried, not accepted')
+    assert.equal(server.sse.lastErrorCode, undefined)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a complete oversized frame is dropped without entering skip mode', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      // Heartbeat + one complete oversized frame + a valid event in a single
+      // write, so the guard sees the oversized frame terminated in one chunk:
+      // it must be dropped whole (no skip state) and the stream must continue.
+      const succeeded = { id: 'evt_after_big', created: 2, type: 'session.execution.succeeded', data: { sessionID: SES } }
+      response.write(': heartbeat\n\n' + 'data: ' + 'x'.repeat(2048) + '\n\n' + 'data: ' + JSON.stringify(succeeded) + '\n\n')
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, maxAttempts: 3, connectTimeoutMs: 500, maxBufferBytes: 512 })
+  const server = makeServer({ id: 'sdk-oversized', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
+    assert.equal(await idle, 'succeeded', 'the frame after the dropped one still arrives')
+    assert.equal(server.sse.droppedFrames, 1)
+    assert.equal(server.sse.skipping, false, 'a complete dropped frame must not set the skip state')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a 200 without content-type is bad-content-type and recovers', async function () {
+  let opens = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      if (opens === 1) {
+        // No content-type header at all (old/odd proxy): same branch as HTML.
+        response.writeHead(200)
+        response.end('')
+        return
+      }
+      openSse(response)
+      stream = response
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 300, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-no-content-type', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.lastErrorCode === 'bad-content-type' }, 3000)
+    assert.match(server.sse.lastError, /no content-type instead of text\/event-stream/)
+    assert.equal(server.sse.connects, 0, 'a header-less 200 must never count as a healthy open')
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 && stream !== undefined }, 4000)
+    assert.equal(server.sse.lastErrorCode, undefined)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a 3xx redirect is not followed and backs off instead of failing', async function () {
+  let opens = 0
+  let redirectTarget = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      if (opens === 1) {
+        // A cross-origin/proxy redirect that would land on a 401 if followed.
+        response.writeHead(302, { location: '/api/event-auth-required' })
+        response.end('')
+        return
+      }
+      openSse(response)
+      stream = response
+      return
+    }
+    if (request.url === '/api/event-auth-required') {
+      redirectTarget += 1
+      replyJson(response, 401, { _tag: 'UnauthorizedError', message: 'Unauthorized' })
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 150, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-redirect', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    // The raw 3xx must be classified as a transient http-3xx (the old transport
+    // did the same), never followed into the 401 → terminal "unauthorized".
+    await waitFor(function () { return server.sse.lastErrorCode === 'http-302' }, 3000)
+    assert.equal(redirectTarget, 0, 'the redirect target must not be requested')
+    assert.notEqual(server.sse.state, 'failed')
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 && stream !== undefined }, 4000)
+    assert.equal(redirectTarget, 0)
+    assert.equal(server.sse.lastErrorCode, undefined)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a near-limit frame followed by a small frame is not rejected by the SDK buffer cap', async function () {
+  // Regression for the multi-frame enqueue bug: the SDK parser checks its read
+  // buffer (>16 MiB) before splitting frames. Joining a near-limit frame and a
+  // small one into one chunk exceeded that cap and killed the whole subscription
+  // (without even counting a dropped frame). One enqueue per frame fixes it.
+  const CAP = 16 * 1024 * 1024
+  const bigPrefix = JSON.stringify({ id: 'evt_big', created: 1, type: 'session.text.delta', data: { sessionID: SES, delta: '' } })
+  // Make the frame one small trailing frame away from the cap: a single chunk
+  // holding both is over it, each frame alone is not.
+  const padding = 'x'.repeat(CAP - 12 - bigPrefix.length)
+  const big = { id: 'evt_big', created: 1, type: 'session.text.delta', data: { sessionID: SES, delta: padding } }
+  const small = { id: 'evt_small', created: 2, type: 'session.execution.succeeded', data: { sessionID: SES } }
+  let eventRequests = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      eventRequests += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      response.write('data: ' + JSON.stringify(big) + '\n\ndata: ' + JSON.stringify(small) + '\n\n')
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = createStream()
+  const server = makeServer({ id: 'sdk-near-limit', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () {
+      return (server.events || []).some(function (event) { return event.wireType === 'session.execution.succeeded' })
+    }, 30000)
+    assert.equal(eventRequests, 1, 'the stream must not reconnect: both frames arrived on the first connection')
+    assert.equal(server.sse.state, 'open')
+    assert.equal(server.sse.droppedFrames === undefined ? 0 : server.sse.droppedFrames, 0, 'neither frame is oversized on its own')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a malformed frame reconnects instead of being silently skipped', async function () {
+  let opens = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      openSse(response)
+      if (opens === 1) {
+        // The SDK parser (not the plugin) owns JSON decoding; a corrupt frame
+        // ends the iteration, so the supervisor reconnects with a fresh stream.
+        response.write('data: {not json}\n\n')
+        return
+      }
+      stream = response
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-malformed', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return opens >= 2 && stream !== undefined && server.sse.state === 'open' }, 4000)
+    const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
+    writeEvent(stream, { id: 'evt_after_parse', created: 3, type: 'session.execution.succeeded', data: { sessionID: SES } })
+    assert.equal(await idle, 'succeeded')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+
+test('sdk: a 404 event stream ends in failed (not-found)', async function () {
+  let opens = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      replyJson(response, 404, { _tag: 'NotFoundError' })
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 40, backoffMs: 10 })
+  const server = makeServer({ id: 'sdk-not-found', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'failed' }, 3000)
+    assert.equal(server.sse.lastErrorCode, 'not-found')
+    assert.match(server.sse.lastError, /HTTP 404/)
+    assert.equal(opens, 1, 'a missing endpoint cannot be fixed by retrying')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a transport failure keeps the real cause code in the diagnostic', async function () {
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      response.write(': heartbeat\n\n')
+      setTimeout(function () { response.destroy() }, 25)
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 500, backoffMs: 10, maxAttempts: 2 })
+  const server = makeServer({ id: 'sdk-transport-code', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return typeof server.sse.lastErrorCode === 'string' }, 3000)
+    // The previous transport reported the socket code (e.g. ECONNRESET); the SDK
+    // only exposes its class name `Transport`, so the cause chain is consulted.
+    assert.notEqual(server.sse.lastErrorCode, 'Transport')
+    assert.match(server.sse.lastErrorCode, /UND_ERR_SOCKET|ECONNRESET|EPIPE/)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('health: heartbeats inside the idle window keep a quiet stream open', async function () {
+  let opens = 0
+  let heartbeats = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      const timer = setInterval(function () {
+        heartbeats += 1
+        try { response.write(': heartbeat\n\n') } catch (error) {}
+      }, 50)
+      response.on('close', function () { clearInterval(timer) })
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, idleTimeoutMs: 150, maxAttempts: 3 })
+  const server = makeServer({ id: 'sdk-heartbeat', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.connects === 1 }, 3000)
+    // More than two idle windows: a watchdog that keys off *events* instead of
+    // keepalive chunks would have killed this stream already.
+    await new Promise(function (resolve) { setTimeout(resolve, 340) })
+    assert.equal(server.sse.state, 'open')
+    assert.equal(server.sse.connects, 1)
+    assert.equal(server.sse.attempts, 0)
+    assert.equal(server.sse.lastErrorCode, undefined)
+    assert.equal(opens, 1, 'heartbeats must not be mistaken for silence')
+    assert.ok(heartbeats >= 5, 'the stream kept receiving heartbeats')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: repeated malformed frames on healthy streams eventually stop retrying', async function () {
+  let opens = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      response.write(': heartbeat\n\n')
+      // The stream is healthy past shortLivedMs before the corrupt frame arrives,
+      // so the generic attempt streak is cleared — only the parse-failure
+      // counter can still bound this loop.
+      setTimeout(function () {
+        try { response.write('data: {not json}\n\n') } catch (error) {}
+      }, 50)
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, idleTimeoutMs: 1000, maxAttempts: 3 })
+  const server = makeServer({ id: 'sdk-parse-bounded', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.state === 'failed' }, 5000)
+    assert.equal(server.sse.lastErrorCode, 'gave-up')
+    assert.match(server.sse.lastError, /parse errors \(MalformedResponse\)/)
+    assert.equal(server.sse.parseFailures, 3)
+    assert.equal(opens, 3)
   } finally {
     if (dispose !== undefined) dispose()
     await fake.close()

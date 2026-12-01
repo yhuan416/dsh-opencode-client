@@ -39,6 +39,35 @@ function startServer(routes) {
   })
 }
 
+/** Fake server whose routes control status/content-type (parse-first fallback tests). */
+function startRawServer(routes) {
+  return new Promise(function (resolve) {
+    const requests = []
+    const server = http.createServer(function (request, response) {
+      const path = request.url.split('?')[0]
+      requests.push(path)
+      const route = routes[path]
+      if (route === undefined) {
+        response.writeHead(404, { 'content-type': 'application/json' })
+        response.end('{}')
+        return
+      }
+      const value = typeof route === 'function' ? route(request) : route
+      response.writeHead(value.status === undefined ? 200 : value.status, {
+        'content-type': value.contentType === undefined ? 'application/json' : value.contentType,
+      })
+      response.end(typeof value.body === 'string' ? value.body : JSON.stringify(value.body))
+    })
+    server.listen(0, '127.0.0.1', function () {
+      resolve({
+        url: 'http://127.0.0.1:' + server.address().port,
+        requests: requests,
+        close: function () { return new Promise(function (done) { server.close(done) }) },
+      })
+    })
+  })
+}
+
 const SESSIONS = [
   { id: 'ses_running', title: 'api probe', directory: '/home/user/workspace', time: { created: NOW - 60000, updated: NOW - 1000 } },
   { id: 'ses_child', title: 'subagent', parentID: 'ses_running', directory: '/home/user/workspace', time: { updated: NOW - 500 } },
@@ -765,4 +794,92 @@ test('POST /seen answers 502 instead of rejecting when the probe cannot reach th
   assert.equal(body.ok, false)
   assert.equal(body.supported, false)
   assert.match(body.error, /cannot reach|opencode\.network/i)
+})
+
+test('collectPending falls back to the per-session lists via the generated client', async function () {
+  // Older v2 builds lack the location-level `/api/permission/request` and
+  // `/api/form` lists (both 404 here). The fallback is now the SDK's
+  // `permission.list` / `session.form.list`, not the hand-written transport.
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session/ses_running/permission': function () {
+      return { data: [{ id: 'perm_fb', sessionID: 'ses_running', permission: 'bash', patterns: ['echo x'] }] }
+    },
+    '/api/session/ses_running/form': function () {
+      return { data: [{ id: 'form_fb', sessionID: 'ses_running', title: 'Questions', fields: [{ key: 'q0', type: 'string', description: '继续吗？' }] }] }
+    },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'fallback', url: fake.url, password: 'secret' }])
+    const pending = await collectPending(servers[0], ['ses_running'])
+    assert.equal(pending.length, 2)
+    const byKind = {}
+    for (const item of pending) byKind[item.kind] = item
+    assert.equal(byKind.permission.requestId, 'perm_fb')
+    assert.match(byKind.permission.detail, /bash/)
+    assert.equal(byKind.form.requestId, 'form_fb')
+    assert.equal(byKind.form.detail, 'form: 继续吗？')
+    assert.ok(fake.requests.includes('/api/permission/request'), 'the global list is tried first')
+    assert.ok(fake.requests.includes('/api/session/ses_running/permission'))
+    assert.ok(fake.requests.includes('/api/session/ses_running/form'))
+  } finally {
+    await fake.close()
+  }
+})
+
+
+test('collectPending fallback parses a bare array from an older per-session list', async function () {
+  // The generated client unwraps a `{data}` envelope; an older build answering
+  // with a bare array would make it resolve `undefined` (a silent "no pending").
+  // The parse-first fallback keeps the old behaviour: one extra read.
+  const permission = [{ id: 'perm_bare', sessionID: 'ses_x', permission: 'bash', patterns: ['echo bare'] }]
+  const form = [{ id: 'form_bare', sessionID: 'ses_x', title: 'Questions', fields: [{ key: 'q0', type: 'string', description: '继续吗？' }] }]
+  const fake = await startRawServer({
+    '/api/info': { body: { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session/ses_x/permission': { body: permission },
+    '/api/session/ses_x/form': { body: form },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'bare-array', url: fake.url, password: 'secret' }])
+    const pending = await collectPending(servers[0], ['ses_x'])
+    assert.equal(pending.length, 2, JSON.stringify(pending))
+    const byKind = {}
+    for (const item of pending) byKind[item.kind] = item
+    assert.equal(byKind.permission.requestId, 'perm_bare')
+    assert.match(byKind.permission.detail, /bash/)
+    assert.equal(byKind.form.requestId, 'form_bare')
+    assert.equal(byKind.form.detail, 'form: 继续吗？')
+    // Generated client first, then the parse-first fallback on both paths.
+    assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/permission' }).length, 2)
+    assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/form' }).length, 2)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('collectPending fallback parses valid JSON under a non-JSON content type', async function () {
+  // Old proxies/older builds serve JSON as text/plain. The generated client
+  // refuses it (`UnsupportedContentType`); the old transport parsed the body, so
+  // the fallback must too instead of reporting "no pending requests".
+  const permission = [{ id: 'perm_text', sessionID: 'ses_x', permission: 'bash', patterns: ['echo text'] }]
+  const form = [{ id: 'form_text', sessionID: 'ses_x', title: 'Questions', fields: [{ key: 'q0', type: 'string', description: '继续吗？' }] }]
+  const fake = await startRawServer({
+    '/api/info': { body: { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session/ses_x/permission': { body: permission, contentType: 'text/plain' },
+    '/api/session/ses_x/form': { body: form, contentType: 'text/plain' },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'text-plain', url: fake.url, password: 'secret' }])
+    const pending = await collectPending(servers[0], ['ses_x'])
+    assert.equal(pending.length, 2, JSON.stringify(pending))
+    const byKind = {}
+    for (const item of pending) byKind[item.kind] = item
+    assert.equal(byKind.permission.requestId, 'perm_text')
+    assert.equal(byKind.form.requestId, 'form_text')
+    assert.equal(byKind.form.detail, 'form: 继续吗？')
+    assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/permission' }).length, 2)
+    assert.equal(fake.requests.filter(function (path) { return path === '/api/session/ses_x/form' }).length, 2)
+  } finally {
+    await fake.close()
+  }
 })
