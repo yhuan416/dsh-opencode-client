@@ -1,4 +1,4 @@
-## 2.1.2 (unreleased) — [delegate] 委派/等待完成后自动已读
+## 2.1.2 (2026-12-01) — [delegate] 委派/等待完成后自动已读
 
 异步委派（`opencode-<id>` / `opencode-auto` provider 与 `opencode_delegate` 工具）以及同步等待
 （`opencode_prompt(wait=true)` 等走 `waitAssistant` 的路径）在 dsh 消费结果后，自动清掉远端会话的

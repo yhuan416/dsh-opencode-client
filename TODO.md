@@ -238,4 +238,10 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 
 ### P3
 
+- [ ] **`Session.view` 水位冻结/白名单收尾（2.1.2 审查 non-blocking）**：① `pollV2` 首次捕获
+      `observedAt` 后应冻结（后续 poll 不再覆盖）；② 同步负向补 `finish==='error'` 用例；③ `safety`
+      与 `content-filter` 同为被拦截 finish，`stopReasonFor`/同步过滤应收 `safety`（建议白名单化）；
+      ④ 本地 `observation.markSeen` 是 session 级 `sawFinish`、非水位语义，异步 settle 在锁释放后调用，
+      极端情况下会清掉更新一轮的本地未读（远端 marker 仍安全）。
+
 （2.1.1 / 2026-12-01 已全部修复，11 条逐条改法与测试见 CHANGELOG `## 2.1.1`，无 defer 项。）
