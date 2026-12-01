@@ -6,7 +6,8 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
-> **当前版本 `2.2.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02。
+> **当前版本 `2.2.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02
+> （2.3.0 集成分支进行中：范围 A 已合入；范围 B/C 在 `feat/2.3.0-session-archive`；范围 D 待做）。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -238,8 +239,14 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   `SESSION_MAX_SESSIONS` 1500）；短首屏仍单请求，空页/短页/重复 cursor 结束遍历，跨页去重，
   中途页失败整次报错不缓存。`truncated` 暴露到 `/board`（顶层 `sessionLimit`/每台 `truncated`）、
   `opencode_board`（`sessions: … (truncated, showing first 1500)`）与看板卡片/页面提示。
-  `collectServer` 的 `truncated` 语义改为「到上限仍有下一页」，完整列表不再误报。范围 B/C
-  （归档工具 + 持久化委派账本）仍待做，见 docs/plans/2026-12-02-2.3.0-session-lifecycle.md
+  `collectServer` 的 `truncated` 语义改为「到上限仍有下一页」，完整列表不再误报。
+- 2.3.0（范围 C）：持久化委派账本 —— `ctx.storageDomain` 自有 domain，最小字段
+  server/session/createdAt/stopReason/archivedAt，2000 条上限、fail-open、无 storage-host 时内存
+  回退；损坏文档跳过。只服务归档资格，不进 session 事件、不含消息正文/凭据。
+- 2.3.0（范围 B）：`opencode_session_archive` —— list/archive/unarchive，只碰账本内委派会话，
+  非委派明确拒绝且零请求；`PATCH /session/{id} {archived}`（SDK 2.4.2 已透传）+ `session.get`
+  校验；不删除。工具数 29→30，文档/门禁同步。范围 D（`autoArchiveAfterHours`）仍待做，见
+  docs/plans/2026-12-02-2.3.0-session-lifecycle.md
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地

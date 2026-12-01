@@ -1,9 +1,11 @@
-## 2.3.0 (unreleased) — [observe] 看板分页：>500 会话不再静默缺失
+## 2.3.0 (unreleased) — [observe] 看板分页 + [delegate] 委派会话可逆归档
 
 `collectServer` 过去只抓一页 500 条 `session.list`；n100 在 2026-12-02 已 474 条，再涨就会静默
 丢会话。本次把首屏之后的 cursor 页聚合进来（上限 3 页 ≈ 1500 条），并把 `truncated` 显式暴露到
 `GET /api/opencode-client/board`、`opencode_board` 与看板卡片：超过上限时明确提示"只显示了前
 1500 个"，而不是假装列表完整。低于整页的 server（n100/e5 现状）仍只发原本那一个 list 请求。
+同一版加入**委派会话的可逆归档**：持久化委派账本 + `opencode_session_archive`（只碰插件自己
+创建的会话，`PATCH /session/{id}` 归档/恢复，不做删除；工具数 29→30）。
 
 ### Added
 
@@ -16,25 +18,67 @@
 - **截断可见**：`/board` 每台 server 新增 `truncated`，响应顶层带 `sessionLimit`（客户端不再
   硬编码上限）；`opencode_board` 增加一行 `sessions: <id> <n> (truncated, showing first 1500)`；
   看板卡片会话数追加"（截断）"并给出一条页面级提示，说明哪些 server 的列表不完整。
+- **持久化委派账本（`lib/delegation-registry.js`，范围 C）**：重启后仍能回答「哪些远端会话是本插件
+  委派创建的」。经宿主 `ctx.storageDomain` 声明并打开自有 domain `opencode_client_delegations`
+  （`per-record` 布局、schema 校验 + `invalidRecords: backup-and-skip`），只存最小字段
+  `{serverId, sessionId, createdAt, stopReason, settledAt, archivedAt}`——**不含消息正文 / prompt / 凭据**，
+  不写仓库、不写用户 home 任意路径、不进 session 事件。委派 `start` 拿到 sessionId 后登记
+  （provider 两条委派路径共用同一 `startRun`），settle 更新 `stopReason`，容量上限 2000 条（超出
+  淘汰最旧）。写失败 fail-open（日志节流 + `lastPersistError` 可查，委派不受影响）；损坏的
+  per-record 文档跳过而不是让账本不可用；profile 未挂载 storage-domain（或打开失败）时退化为
+  内存模式并如实上报。
+- **新工具 `opencode_session_archive`（范围 B；工具数 29 → 30）**：`action=list | archive |
+  unarchive`，`server` 走共享 `resolveTarget`，`session` 可选（list 时过滤）。list 最多 50 行，含
+  server/session/标题/创建时间/stopReason/归档状态，**不打印消息正文**，并标明账本模式（持久化 /
+  内存）。archive/unarchive 只允许账本里登记过的会话；**非委派会话明确拒绝且不发任何请求**。
+  用 `PATCH /session/{id}` `{archived:true|false}`（实测本版 `client.session.update` 已透传
+  `archived`，故走 SDK 而非裸 PATCH；204 后 `session.get` 的 `time.archived` 出现/消失作校验），
+  归档成功后回写账本 `archivedAt`（供范围 D 的自动归档幂等判断）。404 明确说明「会话不存在或该
+  OpenCode 版本无归档端点（需 ≥ 2.4）」，401 指向凭据。**不做删除**。
 
 ### Changed
 
+- **默认会话列表显式 `archived=false`（`lib/sessions.js`）**：实测 OpenCode 2.4.2 在**省略**
+  `archived` 参数时把归档会话也一起返回（`archived=false` 才排除、`archived=true` 只列归档），
+  因此看板 / `opencode_board` / `opencode_sessions` 的默认列表显式传 `archived=false`（cursor
+  后续页同样带），归档后会话真正从默认视图消失；已归档计数仍用 `archived=true`。
+- 工具数 29 → 30；README 两版、`docs/TOOLS.zh.md`、COMPATIBILITY 与 `scripts/check.mjs` 增加
+  「注册数 = 文档数」漂移门禁（数量、`tool-contract` 断言与 README/TOOLS 文案必须一致）。
+- 委派会话的持久化身份与进程内台账（`lib/ledger.js`，仍不落盘）是两个用途：前者只服务归档资格，
+  后者服务「这次委派花了多少/为什么失败」。
 - `collectServer` 的 `truncated` 语义：由"首屏满页 + 有 next cursor"改为"聚合到上限时仍有下一页"。
   完整走完的列表（例如 500+100）不再误报截断；旧行为在 500 条整时会误报、且拿不到第 501 条。
 - `board.serverInfo` 增加 `sessions` / `truncated`，`/board` 与 `opencode_board` 直接复用，
   不额外扫描会话树。
 
-### Fixed
-
-- 看板在 >500 会话的 server 上不再静默缺会话；达到聚合上限时有明确提示而不是无声截断。
-
 ### Tests
 
+- 新增 `test/delegation-registry.test.js`（13 项）：键编码/最小 schema/容量淘汰/重复 start/
+  settle-without-start/attach 前写入缓冲、写失败 fail-open、domain 打开失败与无 storage-host
+  的内存回退，以及**真实 `dsh-storage-domain` + JSON backend** 的重启重载、损坏文档跳过、
+  「只落最小字段」落盘形状断言（host 缺包时集成用例 skip）。
+- 新增 `test/session-archive.test.js`（11 项）：archive 成功（fake 断言 PATCH body 恰为
+  `{"archived":true}` + registry `archivedAt` 回写）、非委派拒绝（**零请求**）、unarchive
+  （`{"archived":false}` + 清账本标记）、list 50 行上限/标题/时间/状态、缺失会话显示
+  `missing on server`、404/401 映射、无参默认 list、未知 action/缺 session 前置拒绝、
+  server 解析（未知 id / 多台需显式）、服务器不可达时列表降级为一条 note 而不是 50 次重试。
+- `test/provider.test.js` 增 3 项：start 成功后登记、duplicate-guard 拒绝仍保留已创建会话
+  （stopReason=error）、从未建会话则零登记。
+- `test/paging.test.js` 增 1 项：默认列表请求（含 cursor 后续页）必须带 `archived=false`，
+  防止「省略即包含归档」的服务端语义让归档悄悄失效。
+- `test/activate.test.js` 增 1 项：`apply()` 用 fake `storageDomain` 打开
+  `opencode_client_delegations` domain、注册 `opencode_session_archive`、dispose 时关闭 domain
+  （覆盖只在宿主启动时执行的接线）。
 - 新增 `test/paging.test.js`：500+100 两页聚合（顺序/去重/2 次请求）、4 页→前 3 页 + `truncated`
   + prune floor、短首屏仅 1 次请求、空页结束、重复 cursor 防环、跨页重复会话只算一次、中途页
   失败 reject 且不缓存（下次重试成功）。`test/board.test.js` 三个截断用例改为分页 fake（1500 行
   的 prune/floor/无 floor 语义）；`test/tool-contract.test.js` 断言 `opencode_board` 的
   sessions/truncated 行；`test/client-render.test.js` 断言卡片与页面提示。
+- 全量 `npm run check`：518 项测试全绿。
+
+### Fixed
+
+- 看板在 >500 会话的 server 上不再静默缺会话；达到聚合上限时有明确提示而不是无声截断。
 
 ## 2.2.1 (2026-12-02) — [fix] `Session.view` 自动已读收尾
 

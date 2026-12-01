@@ -108,7 +108,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>看板页 · 设置分区"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>29 × opencode_*"]
+        TOOLS["tools<br/>30 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -166,7 +166,7 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-29 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+30 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
@@ -234,7 +234,9 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 - **看板工具** — 工具 `opencode_board`（needs-you / running / background / idle 分区，以及
   `health:` 行：探测状态、事件流当前状态与最后错误）；Web 看板从
   `GET /api/opencode-client/board` 读同一份数据。完成的委派在 dsh 消费结果后会自动点掉远端未读，
-  不再滞留在「刚完成 · 未查看」；失败/中止的运行仍留在那里，直到你打开它。
+  不再滞留在「刚完成 · 未查看」；失败/中止的运行仍留在那里，直到你打开它。列表显式带
+  `archived=false`：实测 OpenCode 2.4.2 省略该参数时归档会话也会返回，只有显式过滤才会从默认
+  视图消失（归档计数仍用 `archived=true`）。
 - **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
   model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
   `cursor`/`nextCursor` 可翻过首屏 500 条快照。
@@ -256,6 +258,13 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 - **会话管理** — `opencode_fork`、`opencode_children`、`opencode_summarize`（mutating；映射为
   `compact`，使用会话自身 model，`model` 可省略）、`opencode_init`（写 AGENTS.md，需
   `confirm=true`；执行内置 `init` 命令）。
+- **可逆归档** — 工具 `opencode_session_archive`：`action=list` 最多列 50 个**本插件委派创建**的
+  会话（server/session/标题/创建时间/stopReason/归档状态，**不含消息正文**）；
+  `action=archive|unarchive` 通过 `PATCH /session/{id}` `{archived:true|false}` 隐藏/恢复
+  （需 OpenCode ≥ 2.4；当前 SDK 已透传该字段）。资格只看持久化委派账本（经宿主
+  `storageDomain` 落盘，最小字段 server/session/时间/原因，不存 prompt 与凭据）；**不是委派创建的
+  会话会明确拒绝且不发任何请求**；不提供删除。profile 未挂载 `storage-domain` 时账本退化为内存
+  并如实提示——重启前委派的会话会显示为未知，而不是猜测。
 - **会话搜索 / 诊断** — `opencode_search`（通过列表端点的 `search` 过滤）、
   `opencode_mcp`（MCP 服务状态）。
 - **多 server** — 以数组配置，由客户端聚合（OpenCode 服务端没有联邦 API）。
@@ -470,7 +479,7 @@ session 运行生命周期（`lib/session-run.js`）：同一套建会话、交�
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：30 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告

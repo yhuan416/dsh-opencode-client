@@ -10,8 +10,10 @@ import assert from 'node:assert/strict'
 
 import { apply } from '../lib/index.js'
 
-function fakeContext() {
-  const state = { routes: [], warnings: [], effects: [], disposers: [] }
+function fakeContext(options) {
+  const opts = options === undefined || options === null ? {} : options
+  const state = { routes: [], warnings: [], effects: [], disposers: [], toolDefinitions: [], domainSpecs: [], domainClosed: 0 }
+  const services = { storageDomain: opts.storageDomain, tools: opts.tools }
   const ctx = {
     config: {},
     logger: {
@@ -20,7 +22,7 @@ function fakeContext() {
       error: function () {},
       debug: function () {},
     },
-    get: function () { return undefined },
+    get: function (name) { return Object.prototype.hasOwnProperty.call(services, name) ? services[name] : undefined },
     inject: function (names, callback) { callback(ctx) },
     effect: function (fn, label) {
       state.effects.push(String(label))
@@ -54,6 +56,57 @@ test('apply() mounts with an empty server list (boot path does not throw)', asyn
   for (const dispose of state.disposers) {
     try { dispose() } catch (error) {}
   }
+})
+
+test('apply() opens the durable delegation registry domain and registers opencode_session_archive', async function () {
+  const domain = {
+    table: function () {
+      return {
+        entries: function () { return [][Symbol.iterator]() },
+        put: function () { return Promise.resolve() },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () { state.domainClosed += 1; return Promise.resolve() },
+  }
+  let state
+  const harness = fakeContext({
+    storageDomain: {
+      open: function (spec) {
+        harness.state.domainSpecs.push(spec)
+        return Promise.resolve(domain)
+      },
+    },
+    tools: {
+      register: function (definition) {
+        harness.state.toolDefinitions.push(definition)
+        return function () {}
+      },
+    },
+  })
+  state = harness.state
+  // A single (dead) server is enough for the tools block to run; no remote call
+  // is required at activation.
+  await apply(harness.ctx, { servers: [{ id: 'boot', url: 'http://127.0.0.1:1', password: 'x' }] })
+  // The domain open is deliberately not awaited by apply(): poll briefly.
+  const deadline = Date.now() + 5000
+  while (Date.now() < deadline && (state.domainSpecs.length === 0 || state.toolDefinitions.length === 0)) {
+    await new Promise(function (resolve) { setTimeout(resolve, 10) })
+  }
+  assert.equal(state.domainSpecs.length, 1, 'apply() opens exactly one delegation registry domain')
+  assert.equal(state.domainSpecs[0].name, 'opencode_client_delegations')
+  assert.equal(state.domainSpecs[0].version, 1)
+  assert.equal(state.domainSpecs[0].layout, 'per-record')
+  assert.deepEqual(Object.keys(state.domainSpecs[0].tables), ['delegations'])
+  assert.ok(state.toolDefinitions.some(function (definition) { return definition.name === 'opencode_session_archive' }), 'the archive tool is registered at activation')
+  assert.ok(state.effects.includes('opencode-client: delegation registry storage'), 'the domain has a lifecycle effect')
+  for (const dispose of state.disposers) {
+    try {
+      const result = dispose()
+      if (result !== null && typeof result === 'object' && typeof result.then === 'function') await result
+    } catch (error) {}
+  }
+  assert.equal(state.domainClosed, 1, 'the opened domain is closed when the plugin is disposed')
 })
 
 test('apply() with a configured server still activates its per-server routes', async function () {

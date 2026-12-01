@@ -3,6 +3,24 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
+**2.3.0 (unreleased)**: **reversible archiving for plugin-created sessions (scope B + C).**
+New tool `opencode_session_archive` (tool count 29 → 30): `action=list` shows at most 50 sessions
+this plugin created by delegation (server/session/title/createdAt/stopReason/archive state, never
+message bodies), `action=archive|unarchive` hides/restores one through `PATCH /session/{id}`
+`{archived:true|false}` (OpenCode ≥ 2.4; the installed `@opencode/client@2.4.2` forwards the field).
+This is the only new remote write: it is reversible, changes no message/history, and **deleting a
+session is out of scope**. Eligibility is not guessed: it comes from a new minimal durable
+delegation registry persisted through the host's `ctx.storageDomain` (fields: serverId, sessionId,
+createdAt, stopReason, settledAt, archivedAt — no prompts, message bodies or credentials; bounded at 2000 rows
+with oldest-first eviction; fail-open on storage errors). A session the user created by hand is
+refused with the reason and **no request is sent**. A profile that does not mount `storage-domain`
+keeps the registry in memory and the list states that mode (sessions delegated before a restart are
+unknown rather than assumed delegated). The board/`opencode_board`/`opencode_sessions` default
+listing now pins `archived: false`: measured on OpenCode 2.4.2, omitting `archived` returns archived
+sessions too, so archiving only truly leaves the default view with the explicit flag (the archived
+count keeps using `archived: true`). No new host route; scope A's pagination/`truncated` behavior is
+unchanged apart from that filter.
+
 **2.2.0 (unreleased)**: **thin, read-only additions.** New tool `opencode_session_context`
 (read-only model-context summary from `/api/session/{id}/context`, **requires OpenCode ≥ 2.4** — a
 probed 2.0–2.3 server gets a "requires OpenCode >= 2.4" hint instead of a bare 404): message counts

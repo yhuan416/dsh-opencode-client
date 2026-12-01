@@ -1,0 +1,322 @@
+/**
+ * Durable delegation registry (scope C): the plugin-created-session identity
+ * that archive eligibility rests on.
+ *
+ * The integration tests at the bottom use the real host packages
+ * (`@deepseek-ai/dsh-storage-domain` + the JSON backend) when this host ships
+ * them, so the declared domain spec, the per-record layout, the schema
+ * validation and the restart reload are exercised end to end rather than
+ * against a hand-written fake. They skip on a host without dsh installed.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import {
+  DEFAULT_MAX,
+  DOMAIN_NAME,
+  TABLE_NAME,
+  buildDomainSpec,
+  createDelegationRegistry,
+  loadHostStorageModules,
+  registryKey,
+  registryKeyParts,
+} from '../lib/delegation-registry.js'
+
+const hostStorage = await loadHostStorageModules()
+
+/** Resolve the host storage runtime (facility + JSON backend) for integration tests. */
+async function loadHostStorageRuntime() {
+  const anchors = []
+  const globalPrefix = join(dirname(process.execPath), '..', 'lib', 'node_modules', '@deepseek-ai')
+  anchors.push(join(globalPrefix, 'dsh', 'package.json'))
+  if (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME !== '') anchors.push(join(process.env.DSH_HOME, 'profiles', 'web', 'package.json'))
+  for (const anchor of anchors) {
+    try {
+      const require = createRequire(anchor)
+      const domainEntry = require.resolve('@deepseek-ai/dsh-storage-domain')
+      const jsonEntry = require.resolve('@deepseek-ai/dsh-storage-json')
+      const domainModule = await import(pathToFileURL(domainEntry).href)
+      const jsonModule = await import(pathToFileURL(jsonEntry).href)
+      return { DomainFacility: domainModule.DomainFacility, JsonStorageBackend: jsonModule.JsonStorageBackend }
+    } catch (error) {
+      // next anchor
+    }
+  }
+  return null
+}
+
+/** Minimal duck-typed storage-domain vocabulary (the real one is used in the integration tests). */
+function fakeModules() {
+  const schema = function () {
+    return { min: function () { return {} }, nullable: function () { return {} } }
+  }
+  return {
+    defineDomain: function (spec) { return spec },
+    domainTable: function (valueSchema) { return { valueSchema: valueSchema } },
+    z: { object: function () { return {} }, string: schema, number: schema },
+  }
+}
+
+function fakeCtx(backend, events) {
+  return {
+    storage: { backend: { get: function () { return backend } } },
+    logger: { warn: function () {}, info: function () {}, error: function () {} },
+    emit: function () { if (Array.isArray(events)) events.push(Array.prototype.slice.call(arguments)) },
+  }
+}
+
+test('registryKey is a path-safe per-record document key and round-trips the pair', function () {
+  const key = registryKey('n100', 'ses_AbC-123')
+  assert.match(key, /^[A-Za-z0-9_-]+$/, 'the JSON backend only accepts [A-Za-z0-9_-]+ document keys')
+  assert.deepEqual(registryKeyParts(key), { serverId: 'n100', sessionId: 'ses_AbC-123' })
+  assert.notEqual(registryKey('a', 'b\u0000c'), registryKey('a', 'b'), 'NUL joining stays unambiguous')
+  // A foreign/garbage key is never decoded into a phantom pair.
+  assert.equal(registryKeyParts('!!!!'), undefined)
+})
+
+test('recordStart/recordSettle/markArchived keep the minimal row shape and list newest first', function () {
+  const registry = createDelegationRegistry({ now: function () { return 5000 } })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_a' })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_b' })
+  registry.recordSettle('n100', 'ses_b', { stopReason: 'completed' })
+  assert.equal(registry.markArchived('n100', 'ses_b', 4242), true)
+  assert.deepEqual(registry.get('n100', 'ses_b'), {
+    serverId: 'n100',
+    sessionId: 'ses_b',
+    createdAt: 5000,
+    stopReason: 'completed',
+    settledAt: 5000,
+    archivedAt: 4242,
+  })
+  assert.equal(registry.get('n100', 'ses_a').stopReason, null, 'a started-but-unsettled row reads as running')
+  assert.equal(registry.markArchived('n100', 'ses_unknown', 1), false, 'never invent a row from an archive action')
+  const listed = registry.list()
+  assert.equal(listed.total, 2)
+  assert.deepEqual(listed.rows.map(function (row) { return row.sessionId }), ['ses_a', 'ses_b'], 'equal createdAt: ties keep insertion (creation) order')
+  const filtered = registry.list({ serverId: 'e5' })
+  assert.equal(filtered.total, 0)
+  assert.equal(registry.has('n100', 'ses_a'), true)
+  assert.equal(registry.has('e5', 'ses_a'), false, 'session ids are only unique per server')
+})
+
+test('a settle without a start still registers the session, classified as error (never completed)', function () {
+  const registry = createDelegationRegistry({ now: function () { return 7000 } })
+  registry.recordSettle('n100', 'ses_late', {})
+  const row = registry.get('n100', 'ses_late')
+  assert.equal(row.stopReason, 'error')
+  assert.equal(registry.has('n100', 'ses_late'), true)
+})
+
+test('capacity is bounded: the oldest rows are evicted first', function () {
+  let clock = 1000
+  const registry = createDelegationRegistry({ max: 3, now: function () { return clock++ } })
+  for (let index = 0; index < 5; index += 1) registry.recordStart({ serverId: 'n100', sessionId: 'ses_' + index })
+  assert.equal(registry.size(), 3)
+  assert.deepEqual(registry.list().rows.map(function (row) { return row.sessionId }), ['ses_4', 'ses_3', 'ses_2'])
+  assert.equal(DEFAULT_MAX, 2000)
+})
+
+test('a duplicate start keeps the original row (session identity does not change)', function () {
+  let clock = 1000
+  const registry = createDelegationRegistry({ now: function () { return clock++ } })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_dup' })
+  registry.recordSettle('n100', 'ses_dup', { stopReason: 'completed' })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_dup' })
+  assert.equal(registry.get('n100', 'ses_dup').createdAt, 1000)
+  assert.equal(registry.get('n100', 'ses_dup').stopReason, 'completed')
+  assert.equal(registry.size(), 1)
+})
+
+test('writes made before the storage attaches are buffered and flushed afterwards', async function () {
+  const puts = []
+  const fakeDomain = {
+    table: function () {
+      return {
+        entries: function () { return [][Symbol.iterator]() },
+        put: function (key, value) { puts.push({ key: key, value: value }); return Promise.resolve() },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () { return Promise.resolve() },
+  }
+  const registry = createDelegationRegistry({
+    loadStorageModules: async function () { return fakeModules() },
+  })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_early' })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_early_2' })
+  const facility = { open: function () { return Promise.resolve(fakeDomain) } }
+  await registry.attachStorage(facility)
+  assert.equal(registry.describeStorage().mode, 'storage-domain')
+  // The durable writes are queued on the domain's write chain, not synchronous.
+  await new Promise(function (done) { setTimeout(done, 10) })
+  // The two buffered rows were written once each, with the minimal shape.
+  assert.equal(puts.length, 2)
+  assert.deepEqual(puts.map(function (entry) { return registryKeyParts(entry.key).sessionId }).sort(), ['ses_early', 'ses_early_2'])
+  assert.deepEqual(Object.keys(puts[0].value).sort(), ['archivedAt', 'createdAt', 'serverId', 'sessionId', 'settledAt', 'stopReason'])
+  // Writes after the attach go straight through the domain handle.
+  registry.recordSettle('n100', 'ses_early', { stopReason: 'completed' })
+  await new Promise(function (done) { setTimeout(done, 10) })
+  assert.equal(puts.length, 3)
+  assert.equal(puts[2].value.stopReason, 'completed')
+})
+
+test('a failing durable write is fail-open: the registry keeps working and records the failure', async function () {
+  const fakeDomain = {
+    table: function () {
+      return {
+        entries: function () { return [][Symbol.iterator]() },
+        put: function () { return Promise.reject(new Error('disk full')) },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () { return Promise.resolve() },
+  }
+  const registry = createDelegationRegistry({
+    loadStorageModules: async function () { return fakeModules() },
+  })
+  await registry.attachStorage({ open: function () { return Promise.resolve(fakeDomain) } })
+  // Neither call may throw: a lost registry row must never fail a delegation.
+  assert.doesNotThrow(function () { registry.recordStart({ serverId: 'n100', sessionId: 'ses_fail' }) })
+  assert.doesNotThrow(function () { registry.recordSettle('n100', 'ses_fail', { stopReason: 'completed' }) })
+  await new Promise(function (done) { setTimeout(done, 10) })
+  assert.equal(registry.has('n100', 'ses_fail'), true, 'memory stays authoritative even when the medium fails')
+  assert.match(String(registry.describeStorage().lastPersistError), /disk full/)
+})
+
+test('a storage domain that cannot open degrades to an in-memory registry instead of failing the plugin', async function () {
+  const registry = createDelegationRegistry()
+  const opened = await registry.attachStorage({ open: function () { return Promise.reject(new Error('version-mismatch')) } })
+  assert.equal(opened, null)
+  assert.equal(registry.describeStorage().mode, 'memory')
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_mem' })
+  assert.equal(registry.has('n100', 'ses_mem'), true)
+})
+
+test('a host without the storage package keeps an in-memory registry', async function () {
+  const registry = createDelegationRegistry({ loadStorageModules: async function () { return null } })
+  const opened = await registry.attachStorage({ open: function () { throw new Error('must not be called') } })
+  assert.equal(opened, null)
+  assert.equal(registry.describeStorage().mode, 'memory')
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_offline' })
+  assert.equal(registry.size(), 1)
+})
+
+test('the declared domain spec is accepted by the host vocabulary and validates the minimal schema', function (t) {
+  if (hostStorage === null) return t.skip('host @deepseek-ai/dsh-storage-domain is not resolvable')
+  const spec = buildDomainSpec(hostStorage)
+  assert.equal(spec.name, DOMAIN_NAME)
+  assert.equal(spec.version, 1)
+  assert.equal(spec.layout, 'per-record')
+  assert.equal(spec.invalidRecords, 'backup-and-skip')
+  assert.deepEqual(Object.keys(spec.tables), [TABLE_NAME])
+  const schema = spec.tables[TABLE_NAME].valueSchema
+  assert.deepEqual(schema.parse({ serverId: 'n100', sessionId: 'ses_a', createdAt: 1, stopReason: null, settledAt: null, archivedAt: null }), {
+    serverId: 'n100',
+    sessionId: 'ses_a',
+    createdAt: 1,
+    stopReason: null,
+    settledAt: null,
+    archivedAt: null,
+  })
+  assert.throws(function () { schema.parse({ serverId: 'n100', sessionId: 'ses_a', createdAt: 'yesterday', stopReason: null, settledAt: null, archivedAt: null }) })
+})
+
+test('integration: real domain + JSON backend — rows survive a registry restart (new instance reloads them)', async function (t) {
+  if (hostStorage === null) return t.skip('host storage packages are not resolvable')
+  const runtime = await loadHostStorageRuntime()
+  if (runtime === null) return t.skip('host storage runtime is not resolvable')
+  const root = mkdtempSync(join(tmpdir(), 'dsh-oc-registry-'))
+  try {
+    const backend = new runtime.JsonStorageBackend(root)
+    const facility = new runtime.DomainFacility(fakeCtx(backend), { backend: 'json' })
+    const first = createDelegationRegistry({ loadStorageModules: async function () { return hostStorage } })
+    const domain = await first.attachStorage(facility)
+    assert.notEqual(domain, null, 'the declared domain opens over the real JSON backend')
+    assert.equal(first.describeStorage().mode, 'storage-domain')
+    first.recordStart({ serverId: 'n100', sessionId: 'ses_keep' })
+    first.recordSettle('n100', 'ses_keep', { stopReason: 'completed' })
+    first.markArchived('n100', 'ses_keep', 4242)
+    first.recordStart({ serverId: 'e5', sessionId: 'ses_err' })
+    first.recordSettle('e5', 'ses_err', { stopReason: 'error' })
+    await first.close()
+
+    // A new plugin process opens the same domain: the archive eligibility and
+    // the outcome must still be there (this is what "restart survived" means).
+    const second = createDelegationRegistry({ loadStorageModules: async function () { return hostStorage } })
+    await second.attachStorage(facility)
+    assert.equal(second.has('n100', 'ses_keep'), true)
+    assert.equal(second.has('e5', 'ses_err'), true)
+    assert.equal(second.has('n100', 'ses_handmade'), false)
+    const rows = second.list().rows
+    assert.equal(rows.length, 2)
+    const keep = second.get('n100', 'ses_keep')
+    assert.equal(keep.stopReason, 'completed')
+    assert.equal(keep.archivedAt, 4242)
+    assert.equal(second.get('e5', 'ses_err').stopReason, 'error')
+    await second.close()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('integration: a corrupt per-record document is skipped, not fatal (fail-open)', async function (t) {
+  if (hostStorage === null) return t.skip('host storage packages are not resolvable')
+  const runtime = await loadHostStorageRuntime()
+  if (runtime === null) return t.skip('host storage runtime is not resolvable')
+  const root = mkdtempSync(join(tmpdir(), 'dsh-oc-registry-'))
+  try {
+    const backend = new runtime.JsonStorageBackend(root)
+    const facility = new runtime.DomainFacility(fakeCtx(backend), { backend: 'json' })
+    const first = createDelegationRegistry({ loadStorageModules: async function () { return hostStorage } })
+    await first.attachStorage(facility)
+    first.recordStart({ serverId: 'n100', sessionId: 'ses_good' })
+    first.recordSettle('n100', 'ses_good', { stopReason: 'completed' })
+    await first.close()
+
+    const tableDir = join(root, DOMAIN_NAME, TABLE_NAME)
+    mkdirSync(tableDir, { recursive: true })
+    writeFileSync(join(tableDir, 'garbage.json'), '{not json', 'utf8')
+    // A structurally valid document whose record fails the schema is moved
+    // aside by `invalidRecords: backup-and-skip` instead of rejecting the open.
+    const badKey = registryKey('n100', 'ses_badschema')
+    writeFileSync(join(tableDir, badKey + '.json'), JSON.stringify({ version: 1, record: { serverId: 'n100', sessionId: 'ses_badschema', createdAt: 'not-a-number', stopReason: null, settledAt: null, archivedAt: null } }), 'utf8')
+
+    const second = createDelegationRegistry({ loadStorageModules: async function () { return hostStorage } })
+    const opened = await second.attachStorage(facility)
+    assert.notEqual(opened, null, 'a corrupt record must not make the registry unavailable')
+    assert.equal(second.has('n100', 'ses_good'), true, 'healthy rows are still loaded')
+    assert.equal(second.has('n100', 'ses_badschema'), false, 'the invalid record is skipped, not guessed')
+    await second.close()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('integration: the JSON root holds one inspectable document per delegation (no repo/user-home paths)', async function (t) {
+  if (hostStorage === null) return t.skip('host storage packages are not resolvable')
+  const runtime = await loadHostStorageRuntime()
+  if (runtime === null) return t.skip('host storage runtime is not resolvable')
+  const root = mkdtempSync(join(tmpdir(), 'dsh-oc-registry-'))
+  try {
+    const backend = new runtime.JsonStorageBackend(root)
+    const facility = new runtime.DomainFacility(fakeCtx(backend), { backend: 'json' })
+    const registry = createDelegationRegistry({ loadStorageModules: async function () { return hostStorage } })
+    await registry.attachStorage(facility)
+    registry.recordStart({ serverId: 'n100', sessionId: 'ses_doc' })
+    registry.recordSettle('n100', 'ses_doc', { stopReason: 'completed' })
+    await new Promise(function (done) { setTimeout(done, 20) })
+    const doc = JSON.parse(readFileSync(join(root, DOMAIN_NAME, TABLE_NAME, registryKey('n100', 'ses_doc') + '.json'), 'utf8'))
+    assert.equal(doc.version, 1)
+    assert.deepEqual(doc.record, { serverId: 'n100', sessionId: 'ses_doc', createdAt: doc.record.createdAt, stopReason: 'completed', settledAt: doc.record.settledAt, archivedAt: null })
+    assert.ok(typeof doc.record.settledAt === 'number' && doc.record.settledAt >= doc.record.createdAt, 'the completion time is stored for the scope D threshold')
+    assert.doesNotMatch(JSON.stringify(doc.record), /prompt|message|token|password/i, 'only the minimal identity fields are stored')
+    await registry.close()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
