@@ -247,7 +247,8 @@ test('a true unknown finish stays distinguishable from an unreadable assistant',
       replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: 1_760_000_004_000 } }] })
       return
     }
-    replyJson(response, 200, { data: [{ type: 'assistant', id: 'msg_unknown', finish: 'unknown', content: [{ type: 'text', text: 'hmm' }] }] })
+    // `time.created` before the idle watermark: the bounded read must still find it.
+    replyJson(response, 200, { data: [{ type: 'assistant', id: 'msg_unknown', finish: 'unknown', content: [{ type: 'text', text: 'hmm' }], time: { created: 1_760_000_003_999 } }] })
   })
   try {
     const server = makeServer({ id: 'unknownfinish', url: fake.url, password: 'secret', apiVersion: '2' })
@@ -330,6 +331,31 @@ test('a slow assistant read past the wait deadline rejects as timeout', async fu
       /timeout/,
     )
     assert.ok(Date.now() - started < 1500, 'the deadline is checked after the assistant read settles, not left to the transport timeout')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a frozen turn times out on schedule when the assistant read never returns', async function () {
+  // `settleSelected` only re-checks the deadline when the read returns; a read
+  // that never returns would otherwise stretch the wait to `ocCall`'s 15s
+  // transport timeout. The frozen selection arms the deadline itself.
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) {
+      replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: 1_760_000_009_000 } }] })
+      return
+    }
+    // Deliberately never answer the assistant read.
+  })
+  try {
+    const server = makeServer({ id: 'neverread', url: fake.url, password: 'secret', apiVersion: '2' })
+    const started = Date.now()
+    await assert.rejects(
+      waitAssistant(server, 'ses_neverread', undefined, undefined, 500, idleSubscriber('succeeded'), { id: 'idle_0', createdAt: 1 }),
+      /timeout/,
+    )
+    assert.ok(Date.now() - started < 1200, 'the deadline fires without waiting for the assistant read (took ' + (Date.now() - started) + 'ms)')
   } finally {
     await fake.close()
   }
@@ -435,11 +461,56 @@ test('a later turn failure event after the idle freeze does not reject the consu
   }
 })
 
+test('a failure event at or before the frozen idle watermark rejects the consumed turn', async function () {
+  // The complementary direction of the guard: a failed/interrupted event created
+  // just before the selected idle transition belongs to the frozen turn and must
+  // still reject (frozen selection must not turn every later event into
+  // "ignore"). The watermark is captured *after* `waitStartedAt` (inside
+  // `subscribeIdle`, which waitAssistant calls at setup) so the event also
+  // passes `staleCompletion` and actually reaches the frozen-watermark guard.
+  const PROMPT_A = { kind: 'failed', data: { error: { message: 'the consumed turn failed' } }, expected: /remote session failed/ }
+  const PROMPT_B = { kind: 'interrupted', data: {}, expected: /aborted/ }
+  for (const scenario of [PROMPT_A, PROMPT_B]) {
+    let watermark
+    let waitStartedAt
+    let listenerRef
+    const fake = await startServer(function (request, response) {
+      if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+      if (request.url.indexOf('type=idle') !== -1) {
+        replyJson(response, 200, { data: [{ id: 'idle_turn_1', type: 'idle', outcome: 'succeeded', time: { created: watermark } }] })
+        return
+      }
+      if (request.url.indexOf('/view') !== -1) {
+        response.writeHead(204)
+        response.end()
+        return
+      }
+      // Assistant read is in flight (selection already froze). The event was
+      // created one ms before the idle watermark: this turn's own failure.
+      if (typeof listenerRef === 'function') listenerRef(scenario.kind, scenario.data, { at: watermark - 1 })
+      setTimeout(function () { replyJson(response, 200, { data: DONE_MESSAGE, cursor: { next: null } }) }, 200)
+    })
+    try {
+      const server = makeServer({ id: 'ownfail', url: fake.url, password: 'secret', apiVersion: '2' })
+      await assert.rejects(waitAssistant(server, 'ses_ownfail', undefined, undefined, 5000, function (srv, id, listener) {
+        listenerRef = listener
+        waitStartedAt = Date.now()
+        watermark = Date.now() + 60_000
+        return function () {}
+      }, { id: 'idle_0', createdAt: 1 }), scenario.expected)
+      assert.ok(watermark > waitStartedAt, 'the fixture watermark is after the local wait start (otherwise staleCompletion eats the event)')
+    } finally {
+      await fake.close()
+    }
+  }
+})
+
 test('the assistant read is bounded to the frozen turn watermark', async function () {
   // If a later turn's messages land before this wait's `readLastAssistant` is
   // processed, the newest assistant message belongs to that later turn. The read
   // must be bounded by the frozen idle watermark so the parent gets the answer
-  // dsh actually consumed.
+  // dsh actually consumed. A timestamp-less entry cannot be proven to belong to
+  // the frozen turn, so with a bound it is skipped too (fail-closed).
   const WATERMARK_1 = 1_760_000_008_000
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
@@ -452,10 +523,12 @@ test('the assistant read is bounded to the frozen turn watermark', async functio
       response.end()
       return
     }
-    // Newest first, as OpenCode 2 answers: the later turn's message is newer than
-    // the frozen watermark; the consumed turn's answer is older.
+    // Newest first, as OpenCode 2 answers: a timestamp-less message and a later
+    // turn's message are both unprovable; the consumed turn's answer is the only
+    // bounded match.
     replyJson(response, 200, {
       data: [
+        { type: 'assistant', id: 'msg_no_time', finish: 'stop', content: [{ type: 'text', text: 'NO TIMESTAMP' }] },
         { type: 'assistant', id: 'msg_later', finish: 'stop', content: [{ type: 'text', text: 'LATER TURN' }], time: { created: WATERMARK_1 + 10_000 } },
         { type: 'assistant', id: 'msg_consumed', finish: 'stop', content: [{ type: 'text', text: 'CONSUMED' }], time: { created: WATERMARK_1 - 10 } },
       ],
@@ -465,7 +538,7 @@ test('the assistant read is bounded to the frozen turn watermark', async functio
   try {
     const server = makeServer({ id: 'bound', url: fake.url, password: 'secret', apiVersion: '2' })
     const outcome = await waitAssistant(server, 'ses_bound', undefined, undefined, 5000, idleSubscriber('succeeded'), { id: 'idle_0', createdAt: 1 })
-    assert.equal(outcome.text, 'CONSUMED', 'the answer matches the consumed turn, not a later one')
+    assert.equal(outcome.text, 'CONSUMED', 'the answer matches the consumed turn, not a later/timestamp-less one')
   } finally {
     await fake.close()
   }

@@ -344,7 +344,9 @@ async function startAutoSeenServer(options) {
       // A turn whose assistant message cannot be fetched (transport/parse
       // failure): used to prove the wait reports "unreadable", not a remote failure.
       if (opts.assistantFails === true) return jsonReply(response, { _tag: 'UnknownError', message: 'assistant list failed' }, 500)
-      const assistant = { type: 'assistant', content: [{ type: 'text', text: 'done' }] }
+      // `time.created` before the idle watermark: the bounded assistant read needs
+      // a provable turn membership (see `readLastAssistantMessage`).
+      const assistant = { type: 'assistant', content: [{ type: 'text', text: 'done' }], time: { created: SEEN_IDLE - 1000 } }
       if (opts.omitFinish === true) assistant.rawFinish = typeof opts.rawFinish === 'string' ? opts.rawFinish : 'end_turn'
       else assistant.finish = typeof opts.finish === 'string' ? opts.finish : 'stop'
       return jsonReply(response, { data: [assistant] })

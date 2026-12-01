@@ -107,6 +107,45 @@ test('POST /seen prefers an explicit idle and refuses to guess one', async funct
   }
 })
 
+test("clicking a stale row's watermark does not clear a newer turn's local card", async function () {
+  // The user clicks the unread dot of an old row while a newer turn has already
+  // finished (the board row advanced): the stale `idle` they send must only mark
+  // the remote up to that point and must not clear the newer turn's local card.
+  const NEW_IDLE = IDLE + 60_000
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.3.0' } },
+    '/api/session/ses_wm/view': function () { return { __status: 204 } },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-b', url: fake.url, password: 'pw' }])
+    const observation = createObservation()
+    const arm = function (idleAt) {
+      observation.observeIdentity('server-b', { id: 'ses_wm', busyAt: idleAt - 1000, idleAt: idleAt, viewedAt: idleAt - 90000 })
+      observation.observeRunning('server-b', new Set(['ses_wm']), true)
+      observation.observeRunning('server-b', new Set(), true)
+    }
+    arm(IDLE)
+    assert.equal(observation.board().unseen.length, 1)
+    // A newer turn finishes after the UI snapshot the click came from.
+    arm(NEW_IDLE)
+    assert.equal(observation.board().unseen.length, 1)
+
+    const routes = createRoutes({ servers: servers, delegate: {}, observation: observation, board: boardStub(observation) })
+    const seen = routes.find(function (route) { return route.path === '/api/opencode-client/seen' })
+    const stale = await seen.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'server-b', session: 'ses_wm', idle: IDLE }) } })
+    assert.equal((await stale.json()).ok, true)
+    assert.equal(fake.views().length, 1)
+    assert.equal(observation.board().unseen.length, 1, 'the newer turn stays visible after a stale-watermark click')
+
+    // The current row's watermark does clear it.
+    const fresh = await seen.fetch({ url: '/api/opencode-client/seen', json: function () { return Promise.resolve({ server: 'server-b', session: 'ses_wm', idle: NEW_IDLE }) } })
+    assert.equal((await fresh.json()).ok, true)
+    assert.equal(observation.board().unseen.length, 0, 'the matching watermark clears the card')
+  } finally {
+    await fake.close()
+  }
+})
+
 test('markSessionViewed reports v1 as unsupported without touching it', async function () {
   const fake = await startServer({ '/api/info': function () { return { version: '2.3.0' } } })
   try {

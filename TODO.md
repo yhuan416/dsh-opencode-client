@@ -237,9 +237,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地
-  `observation.markSeen` 改水位语义（行已前进到更新 idle 时不清）；冻结后的失败事件/assistant
-  读取也都绑定选中水位。无工具/路由/配置形状变化，无 defer 项。
-  逐条改法与测试见 CHANGELOG `2.2.1`
+  `observation.markSeen` 改水位语义（行已前进到更新 idle 时不清，`/seen` 路由同样传水位）；
+  冻结后的失败事件/assistant 读取也都绑定选中水位。无工具/路由/配置形状变化，已知取舍两条记录在
+  §8（未实现）。逐条改法与测试见 CHANGELOG `2.2.1`
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 
@@ -265,7 +265,20 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
       `stop`/`tool-calls` 并收 `safety`；同步 `finish()` 复用同一白名单；本地 `markSeen` 改为
       水位语义——`observation.markSeen(serverId, sessionId, idleWatermark)` 仅在该行
       `idleAt <= 水位`（未前进）时清，锁释放后新轮不会被旧 marker 清掉，无水位则完全跳过；
-      冻结后的后续失败事件按水位忽略、assistant 读取按选中水位过滤。逐条改法与新增用例见
-      CHANGELOG `## 2.2.1`，无 defer 项。）
+      冻结后的后续失败事件按水位忽略、assistant 读取按选中水位过滤；`POST /seen` 路由也把
+      请求体/行上的 `idle` 传给本地 `markSeen`（点旧行不会清新轮）。逐条改法与新增用例见
+      CHANGELOG `## 2.2.1`，无 defer 项；3 条已知取舍记录于下方、未实现。）
+- [ ] **（已知取舍，暂不实现，2.2.1 记录）`readLastAssistant` 的 `notAfter` 有界时，缺
+      `time.created` 的消息按 fail-closed 跳过**：无法证明属于冻结轮次时宁可丢，异常数据下可能把
+      可见答案判成缺失（→ error，不标已读）；无 `notAfter` 的旧调用保持原行为。彻底修复需要上游
+      按消息 id/turn 关联或服务端提供 `before` 过滤。
+- [ ] **（已知取舍，暂不实现，2.2.1 记录）显式 `finish` 不在 canonical 枚举时仍落 `error`**：
+      白名单只认 `stop`/`tool-calls`，`rawFinish` 别名归一化只在 `finish` 缺失时生效；v1/未来
+      adapter 若把 `end_turn`/`tool_calls` 等直接写进显式 `finish` 会被判失败，将来可让显式值
+      也走同一别名表（或扩充 canonical 枚举）。
+- [ ] **（已知取舍，暂不实现，2.2.1 记录）本地 `markSeen` 只看 `idleAt` 的窄窗口**：
+      `run.finished` 先置 `sawFinish`、listing 还没把 `idleAt` 推进到新轮时，旧水位标记仍可能清掉
+      新轮的本地未读（远端 marker 单调、安全，下一次 listing 会恢复；session 级 registry 的固有
+      边界）。彻底修复需要把本地 finish 也绑定远端 idle 水位（事件不带 turn/id 时做不到）。
 
 （2.1.1 / 2026-12-01 已全部修复，11 条逐条改法与测试见 CHANGELOG `## 2.1.1`，无 defer 项。）

@@ -5,7 +5,10 @@ idle、被拦截/未知 finish 不再算 completed、同步负向用例补齐、
 同批处理 PR #132 审查（deepseek-1017）：文档对齐白名单语义、`rawFinish` 归一化、
 `assistant unreadable` 归因、冻结选中后仍检查 deadline、水位判据抽公共 helper；
 grok-4.7 审查：本地 `markSeen` 改水位语义、冻结后失败事件不再误结算、assistant 读取绑定
-水位、冻结用例去墙钟化。
+水位、冻结用例去墙钟化；deepseek-1017 r2：`/seen` 路由接入水位语义、冻结选中后直接 arm
+deadline、补正向失败事件用例并记录已知取舍（TODO §8）；grok-4.7 r2：正向失败用例把水位放到
+`waitStartedAt` 之后（防止被 `staleCompletion` 吞掉）、`notAfter` 下无 `time.created` 的
+assistant 改 fail-closed 跳过。
 无工具 / 路由 / 配置形状变化。
 
 ### Fixed
@@ -64,7 +67,10 @@ grok-4.7 审查：本地 `markSeen` 改水位语义、冻结后失败事件不�
   `readLastAssistant` 正常收尾，不再把 dsh 已消费的成功轮 reject。（grok review ②）
 - **assistant 读取绑定冻结水位**（`lib/delegate.js`）：`readLastAssistant` 按 `notAfter=选中
   idle 水位` 过滤消息（OpenCode 2 的 assistant `time.created` 在该轮 idle 之前，后续轮必然更晚），
-  避免请求在更晚一轮落盘后才被处理时把后一轮正文当成本轮答案；无时间戳的消息无法证明更新、保留。（grok review ③）
+  避免请求在更晚一轮落盘后才被处理时把后一轮正文当成本轮答案；有界时**无 `time.created` 的消息
+  按 fail-closed 跳过**（无法证明属于冻结轮次，与完成事件「宁可丢」同向），无 `notAfter` 的旧调用
+  保持原行为；异常数据下可能把可见答案判成缺失（→ error，不标已读），记录在 TODO §8。
+  （grok review ③ + grok r2 ②）
 - **冻结回归用例去墙钟化**（`test/completion.test.js`）：第二次完成事件改为在「assistant 请求
   到达」（此时选中必然已冻结）时触发、`readLastIdle` 在飞用例也在 idle 请求到达时触发，不再依赖
   `setTimeout` 调度顺序；另补「后续失败事件被忽略」「assistant 读取绑定水位」两条用例。
@@ -72,6 +78,24 @@ grok-4.7 审查：本地 `markSeen` 改水位语义、冻结后失败事件不�
 - **`isCompletedOutcome` 注释精确化**（`lib/delegate.js`）：已读判定与 `stopReasonFor` 在
   「是否 completed」上一致，但被拦截 finish 同时带 `error` 时标签可能不同（`refusal` /
   `max-tokens` 优先），不再写成「error 优先」。（grok review ⑥）
+- **`/seen` 路由接入水位语义**（`lib/routes.js`）：`POST /seen` 已解析出请求体或行上的 `idle`，
+  现在把它一并传给本地 `observation.markSeen(server.id, session, idle)`——用户点旧行（`idle`
+  落后于行当前 `idleAt`）时只清到该水位，不会把已落盘的新一轮本地未读清掉；无 `idle` 的调用
+  （未知 session）此前已 400。补「旧行水位点击不清新轮」路由用例。（deepseek r2 ①）
+- **冻结选中后直接 arm deadline**（`lib/delegate.js`）：选中 idle 后除了轮询冻结，还立刻按
+  `deadline - now` 设定定时器直接 `finish(timeout)`（`finish` 幂等、读取返回后结果被丢弃），
+  assistant 读取永不返回时也能按调用方 `timeoutMs` 收尾，而不是拖到 `ocCall` 的 15 s 传输上限；
+  补「读取永不返回 → 按时 timeout」用例。（deepseek r2 ②）
+- **补正向失败事件用例**（`test/completion.test.js`）：assistant 读取进行中触发
+  `failed`/`interrupted` 且 `created = 选中水位 - 1`，断言 `/remote session failed/` / `/aborted/`
+  reject——与「晚于水位被忽略」用例互为反方向，防止 guard 方向改反只测一侧。水位在
+  `subscribeIdle`（`waitStartedAt` 之后）捕获并断言 `watermark > waitStartedAt`，避免事件先被
+  `staleCompletion` 吞掉、用例假绿。（deepseek r2 ③ + grok r2 ①）
+- **记录已知取舍**（TODO §8 P3，未实现）：`notAfter` 有界时缺 `time.created` 的 assistant 按
+  fail-closed 跳过（无界保持旧行为，异常数据下答案可能判成缺失）；显式 `finish` 不在 canonical
+  枚举时仍落 `error`（`rawFinish` 别名只在 `finish` 缺失时生效，将来可让显式值也走别名表）；
+  本地 `markSeen` 只看 `idleAt` 的窄窗口（`run.finished` 先到、listing 未推进时旧水位仍可能清
+  新轮本地未读；远端安全，下次 listing 恢复）。（deepseek r2 ④ + grok r2 ②③）
 
 ## 2.2.0 (2026-12-01) — [delegate] 薄接入：只读上下文占用 + prompt 返回 inbox id
 
