@@ -413,6 +413,30 @@ test('failed /insights, /insights/skills and /insights/activity render failure s
   assert.ok(calls.length >= 3, 'retry callbacks reach the scheduled loaders')
 })
 
+test('a truncated board listing is called out on the server card and page', () => {
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  exports.__test.boardWatch.publish({
+    value: {
+      at: now,
+      sessionLimit: 1500,
+      servers: [{ id: 'n100', label: 'n100', live: true, sessions: 1500, running: 0, background: 0, pending: 0, truncated: true }],
+      needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0,
+    },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /1500 会话（截断）/, 'the server card marks its session count')
+    assert.match(flat, /会话列表已截断/, 'the page says the listing is incomplete')
+    assert.match(flat, /每台最多 1500 个/, 'the cap comes from the payload, not a client literal')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
 test('the board dedupe key ignores server clocks but keeps content changes', () => {
   const { exports } = loadClient()
   const key = exports.__test.boardSerializationKey

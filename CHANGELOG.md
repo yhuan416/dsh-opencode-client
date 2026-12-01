@@ -1,3 +1,41 @@
+## 2.3.0 (unreleased) — [observe] 看板分页：>500 会话不再静默缺失
+
+`collectServer` 过去只抓一页 500 条 `session.list`；n100 在 2026-12-02 已 474 条，再涨就会静默
+丢会话。本次把首屏之后的 cursor 页聚合进来（上限 3 页 ≈ 1500 条），并把 `truncated` 显式暴露到
+`GET /api/opencode-client/board`、`opencode_board` 与看板卡片：超过上限时明确提示"只显示了前
+1500 个"，而不是假装列表完整。低于整页的 server（n100/e5 现状）仍只发原本那一个 list 请求。
+
+### Added
+
+- **会话列表分页聚合（`lib/sessions.js`）**：首屏是整页（`SESSION_PAGE_LIMIT` 500）且带
+  `cursor.next` 时，按 cursor 继续聚合最多 `SESSION_MAX_FOLLOW_PAGES` 2 页，总上限
+  `SESSION_MAX_SESSIONS` 1500；短首屏直接走快路径（零额外请求，实测 n100 474 条也会返回
+  next cursor，不能盲跟）；空页/短页/重复 cursor/无 next 结束遍历，跨页重复会话按 id 去重
+  （保留较新页的副本）；中途页失败整次快照报错、不写缓存（与首屏失败语义一致，避免把半页
+  当完整列表缓存 10s）。`value.truncated/pages` 与 listing 的 prune floor 都基于聚合后的行集。
+- **截断可见**：`/board` 每台 server 新增 `truncated`，响应顶层带 `sessionLimit`（客户端不再
+  硬编码上限）；`opencode_board` 增加一行 `sessions: <id> <n> (truncated, showing first 1500)`；
+  看板卡片会话数追加"（截断）"并给出一条页面级提示，说明哪些 server 的列表不完整。
+
+### Changed
+
+- `collectServer` 的 `truncated` 语义：由"首屏满页 + 有 next cursor"改为"聚合到上限时仍有下一页"。
+  完整走完的列表（例如 500+100）不再误报截断；旧行为在 500 条整时会误报、且拿不到第 501 条。
+- `board.serverInfo` 增加 `sessions` / `truncated`，`/board` 与 `opencode_board` 直接复用，
+  不额外扫描会话树。
+
+### Fixed
+
+- 看板在 >500 会话的 server 上不再静默缺会话；达到聚合上限时有明确提示而不是无声截断。
+
+### Tests
+
+- 新增 `test/paging.test.js`：500+100 两页聚合（顺序/去重/2 次请求）、4 页→前 3 页 + `truncated`
+  + prune floor、短首屏仅 1 次请求、空页结束、重复 cursor 防环、跨页重复会话只算一次、中途页
+  失败 reject 且不缓存（下次重试成功）。`test/board.test.js` 三个截断用例改为分页 fake（1500 行
+  的 prune/floor/无 floor 语义）；`test/tool-contract.test.js` 断言 `opencode_board` 的
+  sessions/truncated 行；`test/client-render.test.js` 断言卡片与页面提示。
+
 ## 2.2.1 (2026-12-02) — [fix] `Session.view` 自动已读收尾
 
 2.1.2「完成后自动已读」的 4 条 non-blocking 审查项收尾：读标记的水位只能来自被 dsh 消费的那次

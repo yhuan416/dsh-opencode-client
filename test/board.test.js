@@ -39,6 +39,32 @@ function startServer(routes) {
   })
 }
 
+/** Fake `/api/session` route serving one array per cursor page (`cursor-N`). */
+function pagedSessionRoute(pages) {
+  return function (request) {
+    const url = new URL(request.url, 'http://localhost')
+    const cursor = url.searchParams.get('cursor')
+    const index = cursor === null ? 0 : Number(cursor.slice('cursor-'.length))
+    const page = pages[index]
+    if (page === undefined) return { data: [], cursor: { next: null } }
+    return { data: page, cursor: { next: index + 1 < pages.length ? 'cursor-' + (index + 1) : null } }
+  }
+}
+
+/** `pages` newest-first fake session pages; updates decrease across the whole set. */
+function sessionPages(count, idPrefix) {
+  const pages = []
+  for (let page = 0; page < count; page += 1) {
+    const rows = []
+    for (let index = 0; index < 500; index += 1) {
+      const global = page * 500 + index
+      rows.push({ id: idPrefix + global, title: 't', directory: '/tmp', time: { updated: NOW - global * 1000 } })
+    }
+    pages.push(rows)
+  }
+  return pages
+}
+
 /** Fake server whose routes control status/content-type (parse-first fallback tests). */
 function startRawServer(routes) {
   return new Promise(function (resolve) {
@@ -263,23 +289,21 @@ test('concurrent refreshes share one listing request', async function () {
 })
 
 test('a truncated listing reports the page boundary for safe pruning', async function () {
-  const many = []
-  for (let index = 0; index < 500; index += 1) {
-    many.push({ id: 'ses_' + index, title: 't', directory: '/tmp', time: { updated: NOW - index * 1000 } })
-  }
+  // Four full pages exist; the cap aggregates three (~1500) and must say so.
+  const pages = sessionPages(4, 'ses_')
   const fake = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
     '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
-    '/api/session': function () { return { data: many, cursor: { next: 'cursor-2' } } },
+    '/api/session': pagedSessionRoute(pages),
   })
   try {
     const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
     let listing
     await collectServer(servers[0], { onListing: function (value) { listing = value } })
-    assert.ok(listing, 'a full page still reports its listing metadata')
+    assert.ok(listing, 'a capped aggregation still reports its listing metadata')
     assert.equal(listing.truncated, true)
-    assert.equal(listing.ids.length, 500)
-    assert.equal(listing.pageFloorUpdatedAt, NOW - 499 * 1000, 'the oldest listed row is the prune floor')
+    assert.equal(listing.ids.length, 1500)
+    assert.equal(listing.pageFloorUpdatedAt, NOW - 1499 * 1000, 'the oldest aggregated row is the prune floor')
   } finally {
     await fake.close()
   }
@@ -344,14 +368,11 @@ test('collectPending renders the v2 question text on the card detail', async fun
 
 test('a truncated board page prunes only provably-deleted rows', async function () {
   const { createBoard } = await import('../lib/board.js')
-  const many = []
-  for (let index = 0; index < 500; index += 1) {
-    many.push({ id: 'ses_page_' + index, title: 't', directory: '/tmp', time: { updated: NOW - index * 1000 } })
-  }
+  const pages = sessionPages(4, 'ses_page_')
   const fake = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
     '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
-    '/api/session': function () { return { data: many, cursor: { next: 'cursor-2' } } },
+    '/api/session': pagedSessionRoute(pages),
     '/api/session/active': function () { return { data: {} } },
     '/api/form': function () { return { data: [] } },
     '/api/permission/request': function () { return { data: [] } },
@@ -359,13 +380,13 @@ test('a truncated board page prunes only provably-deleted rows', async function 
   try {
     const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
     const observation = createObservation()
-    // Above the page floor -> would certainly be listed -> deletion proven.
+    // Above the cap's page floor -> would certainly have been listed -> deletion proven.
     observation.observeIdentity('server-a', { id: 'ses_deleted_recent', title: 'gone', updatedAt: NOW })
-    // Below the floor -> could just be on page 2 -> must be kept.
-    observation.observeIdentity('server-a', { id: 'ses_off_page', title: 'page 2', updatedAt: NOW - 600000 })
+    // Below the floor -> could just be on an unaggregated page -> must be kept.
+    observation.observeIdentity('server-a', { id: 'ses_off_page', title: 'page 4', updatedAt: NOW - 2 * 1000 * 1000 })
     const board = createBoard({ servers: servers, observation: observation })
     await board.refreshServer(servers[0])
-    assert.equal(board.snapshot().idleCount, 501)
+    assert.equal(board.snapshot().idleCount, 1501)
     const ids = observation.rows('server-a').map(function (row) { return row.sessionId })
     assert.ok(ids.includes('ses_off_page'), 'an existing off-page session must survive')
     assert.equal(ids.includes('ses_deleted_recent'), false, 'a provably deleted recent session must go')
@@ -376,14 +397,13 @@ test('a truncated board page prunes only provably-deleted rows', async function 
 
 test('a truncated page without a floor never prunes', async function () {
   const { createBoard } = await import('../lib/board.js')
-  const many = []
-  for (let index = 0; index < 500; index += 1) {
-    many.push({ id: 'ses_page_' + index, title: 't', directory: '/tmp' })
-  }
+  const pages = sessionPages(4, 'ses_page_')
+  // Strip `time.updated`: a page without timestamps has no prune floor.
+  for (const page of pages) for (const row of page) delete row.time
   const fake = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
     '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
-    '/api/session': function () { return { data: many, cursor: { next: 'cursor-2' } } },
+    '/api/session': pagedSessionRoute(pages),
     '/api/session/active': function () { return { data: {} } },
     '/api/form': function () { return { data: [] } },
     '/api/permission/request': function () { return { data: [] } },
@@ -394,7 +414,7 @@ test('a truncated page without a floor never prunes', async function () {
     observation.observeIdentity('server-a', { id: 'ses_unproven', title: 'stale?' })
     const board = createBoard({ servers: servers, observation: observation })
     await board.refreshServer(servers[0])
-    assert.equal(board.snapshot().idleCount, 501, 'no page floor means no absence-based pruning')
+    assert.equal(board.snapshot().idleCount, 1501, 'no page floor means no absence-based pruning')
   } finally {
     await fake.close()
   }
@@ -483,7 +503,7 @@ test('GET /board exposes per-server version/state/groups', async function () {
     observedById: function () { return new Map() },
     refreshAll: function () { return Promise.resolve() },
     snapshot: function (options) { return observation.board(options) },
-    serverInfo: function () { return { version: '2.3.0', state: 'online', groups: 3 } },
+    serverInfo: function () { return { version: '2.3.0', state: 'online', groups: 3, sessions: 1500, truncated: true } },
   }
   const routes = createRoutes({ servers: [fakeServer], delegate: {}, observation: observation, board: boardService })
   const route = routes.find(function (candidate) { return candidate.path === '/api/opencode-client/board' })
@@ -495,6 +515,11 @@ test('GET /board exposes per-server version/state/groups', async function () {
   assert.equal(payload.servers[0].version, '2.3.0')
   assert.equal(payload.servers[0].state, 'online')
   assert.equal(payload.servers[0].groups, 3)
+  // The board must surface the aggregation cap instead of pretending the
+  // listing is complete; the cap itself travels in the payload so the client
+  // bundle does not hardcode it.
+  assert.equal(payload.servers[0].truncated, true)
+  assert.equal(payload.sessionLimit, 1500)
 })
 
 test('POST /servers and /probe drive the config editor and a real probe', async function () {

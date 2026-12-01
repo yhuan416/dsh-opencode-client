@@ -147,7 +147,9 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
   并发上限 3、重任务串行、同 key in-flight 去重；`visibilitychange` 只保留一个监听，回页时只补刷已到期任务。
 - **board store**：`/board` 的轮询收敛成一个共享 store（看板 / 注意力 toast / 设置页共用），
   5s 一跳，其中每 3 跳才 `refresh=1` 让远端重新采集，其余读宿主 observation 快照（`refresh=0`，
-  内存读）；payload 序列化相同则不通知，内容没变的 tick 不触发任何重渲染。
+  内存读）；payload 序列化相同则不通知，内容没变的 tick 不触发任何重渲染。每台 server 的会话
+  列表按 cursor 聚合最多 3 页（≈1500 条），达到上限时 `/board`、`opencode_board` 与看板卡片
+  都会显示截断提示；不足整页的 server（n100/e5 现状）仍只发一个 list 请求。
 - **渐进填充 / 占位**：洞察区、远端条、看板首帧都先渲染骨架与等高占位（`asyncSlot`）；
   看板首帧按上次快照的**形状**（只存分组计数）预留分组，数据到达不撑页。首屏以下的两块
   （洞察 4 个列表面板、空闲会话）用 `LazyRender` 接近视口才建 DOM；空闲列表折叠态最多 12 张卡。
