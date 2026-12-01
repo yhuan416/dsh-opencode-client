@@ -25,7 +25,6 @@ dsh web 宿主进程
 │   ├── lib/delegate.js          prompt 构造（{text, files}）、extractAssistant、waitAssistant、
 │   │                            syncPrompt/asyncPrompt
 │   ├── lib/session-run.js       共享生命周期：ensureSession、prepareTurn、trackRun、sendSessionMessage、abortRemote
-│   ├── lib/run.js               opencode_subagent 委派（session= 续用、schema）
 │   ├── lib/activation.js       opencode_delegate：按调用选 provider + 原生 dsh 子代理 activation
 │   ├── lib/links.js            OpenCode Web UI 深链（/server/<base64url>/session/<id>），用于工具返回与完成通知
 │   ├── lib/provider.js          原生 dsh subagent provider（外部后端）
@@ -42,7 +41,7 @@ dsh web 宿主进程
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
 │   ├── lib/routes.js            /api/opencode-client/* 宿主 HTTP 路由
-│   └── lib/tools.js             29 个面向模型的 opencode_* 工具
+│   └── lib/tools.js             28 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
 远端机器
@@ -92,7 +91,7 @@ HTTP 路由调用 ──▶ lib/routes.js ─┘
 ### 委派（agent 中介）
 
 ```text
-opencode_subagent / 原生 subagent
+原生 subagent provider
   → ensureSession（新建或复用；新会话标题 "dsh delegate: <任务摘要>" /
        "dsh subagent: <label> · <任务摘要>"，或显式 title=）
        新建：body 带 location.directory + agent/model
@@ -106,7 +105,7 @@ opencode_subagent / 原生 subagent
 ```
 
 原生 provider（`lib/provider.js`）实现 dsh 的进程外接缝
-（`start → {id, result, dispose}`），并复用与 `opencode_subagent` 工具完全相同的生命周期。
+（`start → {id, result, dispose}`），并生命周期与原生 provider 路径一致。
 详见 `docs/subagent-seam.md`。
 
 异步派遣（`lib/activation.js`，工具 `opencode_delegate`）直接调 dsh 原生的
@@ -116,8 +115,8 @@ provider 按调用选择（`server` → `opencode-<id>`），一个工具服务�
 工具行，也不做自动路由。外部 provider 一次性（无 `send_message`），返回的 `childId` 就是远端会话
 id，之后可用 `opencode_prompt(session=)` 续聊。自 1.4.1 起异步路径已支持 `schema`（结果校验后以
 `Structured result:` 出现在完成通知）与远端 `agent`/`model`/`title` 选择（以插件私有的
-`opencodeSelection` 字段随 activation spec 透传）；附件仍走阻塞版 `opencode_subagent`——该工具自 1.4.1
-起 deprecated，2.0.0 移除。
+`opencodeSelection` 字段随 activation spec 透传）；附件在异步路径不支持（阻塞工具 2.0 已删除）
+自 1.4.1 弃用、2.0.0 移除。
 
 ### SSE 管道
 

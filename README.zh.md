@@ -34,7 +34,7 @@ dsh 原生 subagent provider（`opencode-<serverId>`）。
 `auto` 探测 `GET /api/info` 并记录失败原因。详见 [兼容性与版本](#兼容性与版本)。
 
 > **定位**：核心能力是把 OpenCode 注册为 dsh 的**原生 subagent 后端**
-> （`opencode_subagent_<server>`），并把远端会话/工作区暴露为工具（`opencode_subagent`、
+> （`opencode_subagent_<server>`），并把远端会话/工作区暴露为工具（
 > `opencode_prompt`、shell/git/read/find、各类目录）。嵌入的 OpenCode Web UI 只是可选的完整
 > 功能入口，不替代 OpenCode 客户端。
 
@@ -108,7 +108,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>看板页 · 设置分区"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>29 × opencode_*"]
+        TOOLS["tools<br/>28 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -164,7 +164,7 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-29 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+28 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
@@ -197,18 +197,12 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 
 - **原生子代理** — provider `opencode-<serverId>`，配合 `@deepseek-ai/dsh-tool-subagent` 可暴露
   一次性执行的 `opencode_subagent_<server>` 工具。
-- **委派（deprecated）** — 工具 `opencode_subagent`（新建会话，或 `session=` 续用；可选 `agent`、`model` 与
-  prompt 级 `schema`）；走 `session.prompt` + 消息轮询（阻塞等待兜底），返回最终答案和
-  会话 id。prompt 为 `{text, files}`，`agent`/`model` 作为会话状态应用。新建会话的标题从任务派生
-  （`dsh delegate: <首行摘要>`，有长度上限），也可用 `title=` 显式指定，并行派遣的会话在
-  OpenCode 会话列表与看板上可区分。
 - **异步委派（推荐）** — 工具 `opencode_delegate` 把远端 agent 作为 dsh 原生子代理发起，立即返回：
   子代理在后台跑，完成时 dsh 投递完成通知（空闲会话会被唤醒），同一条消息里的多个调用并发执行。
   `server=` 每次显式选机——一个工具服务任意多台远端，不自动路由、不需要每台一行工具行。支持
   `schema=`（结果校验后以 `Structured result:` 出现在完成通知里）与远端 `agent=`/`model=`/`title=`
   选择；附件暂不支持。它是一次性的，之后可用 `opencode_prompt(session=)` 继续那个远端会话。
-  **阻塞版 `opencode_subagent` 与 `POST /delegate` 已标 deprecated，将在 2.0 移除**
-  （在此之前仍保留，用于附件和同回合等待）。工具结果与完成通知里带 OpenCode Web UI 深链
+  异步路径不支持附件：把文件放进远端工作区、让远端读取。阻塞工具与 `POST /delegate` 已在 2.0 移除。工具结果与完成通知里带 OpenCode Web UI 深链
   （`/server/<base64url>/session/<id>`）——dsh 子智能体列表对 `mode: external` 条目是禁用点击的，
   深链和插件看板卡片才是打开远端会话的入口；`sessionLink: false` 可关掉通知里那行 provenance。
 - **回合制续聊** — `opencode_prompt` 向已有远端会话发一条消息（默认 fire-and-forget，
@@ -220,9 +214,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   委派完成由 SSE 完成事件触发。
 - **中止** — `opencode_abort` 停止远端运行中的会话（`session.interrupt`）；等待中的
   委派会返回 abort 错误而不是继续挂起。注意：同一轮次内 dsh 会串行执行工具调用，因此 abort
-  需从**另一个会话/agent** 发起，无法抢占同轮次里阻塞中的 `opencode_subagent`（deprecated）。
-- **附件** — `opencode_subagent`（deprecated）支持 `files` JSON 数组（text/base64 → data URL；以
-  `{uri, name}` 附件发送）。
+  需从**另一个会话/agent** 发起，无法抢占同轮次里阻塞中的 `opencode_prompt(wait=true)`。
+- **附件** — 异步委派不支持附件；把文件放进远端工作区（或远端可读路径），在任务里引用。
 
 ### 会话与消息
 
@@ -238,7 +231,7 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。
 - **会话信息** — 工具 `opencode_session_info`（title/summary/todos/diff、model#variant、agent、
   parent/fork 来源与时间；无 model 时显示 `(server default)`；todo 从 `todowrite` 推导）。
-- **委派台账** — 每次委派（原生 `opencode-<id>` provider 与 `opencode_subagent`）在本进程留一行：
+- **委派台账** — 每次委派（原生 `opencode-<id>` provider）在本进程留一行：
   server、任务、目录、耗时、结果、失败身份（`errorName`/`errorCode`）、该会话的 tokens/成本与父会话。
   用 `opencode_delegations` 或 `GET /api/opencode-client/delegations` 读（`DELETE` 清空），设置页显示最近 5 条。
   **连会话都没建成的失败也会留痕**——那通常是最需要先看的失败。
@@ -432,14 +425,14 @@ server 时，插件额外注册一个路由 provider `opencode-auto`（可用 `r
 ```
 
 每台 server 配置 `directory` 才能启用目录路由；不配则退化为 sticky / least-busy / round-robin。
-**续聊不路由**：远端会话 id 属于某一台 server，续聊请用固定工具或给 `opencode_subagent` 传
+**续聊不路由**：远端会话 id 属于某一台 server，续聊请用固定工具或给 `opencode_prompt` 传
 `server`。
 
 ## Subagent 接缝
 
 原生 `opencode_subagent_<server>` 工具接入 dsh 的 `ctx.subagents` provider 接缝。
 契约、能力映射与已应用的优化（父 agent 归属、事件驱动等待、幂等 dispose）见
-[docs/subagent-seam.md](docs/subagent-seam.md)。`opencode_subagent` 与原生 provider 复用同一条
+[docs/subagent-seam.md](docs/subagent-seam.md)。异步委派与原生 provider 复用同一条
 session 运行生命周期（`lib/session-run.js`）：同一套建会话、交互跟踪、异步 prompt + SSE 完成
 等待与中止逻辑。原生 subagent 会话标题为 `dsh subagent: <label> · <任务摘要>`，插件页可直接识别（页面现在也
 显示会话 id 和运行中服务器的当前工具）。provider 会如实上报 `stopReason`——`finish=length` 映射为
@@ -450,7 +443,7 @@ session 运行生命周期（`lib/session-run.js`）：同一套建会话、交�
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：28 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告
@@ -499,7 +492,7 @@ v1→v2 迁移记录保留在 [docs/opencode-v2-migration.zh.md](docs/opencode-v
   `0.0.0.0` 或走 SSH 隧道。OpenCode 2 必须在 serve 进程设置 `OPENCODE_SERVER_PASSWORD`，并在
   插件 `password` 填同一个值；不一致时探测以 401 提示失败。
 - 会话续用通过 OpenCode HTTP API；原生外部子代理仍是一次性执行（与 Codex/Claude Code 后端一致）。
-- 远端 agent 的交互式提问，在运行由 `opencode_subagent` 发起（有 agent 在作用域）时转发到 dsh
+- 远端 agent 的交互式提问，在运行由异步委派发起（有 agent 在作用域）时转发到 dsh
   用户提问 UI；没有 dsh run 时默认挂起并进入看板「需要你」/ 通知，等你到会话里回答
   （`question: reject` 可改成无人值守时直接 dismiss）。同一桥接会应答带类型的 form。
 - 权限卡需要**工具发起的委派**（有 live agent）；HTTP 直接调用回落 allow/reject

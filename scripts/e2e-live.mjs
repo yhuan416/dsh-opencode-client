@@ -30,14 +30,13 @@ import {
 } from '../lib/catalog.js'
 import { runShell, gitStatus, gitDiff, findFiles, findText } from '../lib/workspace.js'
 import { forkSession, summarize, sessionChildren } from '../lib/manage.js'
-import { createDelegate } from '../lib/run.js'
 import { createEventStream } from '../lib/sse.js'
 import { createLedger } from '../lib/ledger.js'
 import { createProvider, createRoutedProvider } from '../lib/provider.js'
 import { normalizeRouting } from '../lib/routing.js'
 import { createInteractions } from '../lib/interactions.js'
 import { buildPrompt } from '../lib/delegate.js'
-import { sendSessionMessage } from '../lib/session-run.js'
+import { ensureSession, sendSessionMessage, trackRun } from '../lib/session-run.js'
 
 const url = process.env.OPC_LIVE_URL || process.env.OCV2_URL
 if (url === undefined || url === '') {
@@ -99,7 +98,25 @@ const interactions = createInteractions({
     return { request: function (request) { approvals.push(request); return Promise.resolve('allowed-once') } }
   },
 })
-const delegate = createDelegate({ watchInteractions: interactions.watchInteractions, activeRuns })
+// 2.0 removed the blocking tool; the live script still exercises the same
+// primitives locally (create/continue a session and wait for this turn).
+async function delegate(server, directory, task, sessionId, opts) {
+  const options = opts !== undefined && opts !== null ? opts : {}
+  const id = typeof sessionId === 'string' && sessionId !== ''
+    ? sessionId
+    : await ensureSession(server, { title: options.title !== undefined ? options.title : 'e2e', directory: directory, agent: options.agent, model: options.model })
+  const fresh = typeof sessionId !== 'string' || sessionId === ''
+  const body = await buildPrompt(server, task, options.model === undefined ? {} : { model: options.model })
+  // The interaction bridge needs an active run + interaction watcher, exactly
+  // like the removed createDelegate registered for its blocking wait.
+  const stop = trackRun(server, id, { agent: options.dshAgent, activeRuns, watchInteractions: interactions.watchInteractions, directory: fresh ? directory : undefined })
+  try {
+    const sent = await sendSessionMessage(server, id, body, { wait: true, directory: fresh ? directory : undefined, agent: options.agent, model: options.model })
+    return { sessionId: id, text: sent.text }
+  } finally {
+    stop()
+  }
+}
 
 let version = '?'
 let sessionId
@@ -167,7 +184,7 @@ await step('async provider: schema', async function () {
     // A mismatch cannot be forced against a compliant remote: the schema is part
     // of the prompt, so the model simply returns a valid value (asking it to
     // violate it does not reliably work). The mismatch → stopReason error path is
-    // covered deterministically by test/delegate-outcome.test.js and
+    // covered deterministically by test/provider.test.js and
     // test/structured.test.js instead.
     return 'structured=' + JSON.stringify(result.structured)
   } finally {

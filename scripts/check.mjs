@@ -11,7 +11,7 @@ import { apiPath, describeApiVersion, jsonResponse, OpenCodeError } from '../lib
 import { completionKind, eventTarget, normalizeEvent } from '../lib/events.js'
 import { extractAssistant } from '../lib/delegate.js'
 import { stopReasonFor } from '../lib/provider.js'
-import { parseStructured } from '../lib/run.js'
+import { parseStructured } from '../lib/structured.js'
 import { collectModels, collectCommands, collectSkills, collectToolIds, collectReferences, runCommand, collectSessionSearch, collectMcpStatus } from '../lib/catalog.js'
 import { runShell, gitStatus, gitDiff, readRemoteFile, findFiles, findText } from '../lib/workspace.js'
 import { forkSession, summarize, initSession, sessionChildren } from '../lib/manage.js'
@@ -212,11 +212,6 @@ assert.match(clientSource, /typeof props\.render === "function" \? props\.render
 // dropping the stored password, which never reaches the client.
 const indexSource = readFileSync(new URL('../lib/index.js', import.meta.url), 'utf8')
 assert.match(indexSource, /update: function \(id, fields\) \{/)
-// Issue #56: a prompt failure used to surface as "promptFailureMessage is not
-// defined" because lib/run.js called the helper without importing it. Every file
-// that calls it must import it.
-const runSource = readFileSync(new URL('../lib/run.js', import.meta.url), 'utf8')
-assert.match(runSource, /import \{[^}]*promptFailureMessage[^}]*\} from '\.\/delegate\.js'/)
 const updateRouteSource = readFileSync(new URL('../lib/routes.js', import.meta.url), 'utf8')
 assert.match(clientSource, /function startEdit\(server\)/)
 assert.match(clientSource, /"\/api\/opencode-client\/servers\/update"/)
@@ -267,7 +262,11 @@ assert.match(toolsSource, /function resolveTarget\(tool, rawId\)/)
 assert.match(toolsSource, /function resolveFilter\(tool, rawId\)/)
 assert.doesNotMatch(toolsSource, /\|\| defaultServer/)
 assert.match(toolsSource, /required: true,/)
-assert.ok((toolsSource.match(/required: true,/g) || []).length >= 20, 'mandatory tool params must be required in the schema')
+assert.ok((toolsSource.match(/required: true,/g) || []).length >= 19, 'mandatory tool params must be required in the schema')
+// 2.0 removed the blocking path for good: neither the tool nor the route may
+// come back without a deliberate breaking release.
+assert.doesNotMatch(toolsSource, /name: 'opencode_subagent'/)
+assert.doesNotMatch(readFileSync(new URL('../lib/routes.js', import.meta.url), 'utf8'), /api\/opencode-client\/delegate'/)
 
 // Observation registry: key shape, precedence, and the board projection.
 assert.equal(observationKey('server-a', 'ses_1'), 'server-a\u0000ses_1')

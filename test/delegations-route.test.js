@@ -22,7 +22,7 @@ function routeOf(routes) {
 
 test('GET /delegations serves rows and a summary, and applies limit / server / status', async function () {
   const ledger = createLedger()
-  const ok = ledger.begin({ kind: 'delegate', server: 'server-a', task: 'one' })
+  const ok = ledger.begin({ server: 'server-a', task: 'one' })
   ledger.finish(ok, { stopReason: 'completed' })
   const failed = ledger.begin({ kind: 'subagent', server: 'server-b', task: 'two' })
   ledger.finish(failed, { stopReason: 'error', error: new Error('boom') })

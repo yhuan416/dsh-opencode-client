@@ -3,6 +3,10 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
+**Unreleased `2.0.0` (this branch)** removes the blocking delegation tool and the
+`POST /api/opencode-client/delegate` route — see "2.0.0 breaking changes" below. The current npm release
+is `1.5.0`, which still ships them.
+
 **Current release: `1.5.0`** (2026-12-01, annotated tag `v1.5.0`): **inbox/steer-queue and the 1.5.0
 cleanup batch.** `opencode_prompt` accepts `delivery: steer|queue` (server default steer) and the new
 `opencode_inbox` tool lists/changes/drops pending inbox items via the native
@@ -74,10 +78,9 @@ the plugin's own version/update check and the question/board fixes; `1.1.1` is t
 performance pass (progressive fill, one scheduler, placeholders, SWR + warm-up); `1.1.2` unifies the
 card surfaces, makes remotes editable and adds permission-request diagnostics.
 
-**Next (1.4.1, unreleased):** the async delegation path also takes `schema` / `agent` / `model` /
-`title` (remote selection); the blocking `opencode_subagent` and `POST /api/opencode-client/delegate`
-are **deprecated since 1.4.1 and will be removed in 2.0.0** — attachments keep using the deprecated
-tool until then, and the `/delegate` responses carry `Deprecation` / `Sunset` headers.
+The blocking `opencode_subagent` tool and `POST /api/opencode-client/delegate` were deprecated in
+1.4.1 (with `Deprecation` / `Sunset` headers) and **removed in 2.0.0**; 1.x releases (through 1.5.0)
+remain available on npm for callers that still need them.
 
 ## dsh compatibility
 
@@ -268,7 +271,7 @@ Subagent dispatch:
   the routing layer: directory coverage → parent stickiness → least running sessions →
   round-robin, with failover to the next candidate when a start fails before publication.
 - Routing never changes continuation: a remote session id belongs to one server, so resumed
-  sessions must go back to that server (pinned tool or `server` on `opencode_subagent`).
+  sessions must go back to that server (pinned tool or `server` on `opencode_prompt`).
 - A failed start leaves no partial run: the provider cleans up before rejecting (seam contract),
   which is what makes failover safe.
 - OpenCode creates a session even for a directory it cannot see and only rejects the prompt, so
@@ -299,10 +302,10 @@ Covered by the 1.x compatibility promise:
   `/seen`, `/usage`, `/insights`, `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`,
   `/servers/remove`.
 
-Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` are **deprecated
-since `1.4.1`** — they keep working through the whole 1.x line and are removed in **`2.0.0`**
-(removal is a breaking change). New integrations should use `opencode_delegate` (async) or a dsh
-native provider.
+Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` were deprecated in
+`1.4.1`, kept through the 1.x line, and removed in **`2.0.0`**. New integrations use
+`opencode_delegate` (async), `opencode_prompt(wait=true)` for same-turn continuation, or a dsh native
+provider.
 
 Explicitly **not** covered:
 
@@ -318,6 +321,16 @@ npm trusted publishing (OIDC) so every tarball carries a provenance attestation 
 commit it was built from, and creates the matching GitHub Release from the CHANGELOG section. The
 plugin's update check reads npm `dist-tags.latest` (not GitHub Releases), so a release cannot be
 missed by the in-app hint even before the Release page exists.
+
+## 2.0.0 breaking changes
+
+- **Blocking delegation removed**: the `opencode_subagent` tool and `POST /api/opencode-client/delegate`
+  are gone. Replacements: `opencode_delegate` (async; schema/agent/model/title supported) for one-shot
+  launches, `opencode_prompt(session=…, wait=true)` to continue a session and wait for that turn.
+  Attachments are not supported on the async path — put the files in the remote workspace.
+- 1.x remains the migration target for callers that still need the blocking tool (last 1.x: 1.5.0);
+  there is no HTTP replacement for `POST /delegate`.
+- The ledger now records only provider-path runs (`kind: subagent`).
 
 ## Versioning policy
 

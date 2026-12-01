@@ -143,9 +143,8 @@
 
 ## 6. 决策记录（append-only）
 
-- **阻塞/异步分工（1.5.0，A5）**：`opencode_subagent` + `POST /delegate` **保留为同步等待**路径，
-  定位是「等远端 agent/model/附件结果的同步入口」；`opencode_delegate`（异步激活）是默认推荐。
-  只有 seam 补齐 `attachments` / `agent+model` 选择后才重新评估收敛；在那之前不删除阻塞路径。
+- **阻塞/异步分工（1.5.0，A5）**：`opencode_subagent` + `POST /delegate` 是 1.x 的同步等待路径；**2.0 已删除**，`opencode_delegate`（异步激活）是唯一默认入口。
+  只有 seam 补齐 `attachments` / `agent+model` 选择后才重新评估收敛；**2.0 已执行**：阻塞路径删除，附件功能按 #101 决策接受缺口并写入 COMPATIBILITY。
 
 - **只支持 OpenCode 2（1.0.0，2026-11-27）**：传输层探测到 v1 直接 `opencode.v1_unsupported`；
   13 个 lib 文件的 v1 死分支已清。
@@ -160,7 +159,7 @@
 - **多 server 客户端聚合**：server 无联邦 API。
 - **权限默认 `ask`**：工具发起的委派走 dsh 审批卡；无 agent 的 HTTP 调用回落到 allow。
 - **原生 subagent 一次性、远端会话可续**：外部 provider 无法实现 `prepareContinuable`；续用通过
-  `opencode_subagent(session=)`（任务级）或 `opencode_prompt`（消息级）。
+  `opencode_prompt(session=)（2.0 起唯一入口）`（任务级）或 `opencode_prompt`（消息级）。
 - **直接操作 vs 委派**：确定性操作走 shell/read/git 等直连工具；开放式任务才走远端 agent。
 - **发布方式（1.2.0，2026-11-28）**：npm 主通道（`publishConfig` + `prepublishOnly` 门禁 + tag 触发
   `publish.yml`，OIDC + provenance），git / 本地 checkout 作开发通道。推翻了 1.0.0 的 git-only 定稿，
