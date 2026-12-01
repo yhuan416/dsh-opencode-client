@@ -366,3 +366,31 @@ test('a 404 probe is reported as a failure, never as an old OpenCode version', a
     await fake.close()
   }
 })
+
+test('opencode_board omits the sessions line before the first refresh has facts', async function () {
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'closed' } }],
+    snapshot: function (options) { return observation.board(options) },
+    // Before the first refresh the planner has no listing facts; a `0` would be
+    // a lie, so the line is omitted instead.
+    serverInfo: function () { return undefined },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.doesNotMatch(text, /^sessions:/m)
+})
+
+test('opencode_board flags a server whose archived filter fell back to the 2.2.1 listing', async function () {
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'open' } }],
+    snapshot: function (options) { return observation.board(options) },
+    serverInfo: function () {
+      return { version: '2.2.1', state: 'online', groups: 1, sessions: 12, truncated: false, archivedFilter: 'unsupported' }
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.match(text, /^sessions: n100 12 \(archived filter unsupported, archived sessions included\)$/m)
+})

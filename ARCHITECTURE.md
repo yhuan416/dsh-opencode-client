@@ -32,17 +32,19 @@ dsh web host process
 │   ├── lib/interactions.js      remote permission/form → dsh approval / userQuestions
 │   ├── lib/sse.js               per-server SSE via `client.event.subscribe`; supervisor (reconnect/health), frame guard, idle listeners, events ring
 │   ├── lib/observation.js       (server, session) registry: running/pending/jobs/SSE merged into one status;
-│   │                            a fresh session listing prunes rows deleted while the stream was down
+│   │                            a fresh listing prunes deleted rows (truncated listings additionally
+│   │                            correct rows archived below the page floor via the archived partition)
 │   ├── lib/pending-text.js      one-line text for a pending permission/form (single implementation)
-│   ├── lib/snapshot.js          invalidate a server's cached session listing (+ epoch vs in-flight)
+│   ├── lib/snapshot.js          invalidate a server's cached session listings (default-all + visible;
+│   │                            + epoch vs in-flight)
 │   ├── lib/jobs.js              v2 background jobs (`/experimental/job`): work that outlives the turn
 │   ├── lib/insights.js          windowed fleet insights + 30-day daily activity (sessions/tokens/steps)
 │   ├── lib/skills.js            per-skill counts: walks messages for `skill` input.id (lazy, cached)
 │   ├── lib/ledger.js            delegation ledger: one bounded row per delegated run (in-process ring)
 │   ├── lib/delegation-registry.js durable registry of plugin-created sessions (ctx.storageDomain) —
 │   │                            archive eligibility, minimal fields, fail-open
-│   ├── lib/session-archive.js   reversible archive: PATCH /session/{id} {archived}, archive-state
-│   │                            reads for delegated sessions, 401/404/405 diagnostics
+│   ├── lib/session-archive.js   reversible archive: PATCH /session/{id} {archived}, paged archive-state
+│   │                            joins for delegated sessions, 401/404/405 diagnostics
 │   ├── lib/run-usage.js         per-session token/cost counters fed by `session.step.ended`
 │   ├── lib/structured.js        JSON-schema subset (type/required/properties/items/enum) for structured output
 │   ├── lib/version.js          "is a newer OpenCode out?" via the official update service (1 h cache)
@@ -62,7 +64,7 @@ remote machines
 | Layer | OpenCode 2 | Code |
 |---|---|---|
 | Transport / auth | Probe `/api/info` via `client.server.info()` (Basic, user `opencode`); calls go through `@opencode/client` (`2.4.2`); a v1 answer is rejected with `opencode.v1_unsupported` | `http.js`, `oc-client.js` |
-| Session read surface | `/info`, `/project` (`canonical`), `/session` (`{data,cursor}`, `location.directory`), `/agent` (`id`/`name`/`mode`/`hidden`), `/session/active` | `sessions.js` |
+| Session read surface | `/info`, `/project` (`canonical`), `/session` (`{data,cursor}`, `location.directory`; the default-visible readers pass `archived:false`, history aggregates omit it and a 400 gets one retry without it + a per-server capability bit), `/agent` (`id`/`name`/`mode`/`hidden`), `/session/active` | `sessions.js` |
 | Messages | `content[]`; paged with `cursor` (first page `order=desc`), reversed to oldest-first in the output | `sessions.js` |
 | Models / commands / tool discovery | `/provider` + `/model` + `/model/default`, `/command`, `/skill`, `/mcp` (`status` object); no tool-ids endpoint | `catalog.js` |
 | Delegation / prompts | `{text,files:[{uri,name}]}`; agent/model are session state (set at creation or via `/session/{id}/agent` / `/model`); `/prompt` | `delegate.js`, `session-run.js` |
@@ -70,7 +72,7 @@ remote machines
 | Interactions | session-scoped `/session/{sid}/permission/{rid}/reply {decision}`, `/session/{sid}/form` + `/reply {answer}` / `DELETE`; SSE events, with run-scoped polling as the fallback | `interactions.js` |
 | Workspace | async `/shell` → `/shell/{id}` → `/shell/{id}/output`, `/vcs/*` (`mode=working` / `branch` / `committed`), raw `/fs/read`, `/fs/find` (files only) | `workspace.js` |
 | Management | `/fork {before}`, `/compact`, built-in `init` command, `/session?parentID=` | `manage.js` |
-| Session lifecycle | `PATCH /session/{id} {archived:true\|false}` (204) + `session.get` `time.archived` / `archived=true` listing; reversible, delegated sessions only | `session-archive.js`, `delegation-registry.js` |
+| Session lifecycle | `PATCH /session/{id} {archived:true\|false}` (204) + `session.get` `time.archived` / `archived=true` listing; reversible, delegated sessions only, running delegations refused unless `force=true`; 404 after the PATCH writes `archiveHandledAt` only | `session-archive.js`, `delegation-registry.js` |
 | Insights (board top area) | windowed aggregates from `/experimental/session/stats` (tools=detail) + session counts; daily series is steps-only | `insights.js` |
 | Skill usage | walks session messages for `skill` calls and their `input.id` (lazy endpoint, 10-min cache, `truncated` flag) | `skills.js` |
 | Upgrade hint | latest release from the official update service (the local API has no check endpoint); startup + daily, 24 h cache, failures hide the badge | `version.js` |

@@ -211,18 +211,42 @@ test('a session that shifts across the page boundary is counted once', async fun
   }
 })
 
-test('the default listing pins archived=false (OpenCode 2.4.2 returns archived rows when the flag is omitted)', async function () {
+test('the default collectServer listing omits archived (2.2.1 shape: archived included for the history aggregates)', async function () {
+  // `/usage`/`collectCostByDirectory`, insights and skills must keep seeing
+  // archived sessions; pinning archived=false in the shared collector silently
+  // dropped them and made those totals disagree with the server-side stats.
   const fake = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
     '/api/project': function () { return { data: [] } },
     '/api/session': pagedSessions([rows(0, PAGE_LIMIT), rows(PAGE_LIMIT, 100)]),
   })
   try {
-    await collect(fake)
+    const { value } = await collect(fake)
+    assert.equal(value.archivedFilter, undefined, 'the include-archived listing carries no filter annotation')
     const sessionUrls = fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 })
     assert.equal(sessionUrls.length, 2)
     for (const url of sessionUrls) {
-      assert.match(url, /archived=false/, 'the board listing must not silently include archived sessions: ' + url)
+      assert.doesNotMatch(url, /archived=/, 'the default (history-aggregate) listing must keep the 2.2.1 request: ' + url)
+    }
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the default-visible listing pins archived=false on the first and every follow-up page', async function () {
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [] } },
+    '/api/session': pagedSessions([rows(0, PAGE_LIMIT), rows(PAGE_LIMIT, 100)]),
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const value = await collectServer(servers[0], { archived: false })
+    assert.equal(value.archivedFilter, 'applied')
+    const sessionUrls = fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 })
+    assert.equal(sessionUrls.length, 2)
+    for (const url of sessionUrls) {
+      assert.match(url, /archived=false/, 'the board/`/list` listing must not silently include archived sessions: ' + url)
     }
   } finally {
     await fake.close()

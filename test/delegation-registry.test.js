@@ -95,6 +95,7 @@ test('recordStart/recordSettle/markArchived keep the minimal row shape and list 
     settledAt: 5000,
     archivedAt: 4242,
     archiveHandledAt: 4242,
+    activityDeferredAt: null,
     lastArchiveAttemptAt: null,
     archiveFailures: 0,
     lastArchiveError: null,
@@ -201,7 +202,7 @@ test('writes made before the storage attaches are buffered and flushed afterward
   // The two buffered rows were written once each, with the minimal shape.
   assert.equal(puts.length, 2)
   assert.deepEqual(puts.map(function (entry) { return registryKeyParts(entry.key).sessionId }).sort(), ['ses_early', 'ses_early_2'])
-  assert.deepEqual(Object.keys(puts[0].value).sort(), ['archiveFailures', 'archiveHandledAt', 'archivedAt', 'createdAt', 'lastArchiveAttemptAt', 'lastArchiveError', 'serverId', 'sessionId', 'settledAt', 'stopReason'])
+  assert.deepEqual(Object.keys(puts[0].value).sort(), ['activityDeferredAt', 'archiveFailures', 'archiveHandledAt', 'archivedAt', 'createdAt', 'lastArchiveAttemptAt', 'lastArchiveError', 'serverId', 'sessionId', 'settledAt', 'stopReason'])
   // Writes after the attach go straight through the domain handle.
   registry.recordSettle('n100', 'ses_early', { stopReason: 'completed' })
   await new Promise(function (done) { setTimeout(done, 10) })
@@ -375,6 +376,7 @@ test('integration: the JSON root holds one inspectable document per delegation (
       settledAt: doc.record.settledAt,
       archivedAt: null,
       archiveHandledAt: null,
+      activityDeferredAt: null,
       lastArchiveAttemptAt: null,
       archiveFailures: 0,
       lastArchiveError: null,
@@ -399,4 +401,41 @@ test('integration: the JSON root holds one inspectable document per delegation (
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+test('markActivityDeferred records an independent skip marker, never a handled/archived claim', function () {
+  const registry = createDelegationRegistry({ now: function () { return 9000 } })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_defer' })
+  registry.recordSettle('n100', 'ses_defer', { stopReason: 'completed', settledAt: 8000 })
+  assert.equal(registry.markActivityDeferred('n100', 'ses_defer', { at: 8500 }), true)
+  const row = registry.get('n100', 'ses_defer')
+  assert.equal(row.activityDeferredAt, 8500)
+  assert.equal(row.archiveHandledAt, null, 'a daily re-check may still archive the row later')
+  assert.equal(row.archivedAt, null)
+  assert.equal(registry.markActivityDeferred('n100', 'ses_unknown', { at: 1 }), false, 'only registered rows can be marked')
+  // The marker is visible to the registry list (the sweep reads it as a candidate filter).
+  assert.equal(registry.list({ sessionId: 'ses_defer' }).rows[0].activityDeferredAt, 8500)
+})
+
+test('close() is idempotent: a second disposer call does not close the domain again', async function () {
+  let closes = 0
+  const fakeDomain = {
+    table: function () {
+      return {
+        entries: function () { return [][Symbol.iterator]() },
+        put: function () { return Promise.resolve() },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () { closes += 1; return Promise.resolve() },
+  }
+  const registry = createDelegationRegistry({
+    loadStorageModules: async function () { return fakeModules() },
+  })
+  await registry.attachStorage({ open: function () { return Promise.resolve(fakeDomain) } })
+  assert.equal(registry.describeStorage().mode, 'storage-domain')
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_close' })
+  await registry.close()
+  await registry.close()
+  assert.equal(closes, 1, 'the domain handle is closed exactly once')
+  assert.equal(registry.describeStorage().mode, 'memory')
 })

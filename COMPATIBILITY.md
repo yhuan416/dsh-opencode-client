@@ -15,11 +15,27 @@ createdAt, stopReason, settledAt, archivedAt — no prompts, message bodies or c
 with oldest-first eviction; fail-open on storage errors). A session the user created by hand is
 refused with the reason and **no request is sent**. A profile that does not mount `storage-domain`
 keeps the registry in memory and the list states that mode (sessions delegated before a restart are
-unknown rather than assumed delegated). The board/`opencode_board`/`opencode_sessions` default
-listing now pins `archived: false`: measured on OpenCode 2.4.2, omitting `archived` returns archived
-sessions too, so archiving only truly leaves the default view with the explicit flag (the archived
-count keeps using `archived: true`). No new host route; scope A's pagination/`truncated` behavior is
-unchanged apart from that filter.
+unknown rather than assumed delegated); `ctx.storageDomain` is assumed to have a **single writer per
+domain** (one profile, one dsh process) — the registry is not a multi-process coordination medium.
+The default listing filter is **caller-scoped**: measured on OpenCode 2.4.2, omitting `archived`
+returns archived sessions too, so only the default-visible readers (`/board`, `opencode_board`,
+`/list`, `opencode_sessions` default view, warm-up) pass `archived: false`, while `/usage`
+(`collectCostByDirectory`), insights and `/insights/skills` keep the 2.2.1 request shape
+(`archived` omitted) so archived sessions still reconcile with the server-side stats. The two
+listings use separate 10 s snapshots/single-flight slots. A 2.0–2.3 server or a strict validating
+proxy that answers 400/422 to the unknown query parameter is retried once **without** the flag and
+the negative capability is cached per server (TTL 10 min); that server's default view then falls
+back to the 2.2.1 listing (archived included) and is labelled `archivedFilter: 'unsupported'` on
+`/board`, `/list`, `opencode_board` (sessions line) and `opencode_sessions`. The archived count
+keeps using `archived: true`. No new host route; scope A's pagination/`truncated` behavior is
+unchanged apart from that filter. Archiving is a **visibility** feature for the default views
+only: `opencode_search` and `opencode_children`/`sessionChildren` still return archived sessions (by
+design — the ids stay reachable), and the archive tool's `action=list` shows their state. Manual
+`opencode_session_archive action=archive` now refuses a
+delegation whose `stopReason` is empty (the run is still in progress) and requires the explicit
+`force=true` opt-in — a running session must not be hidden from the board; `session.get` 404 after
+the PATCH only writes `archiveHandledAt` (never `archivedAt`), and an unconfirmed read writes no
+permanent marker (retry bookkeeping for the sweep's `markArchiveFailure` policy, host log line).
 **Scope D — opt-in automatic archiving**: `delegate.autoArchiveAfterHours` (number, **default `0` =
 off**; it must be a YAML number — a quoted `"72"` falls back to `0`; `72` = completed delegations are
 archived three days after they finished; sub-minute positive values also fall back to `0`). The timer
@@ -31,8 +47,9 @@ never re-archives one the user restored manually under scope D (`archiveHandledA
 registry field, never cleared by unarchive). Before writing it re-reads the session: a vanished
 session is only retired (`archiveHandledAt`, never `archivedAt`), and a session whose
 `time.updated`/`time.idle` is more than a minute later than the recorded `settledAt` (i.e. the user
-continued it after the delegation finished) is deferred — no marker, no archive (known trade-off: a
-deferred row still consumes one attempt per pass; a dedicated skip marker is tracked in `TODO.md`). `archivedAt` is only
+continued it after the delegation finished) is deferred — an independent `activityDeferredAt` skip
+marker is written (not `archivedAt`/`archiveHandledAt`), the row is left out of the candidate list so
+it does not consume the 50-per-pass quota, and it is re-checked once a day. `archivedAt` is only
 written after a `session.get` confirms `time.archived`. It is **reversible** (same
 `PATCH /session/{id} {archived:true}` as the tool; nothing is deleted and no message/history is
 modified), capped at 50 attempts per pass, pauses a whole server for a 1h cooldown on server-wide
@@ -41,10 +58,15 @@ but not confirmed) instead of poisoning rows, retries row-level 5xx/network fail
 backoff (1h→24h), and is paused when the profile has no durable registry (`storage-domain`
 missing/opened in memory) because pre-restart delegations cannot be identified. Last-pass status is
 exposed on `/board` (`autoArchive`, always present with `enabled:false` when off) and logged; no new
-host route or tool.
+host route or tool. **Production note**: builds from before the `activityDeferredAt` fix (i.e. the
+2.3.0 review branch before this change) let deferred rows occupy the per-pass quota; do not enable
+`autoArchiveAfterHours` in production on such a build. The option stays experimental and off by
+default; automatic archiving only covers **completed delegations this plugin created after this
+version** (the durable registry does not exist in ≤ 2.2.1, so older sessions are never auto-archived
+— nothing is guessed).
 
 **Scope D upgrade/rollback notes**: the new registry fields (`archiveHandledAt`,
-`lastArchiveAttemptAt`, `archiveFailures`, `lastArchiveError`) are *additive and optional*, so a
+`activityDeferredAt`, `lastArchiveAttemptAt`, `archiveFailures`, `lastArchiveError`) are *additive and optional*, so a
 domain written by this build stays readable by the scope-B/C build (zod strips unknown fields) and the
 domain version stays `1` — bumping it would make a rollback fall back to a memory registry. One
 one-time migration limit: a session the user manually unarchived *before* upgrading has
@@ -356,8 +378,16 @@ prefers a known-good client over chasing weekly releases.
 - Transport failures are never degraded into "0 results": 401, HTML/SPA bodies, non-JSON bodies,
   other non-2xx responses and network/timeout errors raise `OpenCodeError`, and per-server
   discovery failures are reported in the tool output.
-- Session listing pages the API: one request asks for the 500 newest sessions per server and the
-  tool output says so when more exist; older sessions stay reachable through `opencode_search`.
+- Session listing pages the API: the default-visible listing follows up to three 500-row
+  `cursor.next` pages per server (~1500 sessions, `SESSION_MAX_SESSIONS`); a server above the cap is
+  reported as `truncated` on `/board`, on its board card and in the `opencode_board` sessions line
+  instead of silently losing sessions, and a below-full-page server still costs one listing request.
+  `opencode_sessions` (and the archive tool's state joins) page per call with `cursor`/`nextCursor`;
+  the archive state join walks up to three pages per partition and says `truncated` when the cap is
+  hit. `/list` keeps its 1.x response shape (`servers[].projects[]`) but its default view is now the
+  `archived:false` one (plus an additive `servers[].archivedFilter`); older sessions stay reachable
+  through `opencode_search`/`sessionChildren`, which still return archived sessions (see the archive
+  note above).
 - Limitations that stay explicit (never silent): `opencode_share` and `opencode_tools` have no
   endpoint. `opencode_shell` runs asynchronously in the session workspace and does not append a
   message to the session history; `opencode_summarize` maps to `compact` (session's own model, so

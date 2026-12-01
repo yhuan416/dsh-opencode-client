@@ -29,7 +29,7 @@ function startFake() {
     const requests = []
     const server = http.createServer(function (request, response) {
       const url = new URL(request.url, 'http://localhost')
-      requests.push({ method: request.method, path: url.pathname })
+      requests.push({ method: request.method, path: url.pathname, search: url.search })
       if (url.pathname === '/api/info') return json(response, 200, { version: '2.3.0' })
       if (url.pathname === '/api/project') return json(response, 200, [{ id: 'p1', canonical: '/work' }])
       if (url.pathname === '/api/session') return json(response, 200, { data: [SESSION], cursor: { next: null } })
@@ -81,6 +81,13 @@ test('GET /list returns per-server health, running count and grouped sessions', 
     assert.equal(row.projects[0].worktree, '/work', 'sessions are grouped by location.directory')
     assert.equal(row.projects[0].sessions[0].id, 'ses_1')
     assert.equal(row.projects[0].sessions[0].status, 'unknown', 'unobserved rows are reported as unknown')
+    // `/list` is a human-facing session browser: its default view must ask for
+    // the server-side archived filter (2.4.2 includes archived rows when the
+    // parameter is omitted), and the server row says whether it was applied.
+    assert.equal(row.archivedFilter, 'applied')
+    const sessionRequests = fake.requests.filter(function (request) { return request.path === '/api/session' })
+    assert.equal(sessionRequests.length, 1)
+    assert.match(sessionRequests[0].search, /archived=false/, 'the /list request pins the default-visible filter')
   } finally {
     await fake.close()
   }

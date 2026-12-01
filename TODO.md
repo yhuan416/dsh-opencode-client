@@ -7,7 +7,8 @@
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
 > **当前版本 `2.2.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02
-> （2.3.0 集成分支进行中：范围 A、B/C 已合入 `feat/2.3.0`；范围 D 在 `feat/2.3.0-auto-archive`，已实现并通过审查修复）。
+> （2.3.0 集成分支进行中：范围 A、B/C、D 已合入 `feat/2.3.0`；全量终审的两个阻塞与全部非阻塞项
+> 在 `fix/2.3.0-review` 修复后合回 `feat/2.3.0`）。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -244,13 +245,20 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   server/session/createdAt/stopReason/archivedAt，2000 条上限、fail-open、无 storage-host 时内存
   回退；损坏文档跳过。只服务归档资格，不进 session 事件、不含消息正文/凭据。
 - 2.3.0（范围 B）：`opencode_session_archive` —— list/archive/unarchive，只碰账本内委派会话，
-  非委派明确拒绝且零请求；`PATCH /session/{id} {archived}`（SDK 2.4.2 已透传）+ `session.get`
-  校验；不删除。工具数 29→30，文档/门禁同步。范围 D（`autoArchiveAfterHours`，默认 0 关闭；每小时 sweep、完成 ≥N 小时的 completed 委派、可逆归档、写前活性校验、server 冷却与失败退避）已实现，见
-  docs/plans/2026-12-02-2.3.0-session-lifecycle.md
-  - **已知取舍（范围 D，未做）**：deferred 行（完成之后被手动续聊/查看、`time.updated`/`idle`
-    晚于 `settledAt` 1 分钟以上）每轮仍会各消耗 1 次 attempted 名额；正确做法是「首次 deferred 后
-    写一个单独 skip 标记（不写 `archiveHandledAt`、不写 `archivedAt`），后续轮次直接跳过、不占
-    名额」，本轮有意保持保守未做（避免新增第三种状态与语义），先记在这。
+  非委派明确拒绝且零请求；`PATCH /session/{id} {archived}`（已实测 SDK 2.4.2 透传，非裸
+  PATCH）+ `session.get` 校验；不删除。工具数 29→30，文档/门禁同步。范围 D
+  （`autoArchiveAfterHours`，默认 0 关闭；每小时 sweep、完成 ≥N 小时的 completed 委派、可逆
+  归档、写前活性校验、server 冷却与失败退避）已实现，见
+  docs/plans/2026-12-02-2.3.0-session-lifecycle.md。
+  终审收尾（`fix/2.3.0-review`）已修：`archived=false` 下沉到调用方（`/usage`/insights/skills
+  仍含归档、老服务端 400 去参重试 + 能力缓存 + `archivedFilter:'unsupported'` 标注）、运行中
+  委派默认拒绝归档（`force=true` 才允许）、归档列表按 cursor 分页、截断看板的归档 observation
+  幽灵、`opencode_board` 首刷前省略 `sessions:` 行、`delegation-registry.close()` 幂等；deferred
+  行改为独立 `activityDeferredAt` skip 标记（不占单轮配额、24h 复查）。
+  - **已知边界（已文档化，非缺陷）**：归档只影响默认视图，`opencode_search` /
+    `opencode_children` 仍能看到归档会话；老服务端无归档过滤时默认视图退回 2.2.1（含归档）；
+    `autoArchiveAfterHours` 仍属实验性，只覆盖本版之后、本插件创建的 completed 委派
+    （≤2.2.1 没有账本），未包含 deferred 修复的旧构建不建议生产启用。
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地
