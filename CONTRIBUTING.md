@@ -132,3 +132,12 @@ issue with the smallest reproducible setup.
 - **minor 按批次发**：攒 2–3 个用户可感知的能力再发，开发期 `CHANGELOG` 保持 `(unreleased)`；
 - **3.0.0 只放契约变更**（例如 `/list` 移除），不混进 2.x；
 - **发版窗口由用户确认**：代码合入 master 不等于发版；发布前先跑 `npm run check` 并用真机（e5/n100）验证一次。
+
+
+## 发版分支模型（2026-12-02 起）
+
+- `master` 永远对应**已发布**状态；
+- 每个 minor 开一个 `feat/<x.y.0>` 集成分支：计划内的特性分支（`feat/<topic>`）通过 PR 合入它，不直接进 master；
+- 确定发版时，从 `feat/<x.y.0>` 开 `release/<x.y.0>`，走 release PR 合回 master 并发 tag；
+- patch：从 master 开 `fix/<topic>`，PR 合回 master 后发 patch；
+- 3.0.0 的契约变更同样走 `feat/3.0.0` 集成分支，不混进 2.x。
