@@ -222,10 +222,12 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Server configuration** — `servers: [{ id, label?, url, password?, directory? }]`, with optional
   per-server default `agent` and `model`. `url` accepts `http://` and `https://`; the scheme picks the
   transport (`https` is real TLS, default port 443, never a plaintext fallback).
-- **Discovery** — tool `opencode_board` (server health, projects, sessions grouped by
-  directory; the directory comes from `location.directory`). The `/list` HTTP mirror route was
-  trimmed in 2.1.0: the host surface only keeps the routes the bundled UI calls, and tool
-  capabilities are provided exclusively by the `opencode_*` tools.
+- **Discovery** — `GET /api/opencode-client/list` (per-server health / version, running count,
+  active tool, and sessions grouped by directory; the directory comes from `location.directory`).
+  `/list` is part of the 1.x compatibility promise, so it is kept until 3.0.0.
+- **Board** — tool `opencode_board` (needs-you / running / background / idle partitions plus the
+  `health:` line: probe state, current SSE state and last error); the Web board reads the same
+  data from `GET /api/opencode-client/board`.
 - **Session listing** — tool `opencode_sessions`; rows include
   the model (with `#variant`), agent, outcome and cost when the server reports them. `archived=true`
   lists archived sessions, and `cursor`/`nextCursor` page past the first 500-row snapshot.

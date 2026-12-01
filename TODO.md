@@ -66,16 +66,18 @@
 - [ ] 可选：`?timing=1` 调试字段（SWR 响应已带 `at` / `stale`，可能永远不需要）
 - [ ] 候选：board 改 SSE 事件驱动 + 兜底轮询（先量当前 5s 轮询的实际成本）
 
-## 2. 待裁决策（先拍板，不动手）
+## 2. HTTP 面决策（已裁，见 §2.1）
 
 ### 2.1 已执行（2026-12-01）：裁剪 + 归档（2.1.0）
 
 **决定**：HTTP 面只保留客户端（观测台 + 设置页）真正调用的路由；其余从 `lib/routes.js` 与发布包删除，
 §7 归档一行一条。后续有真实调用方再按需实现，不再把「工具能力的第二份 HTTP 副本」随包发布。
-**执行（2026-12-01）**：`lib/routes.js` 由 43 条减到 14 条（删除 29 条）；`test/route-session.test.js`
-随已删路由移除，其余测试只保留仍测保留路由的部分；CHANGELOG 记入 2.1.0（unreleased），
+**执行（2026-12-01）**：`lib/routes.js` 由 43 条减到 15 条（删除 28 条）；`/list` 因在
+COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0.0 再评估**。
+`test/route-session.test.js` 随已删路由移除，`test/list-route.test.js` 从 route 边界锁定
+`/list` 响应形状，其余测试只保留仍测保留路由的部分；CHANGELOG 记入 2.1.0（unreleased），
 分支 `chore/2.1.0-trim-http`。工具面能力不变。
-保留（客户端在用）：`/about`、`/board`、`/delegations`、`/insights`、`/insights/activity`、`/insights/skills`、`/probe`、`/seen`、`/servers`、`/servers/remove`、`/servers/update`、`/sse/retry`、`/upgrade`、`/usage`。删除（无客户端调用方，共 29 条）：`/list`、`/sessions`、`/messages`、`/fork`、`/summarize`、`/init`、`/children`、`/shell`、`/git/status`、`/git/diff`、`/file`、`/find`、`/models`、`/commands`、`/skills`、`/tools`、`/references`、`/command`、`/agents`、`/session-info`、`/share`、`/events`、`/status`、`/prompt`、`/abort`、`/search`、`/mcp`、`/progress`、`/session`。
+保留（客户端在用 + 1.x promise）：`/about`、`/board`、`/delegations`、`/insights`、`/insights/activity`、`/insights/skills`、`/list`、`/probe`、`/seen`、`/servers`、`/servers/remove`、`/servers/update`、`/sse/retry`、`/upgrade`、`/usage`。删除（无客户端调用方，共 28 条）：`/sessions`、`/messages`、`/fork`、`/summarize`、`/init`、`/children`、`/shell`、`/git/status`、`/git/diff`、`/file`、`/find`、`/models`、`/commands`、`/skills`、`/tools`、`/references`、`/command`、`/agents`、`/session-info`、`/share`、`/events`、`/status`、`/prompt`、`/abort`、`/search`、`/mcp`、`/progress`、`/session`。
 
 ### 2.2 其他待裁
 
@@ -185,7 +187,7 @@
 - 1.5.0：skills 扫描被新筛选取代后不再把 loading 置 false（消除假空态）
 - 1.5.0：README 两版 UI 描述对齐（面板内视图 + 返回/↗）
 - 2.0.0：删除阻塞派发链路（`opencode_subagent`、`/delegate`、`lib/run.js`），工具数 29→28
-- 2.1.0：裁剪 29 条工具镜像 HTTP 路由（保留 14 条 UI 路由）
+- 2.1.0：裁剪 28 条工具镜像 HTTP 路由（保留 15 条；`/list` 因 1.x 兼容承诺留到 3.0.0）
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 

@@ -40,7 +40,7 @@ dsh web 宿主进程
 │   ├── lib/structured.js        JSON Schema 子集校验（type/required/properties/items/enum）
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
-│   ├── lib/routes.js            /api/opencode-client/* 宿主 HTTP 路由
+│   ├── lib/routes.js            /api/opencode-client/* 宿主路由（15 条：仅 client 调用的 API）
 │   └── lib/tools.js             28 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
@@ -127,8 +127,8 @@ GET /api/event（Basic），每台 server，重连/退避
   → normalizeEvent（lib/events.js）：session.text / reasoning / tool / step / execution.* /
     permission.* / form.* → canonical event
   → completionKind：仅 session.execution.*
-  → server.sessionState（running）         → GET /list、/status（/session/active）
-  → server.progress（tool、elapsed、tail） → opencode_progress、/progress、activeTool
+  → server.sessionState（running）         → GET /board、/list（/session/active）
+  → server.progress（tool、elapsed、tail） → opencode_progress、GET /list.activeTool
   → 完成监听（execution.succeeded / failed / interrupted） → 委派等待
   → permission.asked / form.created → 交互桥（SSE 快路径）
   → 同一 canonical 事件也交给 run 作用域的 watchInteractions 轮询兜底

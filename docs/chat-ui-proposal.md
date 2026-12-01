@@ -40,6 +40,11 @@ OpenCode UI: remote execution, permissions, questions and files all stay on the 
 
 Everything below already exists in the plugin:
 
+> **2.1.0 note:** the host HTTP routes named in this table were trimmed in 2.1.0. Only the routes
+> the bundled UI calls plus `/list` (kept under the 1.x compatibility promise) remain; the tool
+> capabilities stay available through the `opencode_*` tools. This page remains a historical
+> decision record.
+
 | Need | Existing API |
 |---|---|
 | session list / pick session | `GET /api/opencode-client/list`, `/sessions`, `/search` |
@@ -50,10 +55,6 @@ Everything below already exists in the plugin:
 | abort | `POST /api/opencode-client/abort` |
 | permissions / questions | existing approval-card and user-question bridge (SSE) |
 | open native UI | `server.url + "/session/" + sessionId` (deep link) |
-
-> **2.1.0 note:** the host HTTP routes named in this table were trimmed in 2.1.0 (the plugin keeps
-> only the routes the bundled UI calls); the same capabilities stay available through the
-> `opencode_*` tools. This page remains a historical decision record.
 
 So the MVP is **client-only** (`lib/client.js`) plus one small helper: a combined poll endpoint
 (or two existing calls per tick is fine).

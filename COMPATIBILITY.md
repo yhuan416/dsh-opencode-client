@@ -301,9 +301,11 @@ Covered by the 1.x compatibility promise:
 - `opencode_*` tool names and their documented parameters / return shape.
 - The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`),
   `permission`, `question`, `pathMap`, `routing`.
-- The 14 host routes the bundled UI actually calls: `/api/opencode-client/about`, `/board`,
-  `/delegations`, `/insights`, `/insights/activity`, `/insights/skills`, `/probe`, `/seen`,
-  `/servers`, `/servers/remove`, `/servers/update`, `/sse/retry`, `/upgrade`, `/usage`.
+- The 15 host routes in the 1.x compatibility promise: the 14 routes the bundled UI calls
+  (`/api/opencode-client/about`, `/board`, `/delegations`, `/insights`, `/insights/activity`,
+  `/insights/skills`, `/probe`, `/seen`, `/servers`, `/servers/remove`, `/servers/update`,
+  `/sse/retry`, `/upgrade`, `/usage`) plus `/list`, which predates the trim and is kept until
+  **`3.0.0`**.
 
 Deprecation policy: `opencode_subagent` and `POST /api/opencode-client/delegate` were deprecated in
 `1.4.1`, kept through the 1.x line, and removed in **`2.0.0`**. New integrations use
@@ -312,12 +314,12 @@ provider.
 
 Explicitly **not** covered:
 
-- The tool-mirror host routes removed in **`2.1.0`** (29 of them: `/list`, `/sessions`, `/messages`,
+- The tool-mirror host routes removed in **`2.1.0`** (28 of them: `/sessions`, `/messages`,
   `/fork`, `/summarize`, `/init`, `/children`, `/shell`, `/git/*`, `/file`, `/find`, `/models`,
   `/commands`, `/skills`, `/tools`, `/references`, `/command`, `/agents`, `/session-info`, `/share`,
   `/events`, `/status`, `/prompt`, `/abort`, `/search`, `/mcp`, `/progress`, `/session`): tools
   provide those capabilities and they are **not** part of the HTTP contract. A host route is added
-  back only when a real caller exists.
+  back only when a real caller exists (`/list` is the exception still under the promise).
 - The dsh host seam (`engines.dsh`, slots/services) — it follows dsh, not this plugin.
 - The OpenCode upstream HTTP API and `@opencode/client` — pinned and upgraded independently.
 - UI layout, copy and `localStorage` keys.

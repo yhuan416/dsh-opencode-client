@@ -221,9 +221,12 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 
 - **服务配置** — `servers: [{ id, label?, url, password?, directory? }]`，可带每台 server 的默认
   `agent` 与 `model`。
-- **发现** — 工具 `opencode_board`（健康状态、projects、按目录分组的 sessions；
-  目录取自 `location.directory`）。`/list` 这条 HTTP 镜像路由已在 2.1.0 裁剪：宿主只保留
-  client 真正调用的路由，工具能力仅由 `opencode_*` 工具面提供。
+- **发现** — `GET /api/opencode-client/list`（每台 server 的健康 / 版本、running 计数、当前工具，
+  以及按目录分组的 sessions；目录取自 `location.directory`）。`/list` 在 1.x 兼容承诺内，
+  保留到 3.0.0 再评估。
+- **看板工具** — 工具 `opencode_board`（needs-you / running / background / idle 分区，以及
+  `health:` 行：探测状态、事件流当前状态与最后错误）；Web 看板从
+  `GET /api/opencode-client/board` 读同一份数据。
 - **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
   model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
   `cursor`/`nextCursor` 可翻过首屏 500 条快照。
