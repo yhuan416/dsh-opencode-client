@@ -281,6 +281,13 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 
 ### P3
 
+- [ ] **（2.3.0 终审 non-blocking，暂不实现）归档能力位/一致性收尾**：① `archived=true` 没有能力位，老服务端每轮仍 400；严格校验代理挡在 2.4 前时，去参回退可能把已归档会话当成 active（应将归档状态标 `unknown`）；
+      ② 手工 archive 只看账本 `stopReason`，不判远端实时 busy（已 settle 但被续聊的会话仍可被手工藏掉）；
+      ③ 看板截断时的归档校正扫描忽略传入 `signal`；
+      ④ 去参重试失败时原始 400 的 cause 被遮蔽；
+      ⑤ 能力位 Map 不随 server 移除清理；
+      ⑥ 归档/取消归档成功后未 `invalidateSnapshot`（可见快照最多陈旧 10s）。
+
 - [x] **`Session.view` 水位冻结/白名单收尾（2.1.2 审查 non-blocking）**：① `pollV2` 首次捕获
       `observedAt` 后应冻结（后续 poll 不再覆盖）；② 同步负向补 `finish==='error'` 用例；③ `safety`
       与 `content-filter` 同为被拦截 finish，`stopReasonFor`/同步过滤应收 `safety`（建议白名单化）；
