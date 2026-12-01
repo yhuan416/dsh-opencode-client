@@ -108,7 +108,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>看板页 · 设置分区"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>30 × opencode_*"]
+        TOOLS["tools<br/>31 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -164,7 +164,7 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-30 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+31 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
@@ -453,7 +453,7 @@ session 运行生命周期（`lib/session-run.js`）：同一套建会话、交�
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：30 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：31 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告

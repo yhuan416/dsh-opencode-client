@@ -104,12 +104,13 @@ const REQUIRED = {
   opencode_search: ['query'],
   opencode_abort: ['session'],
   opencode_prompt: ['session', 'message'],
+  opencode_inbox: ['session'],
 }
 
 test('every tool definition compiles under the real dsh DSL (required params included)', function (t) {
   if (realTools === undefined) return t.skip('dsh-tools is not resolvable on this host')
   const harness = makeHarness()
-  assert.equal(harness.raws.length, 30, 'all 30 tool definitions must compile')
+  assert.equal(harness.raws.length, 31, 'all 31 tool definitions must compile')
   // The authoring annotation must survive compilation: dsh turns
   // `required: true` on a property into the wire-level `parameters.required`.
   for (const name of Object.keys(REQUIRED)) {
@@ -201,4 +202,32 @@ test('opencode_delegations passes an unknown server= to the ledger instead of re
   assert.equal(calls.length, 1)
   assert.equal(calls[0].server, 'removed-machine', 'the ledger filter keeps the recorded value (local history)')
   assert.doesNotMatch(text, /unknown server/)
+})
+
+test('opencode_prompt rejects an invalid delivery before touching the remote', async function () {
+  const harness = makeHarness()
+  const prompt = definitionOf(harness, 'opencode_prompt')
+  const text = await prompt.execute({ server: 'n100', session: 'ses_1', message: 'hi', delivery: 'steer! ' })
+  assert.match(text, /delivery must be "steer" or "queue"/)
+})
+
+test('opencode_prompt rejects wait=true with delivery="queue" instead of returning the wrong turn', async function () {
+  const harness = makeHarness()
+  const prompt = definitionOf(harness, 'opencode_prompt')
+  const text = await prompt.execute({ server: 'n100', session: 'ses_1', message: 'hi', delivery: 'queue', wait: true })
+  assert.match(text, /cannot be combined with delivery="queue"/)
+})
+
+test('opencode_inbox validates the action before the id and rejects unknown servers', async function () {
+  const harness = makeHarness()
+  const inbox = definitionOf(harness, 'opencode_inbox')
+  // Unknown action + no id must name the action, not the id.
+  let text = await inbox.execute({ server: 'n100', session: 'ses_1', action: 'drain' })
+  assert.match(text, /action must be list, steer, queue or cancel/)
+  text = await inbox.execute({ server: 'n100', session: 'ses_1', action: 'cancel' })
+  assert.match(text, /id is required for action=cancel/)
+  text = await inbox.execute({ server: 'n100', session: '', action: 'list' })
+  assert.match(text, /session is required/)
+  text = await inbox.execute({ server: 'nope', session: 'ses_1', action: 'list' })
+  assert.match(text, /unknown server nope/)
 })
