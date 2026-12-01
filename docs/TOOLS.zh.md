@@ -1,6 +1,6 @@
 # 工具总览 — dsh-opencode-client
 
-本插件的 31 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
+本插件的 29 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
 `ctx.tools.register(defineTool(...))` 注册，工具名统一以 `opencode_*` 开头。本文按主题列出每个
 工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；以源码为准，不包含未实现的工具。
 可用性与行为差异；以源码为准，不包含未实现的工具。
@@ -19,11 +19,11 @@
 - **server 参数（单目标工具）**：`opencode_messages` / `opencode_session_info` / `opencode_command` /
   `opencode_shell` / `opencode_git_status` / `opencode_git_diff` / `opencode_read_file` /
   `opencode_find` / `opencode_fork` / `opencode_summarize` / `opencode_init` / `opencode_children` /
-  `opencode_abort` / `opencode_prompt` / `opencode_inbox` / `opencode_share` / `opencode_subagent` 只操作一台 server：只配置一台时可以省略
+  `opencode_abort` / `opencode_prompt` / `opencode_inbox` / `opencode_subagent` 只操作一台 server：只配置一台时可以省略
   `server=`；配置了多台时**必须显式给出**。**未知 id 一律报错并列出已配置的 server**，不再静默回落到
   第一台（与 `opencode_delegate` 的显式选机策略一致）。
 - **server 参数（聚合工具）**：`opencode_sessions` / `opencode_search` / `opencode_agents` /
-  `opencode_models` / `opencode_commands` / `opencode_skills` / `opencode_tools` /
+  `opencode_models` / `opencode_commands` / `opencode_skills` /
   `opencode_references` / `opencode_mcp` / `opencode_progress` / `opencode_board` /
   `opencode_usage` 省略 `server=` 时聚合所有已配置 server；显式给出未知 id 同样报错。
 - **必填参数**：`task` / `session` / `command` / `path` / `query` / `confirm` 等已写进工具 schema 的
@@ -63,7 +63,6 @@
 | `opencode_sessions` | 列出远端会话（server、工作区、标题、最后更新、会话 id；服务端提供时附 model#variant/agent/outcome/cost），可按目录/标题过滤 | `server`、`directory`、`query`、`limit`（默认 50，上限 200）、`archived`、`cursor` | 只读 | `GET /info` + `GET /project` + `GET /session?limit=200` | 服务端用 `canonical` 作工作区、列表为 `{data,cursor}`、目录在 `location.directory`，目录/标题过滤仍在客户端完成；`archived=true` 列归档，`cursor`/`nextCursor` 翻页（需单台 server）。    |
 | `opencode_messages` | 读取某会话的最近消息（text / tool / file 展平；tool 行带入参摘要与输出首行） | `server`、`session`（必填）、`limit`（默认 20，上限 200）、`type`（可选消息类型过滤） | 只读 | `GET /session/{id}/message?order=desc&limit=N`（跟随 `cursor.next` 分页） | `content[]`（无 `parts`），按 `order=desc` 取回后反转为旧→新输出；请求超过一页（服务端默认 50）时自动翻页，最多 20 页/4000 条；`type=` 在服务端过滤，默认隐藏 idle/system 等记账消息。  |
 | `opencode_session_info` | 读取会话元数据、todo 列表与改动文件 diff，用于判断会话做过什么 | `server`、`session`（必填） | 只读 | `GET /session/{id}` + `/diff` + 最近消息（推导 todo） | 无 todo 端点，从最后一次 `todowrite` 工具调用（`state.input.todos`）推导并标注 `[derived from the last todowrite call]`；元数据/cost/tokens/outcome/diff 可用。  |
-| `opencode_share` | 分享会话（生成公开链接）或取消分享 | `server`、`session`（必填）、`action`（`share` 默认 / `unshare`） | 可变（仅改分享状态） | 无端点 | v2 调用返回明确错误（建议改用 OpenCode Web UI），不会静默成功  |
 | `opencode_search` | 按标题搜索会话 | `server`、`query`（必填）、`directory`、`limit`（默认 20，上限 100） | 只读 | `GET /session?search=&limit=&directory=` | 服务端搜索并支持 `directory` 限定。  |
 
 ## 3. 会话管理
@@ -83,7 +82,6 @@
 | `opencode_models` | 列出 LLM provider 与 model id（凭据字段已剔除），用来选 `provider/model#variant` | `server` | 只读 | `GET /provider` + `GET /model` + `GET /model/default` | 凭据不下发；额外汇总默认模型、`variants` 推理档与 `limit` 上下文/输出上限（如 `[ctx 1M, out 384k]`）。  |
 | `opencode_commands` | 列出自定义命令 | `server` | 只读 | `GET /command` | v2 只返回 `name`/`description`（不再有 agent/model/source/subtask）  |
 | `opencode_skills` | 列出远端可见的 Agent Skills（名称、描述、位置，内容省略） | `server` | 只读 | `GET /skill` | v2 位置字段为 `path`，内容不展示  |
-| `opencode_tools` | 列出远端可用工具 id（内置 + MCP/自定义） | `server` | 只读 | 无端点 | v2 输出明确说明端点被移除（不是空列表）  |
 | `opencode_references` | 列出项目 references | `server` | 只读 | `GET /api/reference`（v2 带 `location[directory]=`） | `/api/reference` 是 OpenCode 的路径，与 v2 的 `/api` 前缀不是同一概念。  |
 | `opencode_command` | 在已有会话内执行一个 OpenCode 命令（如 `init`）并返回最终文本 | `server`、`session`（必填）、`command`（必填，不带前导 `/`）、`arguments`、`directory` | 可变 | `POST /session/{id}/command`（`{name,text}`，204 后异步执行） | 需等待该轮结束才返回文本；`directory` 参数不生效（以会话 `location.directory` 为准）。  |
 | `opencode_mcp` | 查看 MCP 服务状态（connected/needs_auth/disabled）；只读，不提供 connect/disconnect/auth | `server` | 只读 | `GET /mcp`（`{location,data}`，`status` 为对象） | v2 从对象中取 `status.status` / `status.error`  |
@@ -112,7 +110,7 @@
 5. **续聊**：`opencode_prompt` 向同一会话继续发消息（默认异步，`wait=true` 等本轮），回复用
    `opencode_messages` 读取；也可以用 `opencode_fork` 从某个分叉点另开分支。
 
-以上流程在 OpenCode 2 上一致，端点与参数见上表；`opencode_share`、`opencode_tools` 不可用，
+以上流程在 OpenCode 2 上一致，端点与参数见上表；
 调用时会得到明确提示；`opencode_find(kind=text)` 与 `opencode_session_info` 的 todo 已通过
 OpenCode 2 原生能力补回（shell grep / `todowrite` 推导）。
 
@@ -126,7 +124,7 @@ OpenCode 2 原生能力补回（shell grep / `todowrite` 推导）。
   以 `files:[{uri,name}]` 发送，`text/*` 内联进提示词的 `text`。
 - `opencode_summarize` / `opencode_init` 的 `model` 可省略（compact 用会话自身模型、init 用
   内置命令）。`opencode_init` 不传 `confirm=true` 会直接拒绝。
-- 无替代的能力（`opencode_share`、`opencode_tools`）一律显式报错，不会退化成空结果；
+- 无替代的 v1 能力（share / tool-ids）在 1.5.0 已从工具面下线；host 路由仍返回明确错误，不会退化成空结果；
   `opencode_find(kind=text)`、`opencode_session_info` 的 todo、消息分页与模型 variants 已用
   OpenCode 2 原生能力补回。
 - 结构化输出、权限卡、多 server 聚合等行为限制见仓库根目录 README 的 Notes 与

@@ -10,6 +10,22 @@
   `requires OpenCode >= 2.4` 提示（含 server id 与版本）；探测失败（错误 URL / 代理 404 / 仍在启动）
   不会被误报成版本过低。`prompt` 的 `delivery` 字段在 <2.4 不保证生效；COMPATIBILITY 表同步。
 
+### Removed
+
+- **`opencode_share` / `opencode_tools` 下线**（#100 H1）：两者在 OpenCode 2 上没有端点、只会返回
+  「不可用」；1.5.0 起从工具面移除（工具数 31 → 29），host 路由保留明确错误。文档/README 同步。
+
+### Changed
+
+- **client 资源可释放**（#100 C3）：模块级 scheduler timer / `visibilitychange` 监听 / 注入的
+  `<style>` 由 `exports.dispose()` 统一清理（HMR / 插件禁用后不再残留计时器）。
+- **骨架去重**（#100 C4）：删除重复的 `insightBarsSkeleton` / `insightActivitySkeleton` 声明。
+- **skills 扫描 abort 语义**（#100 C5）：被新筛选取代的旧扫描不再把 `loading` 置 false，
+  不再出现误导性的「0 skills」空态。
+- README 两版 UI 描述对齐（#100 H3）：overlay / 面板内视图 + 返回/↗；README 计数 31 → 29。
+- TODO §6 记录阻塞/异步分工决策（#100 A5）。
+
+
 ## 1.4.2 (2026-12-01) — [tools/sessions/client] 工具契约、会话收口、看板台账
 
 ### Added

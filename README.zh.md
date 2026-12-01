@@ -108,7 +108,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>看板页 · 设置分区"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>31 × opencode_*"]
+        TOOLS["tools<br/>29 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -164,18 +164,16 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-31 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+29 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
 
-OpenCode 2 移除了少量 v1 端点。两项能力现在返回明确的「not available on OpenCode 2」提示而不
-是空数据，两项通过 v2 原生能力补回，另两项仅 v2 可用：
+OpenCode 2 移除了少量 v1 端点。其中两项（share 链接、tool-id 列表）没有 v2 替代，1.5.0 起从工具面
+下线（host 路由仍返回明确错误）；两项通过 v2 原生能力补回，另两项仅 v2 可用：
 
 | 能力 | OpenCode 2 行为 |
 |---|---|
-| `opencode_share` | **不可用**（没有 share 端点） |
-| `opencode_tools` | **不可用**（没有 tool-ids 端点） |
 | `opencode_find` 的 `kind=text` | **已补回**：无内容搜索端点，改用异步 shell 跑工作区 `grep`（字面子串，最多 100 条） |
 | `opencode_session_info` 的 todo 列表 | **已补回**：移除了 `/session/{id}/todo`，改为从最后一次 `todowrite` 工具调用推导 |
 | `opencode_usage` | **仅 OpenCode 2**：`GET /experimental/session/stats` 聚合会话数/步数/token/成本/工具成功率，并含按模型归因与（宿主路由 `?group=directory`）按目录成本 |
@@ -239,8 +237,7 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   file part；`content[]` text/reasoning/tool part 会归一化）；tool 行带调用入参摘要与输出首行，
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。
 - **会话信息** — 工具 `opencode_session_info`（title/summary/todos/diff、model#variant、agent、
-  parent/fork 来源与时间；无 model 时显示 `(server default)`；todo 从 `todowrite` 推导）与
-  `opencode_share`（share/unshare 链接；OpenCode 2 不可用，工具会明确说明）。
+  parent/fork 来源与时间；无 model 时显示 `(server default)`；todo 从 `todowrite` 推导）。
 - **委派台账** — 每次委派（原生 `opencode-<id>` provider 与 `opencode_subagent`）在本进程留一行：
   server、任务、目录、耗时、结果、失败身份（`errorName`/`errorCode`）、该会话的 tokens/成本与父会话。
   用 `opencode_delegations` 或 `GET /api/opencode-client/delegations` 读（`DELETE` 清空），设置页显示最近 5 条。
@@ -257,8 +254,7 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 - **Agent 目录** — 工具 `opencode_agents` + `GET /api/opencode-client/agents`（primary/subagent，
   native/custom）；委派前可用它挑 agent 名。
 - **目录类** — `opencode_models`（provider/model，凭据已脱敏）、`opencode_commands`、
-  `opencode_skills`、`opencode_tools`（OpenCode 2 不可用；没有 tool-ids 端点）、
-  `opencode_references`。
+  `opencode_skills`、`opencode_references`。
 - **命令执行** — `opencode_command` 在会话内执行远端命令（如 `init`）并返回最终文本。
 
 ### 工作区与 git
@@ -305,7 +301,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 - **插件页** — 「OpenCode Client」分区：服务器/工作区/会话、会话 id、当前工具、查看消息、
   新建会话。
 - **内嵌 OpenCode UI** — 服务器行「打开」按钮在浮层里打开真实 OpenCode Web UI；看板卡片在面板内用
-  iframe 打开该会话，「全屏」和「新标签」作为兜底。嵌入的是完整客户端（流式、工具卡片、diff、
+  面板内视图打开该会话，顶部「← 返回」回到看板、「↗ 新标签」作为兜底（没有 iframe 外壳，
+  视图就是真实的 OpenCode Web UI）。嵌入的是完整客户端（流式、工具卡片、diff、
   权限），无需重实现。
 - **用量与归因（0.7.1 / 0.8.0）** — per-server 卡显示今日 token/成本，看板有「刚完成 · 未查看」分区，
   设置页显示近 7 天按模型/按目录归因（`reconciled` 会标出与 stats 总额不一致）。
@@ -453,7 +450,7 @@ session 运行生命周期（`lib/session-run.js`）：同一套建会话、交�
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：31 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告
@@ -514,7 +511,6 @@ v1→v2 迁移记录保留在 [docs/opencode-v2-migration.zh.md](docs/opencode-v
 - 委派运行期间权限/提问会被应答：SSE 事件立即处理，流不可用时有 15s 轮询兜底。
 - 插件页显示 `live`（SSE 已连接）与当前运行中的会话数。
 - **OpenCode 2 传输**：请求走 `@opencode/client`（`2.4.2`），路径、Basic 认证与响应信封由
-  client 负责；`lib/oc-client.js` 每台 server 缓存一个实例。剩余 v2 缺口（`opencode_share`、
-  `opencode_tools`）返回明确的「not available on OpenCode 2」提示而不是空数据；文本搜索与会话
-  todo 已用 v2 原生能力补回 —— 见[功能](#opencode-2-api-说明)与
+  client 负责；`lib/oc-client.js` 每台 server 缓存一个实例。share / tool-id 工具已在 1.5.0 下线
+  （v2 无端点；host 路由保留明确错误）；文本搜索与会话 todo 已用 v2 原生能力补回 —— 见[功能](#opencode-2-api-说明)与
   [COMPATIBILITY.md](COMPATIBILITY.md)。
