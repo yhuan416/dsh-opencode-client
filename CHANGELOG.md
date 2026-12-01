@@ -11,6 +11,22 @@
   `opencode_search` / `opencode_agents` / `opencode_mcp` / `opencode_progress` 及 catalog 类工具显式给出
   不存在的 id 时返回错误，而不是空结果。
 
+- **无 agent 的表单请求不再静默丢弃**（#98 B2）：HTTP `/delegate` 起的 run 没有 `run.agent`，之前
+  既不能问用户也不上报，form 直接消失。现在凡是问不到人的情况（无 run、无 agent、无提问 UI、
+  form 无可答字段）都保留 pending 并记录到看板「需要你」；`question: reject` 仍会显式 dismiss。
+- **completion 绑定当前 turn**（#98 B4）：`captureTurnBaseline` 读取失败不再退化成 `''`（那会把
+  上一轮的 idle 当成新完成）；失败时在发 prompt 前报错。同一 `(server, session)` 同时只允许一个
+  等待，并发 prompt 的第二个等待直接拒绝。
+- **abort 标记只在确认中断后写入、且只对本轮生效**（#98 B6）：空闲 session 的 `interrupted:false`
+  不再留标记；等待方只接受晚于本次等待开始的标记（abort 后立刻重试不会被旧标记假报）；未消费
+  标记 15s TTL 兜底过期。
+- **agent/model 切换失败直接报错**（#98 B7）：`sendSessionMessage` 不再吞掉 `prepareTurn` 失败。
+- **非法 JSON body 返回 400**（#98 E1）：`readJsonBody` 抛 `status:400`，`withInvalidBody()` 在路由
+  注册层统一映射 `{ok:false,error:"invalid body"}`。
+- **路由取消透传**（#98 E2）：`ocCall` 接受外部 `AbortSignal` 并与超时组合；`/usage`、`/board`
+  透传 `request.signal`，页面关闭后远端扫描立即停止；取消归类 `opencode.aborted`，aborted 的
+  pending 读取不会被当成"端点不支持"，看板「需要你」快照不被清空。
+
 ### Changed
 
 - **必填参数进 schema**（#97）：`task` / `session` / `command` / `path` / `query` / `confirm` 等 20 个
@@ -21,6 +37,13 @@
 
 - 新增 `test/tool-contract.test.js`：30 个工具定义用真实 dsh DSL 编译（host 上可用时）、required
   标注断言、未知/缺省 server 在单机与多机下的行为（且不调用远端）、聚合工具的过滤与未知 id 拒绝。
+
+- `test/v2-surface.test.js` 补：无 agent 表单进 pending、baseline 失败不发 prompt、同 session 并发
+  等待拒绝、abort 标记按 `since` 分轮、切换失败不 prompt。
+- 新增 `test/cancellation.test.js`：`collectStats` / `board.refreshAll` / `collectPending`（global 与
+  per-session 回退）在 abort 后立即停止或上抛；aborted board refresh 保留「需要你」快照；directory
+  归因 abort 后不重试。
+- `test/http.test.js` 补 `readJsonBody` 400、`withInvalidBody` 只改写 `invalid body`（无关 400 原样抛出）。
 
 ## 1.4.1 (2026-12-01) — [delegate] 异步链路补齐，同步入口进入废弃期
 

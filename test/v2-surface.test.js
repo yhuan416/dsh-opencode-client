@@ -12,7 +12,7 @@ import http from 'node:http'
 import { normalizeServers, parseModel, modelLabel } from '../lib/config.js'
 import {
   collectServer, collectSessionRows, readMessages, collectSessionInfo, collectAgents,
-  collectStatus, abortSession, shareSession, resolveAgentId,
+  collectStatus, abortSession, shareSession, resolveAgentId, isAbortMarked, ABORT_MARK_TTL_MS,
 } from '../lib/sessions.js'
 import {
   collectModels, collectCommands, collectSkills, collectReferences, collectMcpStatus,
@@ -21,7 +21,7 @@ import {
 import { gitStatus, gitDiff, readRemoteFile, findFiles, findText, runShell } from '../lib/workspace.js'
 import { forkSession, summarize, sessionChildren, initSession } from '../lib/manage.js'
 import { ensureSession, sendSessionMessage, prepareTurn, modelRef } from '../lib/session-run.js'
-import { buildPrompt, captureTurnBaseline, extractAssistant, v2PromptBody } from '../lib/delegate.js'
+import { buildPrompt, captureTurnBaseline, extractAssistant, v2PromptBody, asyncPrompt } from '../lib/delegate.js'
 import { createInteractions, questionPolicyOf } from '../lib/interactions.js'
 
 const SESSION = {
@@ -220,6 +220,10 @@ function handle(entry, response) {
   if (path === '/api/shell/sh_grep/output') return json(response, 200, { location: { directory: '/work' }, data: { output: 'src/a.js:3: needle here\nsrc/b.js:9: needle too\n', cursor: 20, size: 20, truncated: false } })
   if (path === '/api/shell/sh_1') return json(response, 200, { location: { directory: '/work' }, data: { id: 'sh_1', status: 'exited', exit: 0 } })
   if (path === '/api/shell/sh_1/output') return json(response, 200, { location: { directory: '/work' }, data: { output: 'hi\nexit 0\n', cursor: 9, size: 9, truncated: false } })
+  // Baseline read failure: completion must not fall back to "the first idle".
+  if (path === '/api/session/ses_nobase/message') return json(response, 500, { message: 'message list unavailable' })
+  // Agent/model switch failure: the prompt must not run with stale config.
+  if (path === '/api/session/ses_switch/model') return json(response, 500, { message: 'switch failed' })
   return json(response, 404, { message: 'not found: ' + path })
 }
 
@@ -739,4 +743,112 @@ test('v2 detail: a non-zero exit is reported even when the shell exited', async 
   } finally {
     await fake.close()
   }
+})
+
+function wait(ms) {
+  return new Promise(function (resolve) { setTimeout(resolve, ms) })
+}
+
+test('v2 interactions: a form on a run without a dsh agent stays pending and is surfaced', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    const pending = []
+    const interactions = createInteractions({
+      permissionMode: 'ask',
+      questionPolicy: 'ignore',
+      // HTTP /delegate runs have no `run.agent`, so the host cannot ask a human.
+      activeRuns: new Map(),
+      markPending: function (target, sessionId, entry) { pending.push({ server: target.id, sessionId: sessionId, entry: entry }) },
+      getUserQuestions: function () { return { ask: function () { throw new Error('must not ask') } } },
+      getApproval: function () { return undefined },
+    })
+    interactions.handleQuestion(server, { sessionId: 'ses_1' }, {
+      form: { id: 'frm_1', sessionID: 'ses_1', fields: [{ key: 'q0', title: 'Color', description: 'Favorite color?', type: 'string' }] },
+    })
+    await wait(80)
+    assert.equal(pending.length, 1, 'the pending form is reported to the board')
+    assert.equal(pending[0].entry.kind, 'form')
+    assert.equal(pending[0].entry.requestId, 'frm_1')
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/form') >= 0 }).length, 0, 'nothing was answered or cancelled on the user\'s behalf')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('v2 completion: a failed baseline read rejects instead of settling on the old idle', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    await assert.rejects(asyncPrompt(server, 'ses_nobase', { text: 'x' }), function (error) {
+      return /request failed|HTTP 500|unavailable/.test(String(error !== null && error.message !== undefined ? error.message : error))
+    })
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_nobase/prompt') >= 0 }).length, 0, 'the prompt is not sent without a trustworthy baseline')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('v2 completion: a second wait on the same session is rejected while the first is pending', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    const controller = new AbortController()
+    const first = asyncPrompt(server, 'ses_1', { text: 'x' }, '/work', controller.signal, function () { return function () {} })
+    first.catch(function () {})
+    await wait(120)
+    await assert.rejects(asyncPrompt(server, 'ses_1', { text: 'y' }), /another turn is already being awaited on session ses_1/)
+    controller.abort()
+    await assert.rejects(first)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('v2 sessions: only a confirmed interrupt marks the session, and marks expire', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    assert.equal(await abortSession(server, 'ses_idle'), false)
+    assert.equal(isAbortMarked(server, 'ses_idle'), false, 'an idle interrupt must not poison the next prompt')
+    assert.equal(await abortSession(server, 'ses_1'), true)
+    assert.equal(isAbortMarked(server, 'ses_1'), true)
+    server.abortedAt.set('ses_1', Date.now() - ABORT_MARK_TTL_MS - 1)
+    assert.equal(isAbortMarked(server, 'ses_1'), false, 'an unconsumed mark expires')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('v2 sessions: a failed agent/model switch rejects instead of prompting with stale config', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    await assert.rejects(
+      sendSessionMessage(server, 'ses_switch', { text: 'x' }, { model: { providerID: 'p', modelID: 'm1' } }),
+      function (error) { return /request failed|HTTP 500/.test(String(error !== null && error.message !== undefined ? error.message : error)) },
+    )
+    assert.equal(fake.requests.filter(function (entry) { return entry.url.indexOf('/ses_switch/prompt') >= 0 }).length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('v2 sessions: abort marks are scoped to the wait that started after them', function () {
+  const now = Date.now()
+  const server = { id: 'mark', abortedSessions: new Set(['ses_old']), abortedAt: new Map([['ses_old', now - 100]]) }
+  // A mark written before this wait belongs to the previous turn: ignored and cleared.
+  assert.equal(isAbortMarked(server, 'ses_old', now), false)
+  assert.equal(server.abortedSessions.has('ses_old'), false)
+
+  // A mark written while this wait runs settles it (`at === since` still counts).
+  server.abortedSessions.add('ses_now')
+  server.abortedAt.set('ses_now', now)
+  assert.equal(isAbortMarked(server, 'ses_now', now), true)
+
+  // Unconsumed marks expire.
+  server.abortedSessions.add('ses_stale')
+  server.abortedAt.set('ses_stale', now - ABORT_MARK_TTL_MS - 1)
+  assert.equal(isAbortMarked(server, 'ses_stale'), false)
+  assert.equal(server.abortedSessions.has('ses_stale'), false)
 })
