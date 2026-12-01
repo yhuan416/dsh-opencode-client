@@ -234,6 +234,12 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   finish 与失败/中止保持未读；`autoSeenDelegations: false` 两条路径都关；`opencode-auto` 自动继承；
   `markViewed`/`onObserved` 选项避免同 turn 重复写入并透传水位），台账「委派」chip 不变。
   无 defer 项。见 CHANGELOG `2.1.2`
+- 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
+  后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
+  `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地
+  `observation.markSeen` 改水位语义（行已前进到更新 idle 时不清，`/seen` 路由同样传水位）；
+  冻结后的失败事件/assistant 读取也都绑定选中水位。无工具/路由/配置形状变化，已知取舍两条记录在
+  §8（未实现）。逐条改法与测试见 CHANGELOG `2.2.1`
 
 ## 8. 修复清单（2026-11-30 master review，按严重度）
 
@@ -244,15 +250,35 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 `/probe` 假成功、provider `error` 无 diagnostic、`dsh-tools` 解析失败无告警；
 **2.1.0（SDK Phase 2）** 把 SSE wire、`/probe` 二次 `/info`、per-session pending 回退收进
 `@opencode/client`（见 §6），并保留/替代了原有的帧上限、健康语义与全部 sse/board 测试。
-以下为 review 清单索引：P3 由 **2.1.1** 全部修复（见 §7 与 CHANGELOG）；更早的 P1/P2 已在 1.3.x–1.4.x 修掉。
+以下为 review 清单索引：P3 由 **2.1.1** 修复（见 §7 与 CHANGELOG），2.1.2 审查遗留的 non-blocking
+项由 **2.2.1** 修复；更早的 P1/P2 已在 1.3.x–1.4.x 修掉。
 
 
 ### P3
 
-- [ ] **`Session.view` 水位冻结/白名单收尾（2.1.2 审查 non-blocking）**：① `pollV2` 首次捕获
+- [x] **`Session.view` 水位冻结/白名单收尾（2.1.2 审查 non-blocking）**：① `pollV2` 首次捕获
       `observedAt` 后应冻结（后续 poll 不再覆盖）；② 同步负向补 `finish==='error'` 用例；③ `safety`
       与 `content-filter` 同为被拦截 finish，`stopReasonFor`/同步过滤应收 `safety`（建议白名单化）；
       ④ 本地 `observation.markSeen` 是 session 级 `sawFinish`、非水位语义，异步 settle 在锁释放后调用，
       极端情况下会清掉更新一轮的本地未读（远端 marker 仍安全）。
+      （2.2.1 / 2026-12-02 已修复：水位选中即冻结并停掉后续 poll；finish 改白名单
+      `stop`/`tool-calls` 并收 `safety`；同步 `finish()` 复用同一白名单；本地 `markSeen` 改为
+      水位语义——`observation.markSeen(serverId, sessionId, idleWatermark)` 仅在该行
+      `idleAt <= 水位`（未前进）时清，锁释放后新轮不会被旧 marker 清掉，无水位则完全跳过；
+      冻结后的后续失败事件按水位忽略、assistant 读取按选中水位过滤；`POST /seen` 路由也把
+      请求体/行上的 `idle` 传给本地 `markSeen`（点旧行不会清新轮）。逐条改法与新增用例见
+      CHANGELOG `## 2.2.1`，无 defer 项；3 条已知取舍记录于下方、未实现。）
+- [ ] **（已知取舍，暂不实现，2.2.1 记录）`readLastAssistant` 的 `notAfter` 有界时，缺
+      `time.created` 的消息按 fail-closed 跳过**：无法证明属于冻结轮次时宁可丢，异常数据下可能把
+      可见答案判成缺失（→ error，不标已读）；无 `notAfter` 的旧调用保持原行为。彻底修复需要上游
+      按消息 id/turn 关联或服务端提供 `before` 过滤。
+- [ ] **（已知取舍，暂不实现，2.2.1 记录）显式 `finish` 不在 canonical 枚举时仍落 `error`**：
+      白名单只认 `stop`/`tool-calls`，`rawFinish` 别名归一化只在 `finish` 缺失时生效；v1/未来
+      adapter 若把 `end_turn`/`tool_calls` 等直接写进显式 `finish` 会被判失败，将来可让显式值
+      也走同一别名表（或扩充 canonical 枚举）。
+- [ ] **（已知取舍，暂不实现，2.2.1 记录）本地 `markSeen` 只看 `idleAt` 的窄窗口**：
+      `run.finished` 先置 `sawFinish`、listing 还没把 `idleAt` 推进到新轮时，旧水位标记仍可能清掉
+      新轮的本地未读（远端 marker 单调、安全，下一次 listing 会恢复；session 级 registry 的固有
+      边界）。彻底修复需要把本地 finish 也绑定远端 idle 水位（事件不带 turn/id 时做不到）。
 
 （2.1.1 / 2026-12-01 已全部修复，11 条逐条改法与测试见 CHANGELOG `## 2.1.1`，无 defer 项。）

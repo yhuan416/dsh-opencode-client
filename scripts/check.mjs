@@ -419,9 +419,13 @@ assert.equal(reply.status, 200)
 assert.equal(reply.headers.get('content-type'), 'application/json; charset=utf-8')
 assert.deepEqual(await reply.json(), { ok: true })
 
-assert.deepEqual(extractAssistant({ info: { role: 'assistant' }, parts: [{ type: 'text', text: 'ok' }] }), { text: 'ok', structured: undefined, finish: undefined, error: undefined })
+assert.deepEqual(extractAssistant({ info: { role: 'assistant' }, parts: [{ type: 'text', text: 'ok' }] }), { text: 'ok', structured: undefined, finish: undefined, rawFinish: undefined, error: undefined })
+assert.equal(extractAssistant({ type: 'assistant', rawFinish: 'end_turn', content: [] }).finish, 'stop')
 assert.equal(stopReasonFor({ finish: 'length' }, false), 'max-tokens')
 assert.equal(stopReasonFor({ finish: 'content-filter' }, false), 'refusal')
+assert.equal(stopReasonFor({ finish: 'safety' }, false), 'refusal')
+assert.equal(stopReasonFor({ finish: 'unknown' }, false), 'error')
+assert.equal(stopReasonFor({ rawFinish: 'end_turn' }, false), 'completed')
 assert.equal(stopReasonFor({ finish: 'stop' }, true), 'aborted')
 
 for (const fn of [collectModels, collectCommands, collectSkills, collectToolIds, collectReferences, runCommand, collectSessionSearch, collectMcpStatus, runShell, gitStatus, gitDiff, readRemoteFile, findFiles, findText, forkSession, summarize, initSession, sessionChildren, abortSession]) {

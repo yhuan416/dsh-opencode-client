@@ -1,3 +1,102 @@
+## 2.2.1 (unreleased) — [fix] `Session.view` 自动已读收尾
+
+2.1.2「完成后自动已读」的 4 条 non-blocking 审查项收尾：读标记的水位只能来自被 dsh 消费的那次
+idle、被拦截/未知 finish 不再算 completed、同步负向用例补齐、本地卡片与远端 marker 口径一致。
+同批处理 PR #132 审查（deepseek-1017）：文档对齐白名单语义、`rawFinish` 归一化、
+`assistant unreadable` 归因、冻结选中后仍检查 deadline、水位判据抽公共 helper；
+grok-4.7 审查：本地 `markSeen` 改水位语义、冻结后失败事件不再误结算、assistant 读取绑定
+水位、冻结用例去墙钟化；deepseek-1017 r2：`/seen` 路由接入水位语义、冻结选中后直接 arm
+deadline、补正向失败事件用例并记录已知取舍（TODO §8）；grok-4.7 r2：正向失败用例把水位放到
+`waitStartedAt` 之后（防止被 `staleCompletion` 吞掉）、`notAfter` 下无 `time.created` 的
+assistant 改 fail-closed 跳过。
+无工具 / 路由 / 配置形状变化。
+
+### Fixed
+
+- **`observedAt` 冻结（`lib/delegate.js`）**：`waitAssistant.pollV2` 首次看到新的 idle message 时
+  先记下 `selectedIdleId` 与本轮水位（idle 的 `time.created`），并**停掉后续 poll**；在
+  `readLastAssistant` 尚未返回的窗口里到达的完成事件不再启动第二次轮询，避免读到更晚一轮的 idle
+  把水位覆盖成 dsh 没消费过的 turn（极端时还会用更晚一轮的 outcome 结算）。补「首次选中后二次
+  completion 事件不覆盖水位」用例：假 server 第二次 idle 读返回更新的水位，断言只读一次 idle、
+  只读一次 assistant、`onObserved` 与 `POST /view` body 都还是第一次选中的水位。
+  （2.1.2 审查 ①）
+- **`safety` 与「被拦截」finish 白名单（`lib/delegate.js`、`lib/provider.js`）**：`finish` 改为
+  白名单，只有 `stop` / `tool-calls` 算正常完成；`stopReasonFor` 把 `safety` 与 `content-filter`
+  一样映射成 `refusal`，对 `unknown` / 缺失 finish 及远端 `error` 一律非 `completed`（未知 finish
+  归 `error`，诊断里带 `finish=…`）。同步 `waitAssistant.finish()` 复用同一白名单
+  （`isCompletedOutcome`），不再用「排除 length/content-filter/error」的黑名单，被拦截轮次不会
+  再把会话标成已读。补 `safety` 的异步/同步用例与 `unknown` finish 用例。（2.1.2 审查 ③）
+- **本地 `observation.markSeen` 带水位语义（`lib/provider.js`、`lib/observation.js`）**：
+  `settle()` 只在 `observedCompletionAt` 为有限正数（与 `markSessionSeen` 的
+  `skipped: 'unobserved'` 同一判据）时本地 `markSeen`，并把该水位一起传给
+  `observation.markSeen(serverId, sessionId, idleWatermark)`——本地行若已观察到更新的
+  `idleAt > watermark`（锁释放后新一轮已落盘），则跳过本地清除，避免把新轮的本地未读清掉
+  （远端 marker 单调、同样不会前进）；无水位仍完全跳过（交给远端 marker / 轮询）。`/seen`
+  路由不带水位调用时保持原 session 级清除语义。补「有水位清 / 陈旧水位不清 / 无水位不清」用例。
+  （2.1.2 审查 ④ + grok review ①）
+- **同步负向补 `finish === 'error'`**（`test/provider.test.js`）：同步等待的异常 finish 用例从
+  `length` / `content-filter` 扩展到 `error`，并与 `safety` 一起断言 0 次 `view`。
+  （2.1.2 审查 ②）
+- **白名单先按 `rawFinish` 归一化（`lib/delegate.js`、`lib/provider.js`）**：2.4.2 的
+  `assistant.finish` 可选、`rawFinish` 保留 adapter 的原始原因，`finish` 缺失时先映射
+  （`end_turn`/`stop_sequence`/`eos`→`stop`、`tool_use`/`tool_call`/`function_call`→`tool-calls`、
+  `max_tokens`→`length`、`safety`/`recitation`→`content-filter`），无法识别的 raw 才按 unknown
+  处理；显式 `finish` 优先。避免真实 adapter 的成功轮被误判成失败。（#132 review ③）
+- **`readLastAssistant` 失败不再被说成「远端轮次异常」**：读取 assistant 的传输/解析失败现在以
+  合成 `finish: 'unreadable'` + `unreadable: true` 收尾，`turnDiagnostic` 输出
+  `opencode: assistant unreadable: …`（不再出现 `finish=undefined` / "remote turn ended"）；
+  与真实的 `finish=unknown` 明确区分，且不写 read marker。同步/异步各补用例。（#132 review ②）
+- **冻结选中后仍检查 deadline / signal**：选中 idle 后 `poll()` 永久短路，`readLastAssistant`
+  的 settle 路径补一次超时/中止判断——assistant 读取挂住时按 `timeout` 收尾，而不是拖到
+  `ocCall` 的 15 s 传输上限；补「慢 assistant 读超过 timeoutMs → reject timeout」用例。
+  （#132 review ④）
+- **同步负向补 `stopReason` 断言 + `tool-calls` 正例**：同步负向循环用与 provider 相同的
+  `stopReasonFor` 断言 `length→max-tokens` / `content-filter|safety→refusal` /
+  `error|unknown→error`；新增 `tool-calls` 同步已读正例、`readLastIdle` 在飞时来完成事件的用例、
+  `unreadable` 与 `unknown` 的区分用例。（#132 review ⑤）
+- **水位判据抽公共 helper**：`lib/sessions.js` 新增 `isValidIdleWatermark`，`markSessionViewed` /
+  `markSessionSeen` 与 `provider.settle()` 的本地 `markSeen` 门槛共用，避免「本地清卡片 vs 远端
+  marker」判断漂移。（#132 review ⑤）
+- **文档同步白名单语义**（`docs/subagent-seam.md` §3.2、`README.md` / `README.zh.md`、
+  `COMPATIBILITY.md`、`docs/TOOLS.zh.md`）：正常完成只认 `stop` / `tool-calls`，
+  `safety` / `content-filter`→`refusal`，`unknown` / 缺失→`error`（不标已读）；补 `rawFinish`
+  归一化与 `assistant unreadable` 的说明。（#132 review ① / grok review ⑤）
+- **选中 idle 后的失败事件不再误结算**（`lib/delegate.js`）：idle 冻结后，
+  `subscribeIdle` 的 `failed/error/interrupted/aborted` 分支先判断事件 `created` 是否不晚于选中
+  idle 的水位——晚于（或无法证明）就是后续 turn 的失败事件，忽略并交给已冻结的
+  `readLastAssistant` 正常收尾，不再把 dsh 已消费的成功轮 reject。（grok review ②）
+- **assistant 读取绑定冻结水位**（`lib/delegate.js`）：`readLastAssistant` 按 `notAfter=选中
+  idle 水位` 过滤消息（OpenCode 2 的 assistant `time.created` 在该轮 idle 之前，后续轮必然更晚），
+  避免请求在更晚一轮落盘后才被处理时把后一轮正文当成本轮答案；有界时**无 `time.created` 的消息
+  按 fail-closed 跳过**（无法证明属于冻结轮次，与完成事件「宁可丢」同向），无 `notAfter` 的旧调用
+  保持原行为；异常数据下可能把可见答案判成缺失（→ error，不标已读），记录在 TODO §8。
+  （grok review ③ + grok r2 ②）
+- **冻结回归用例去墙钟化**（`test/completion.test.js`）：第二次完成事件改为在「assistant 请求
+  到达」（此时选中必然已冻结）时触发、`readLastIdle` 在飞用例也在 idle 请求到达时触发，不再依赖
+  `setTimeout` 调度顺序；另补「后续失败事件被忽略」「assistant 读取绑定水位」两条用例。
+  （grok review ④）
+- **`isCompletedOutcome` 注释精确化**（`lib/delegate.js`）：已读判定与 `stopReasonFor` 在
+  「是否 completed」上一致，但被拦截 finish 同时带 `error` 时标签可能不同（`refusal` /
+  `max-tokens` 优先），不再写成「error 优先」。（grok review ⑥）
+- **`/seen` 路由接入水位语义**（`lib/routes.js`）：`POST /seen` 已解析出请求体或行上的 `idle`，
+  现在把它一并传给本地 `observation.markSeen(server.id, session, idle)`——用户点旧行（`idle`
+  落后于行当前 `idleAt`）时只清到该水位，不会把已落盘的新一轮本地未读清掉；无 `idle` 的调用
+  （未知 session）此前已 400。补「旧行水位点击不清新轮」路由用例。（deepseek r2 ①）
+- **冻结选中后直接 arm deadline**（`lib/delegate.js`）：选中 idle 后除了轮询冻结，还立刻按
+  `deadline - now` 设定定时器直接 `finish(timeout)`（`finish` 幂等、读取返回后结果被丢弃），
+  assistant 读取永不返回时也能按调用方 `timeoutMs` 收尾，而不是拖到 `ocCall` 的 15 s 传输上限；
+  补「读取永不返回 → 按时 timeout」用例。（deepseek r2 ②）
+- **补正向失败事件用例**（`test/completion.test.js`）：assistant 读取进行中触发
+  `failed`/`interrupted` 且 `created = 选中水位 - 1`，断言 `/remote session failed/` / `/aborted/`
+  reject——与「晚于水位被忽略」用例互为反方向，防止 guard 方向改反只测一侧。水位在
+  `subscribeIdle`（`waitStartedAt` 之后）捕获并断言 `watermark > waitStartedAt`，避免事件先被
+  `staleCompletion` 吞掉、用例假绿。（deepseek r2 ③ + grok r2 ①）
+- **记录已知取舍**（TODO §8 P3，未实现）：`notAfter` 有界时缺 `time.created` 的 assistant 按
+  fail-closed 跳过（无界保持旧行为，异常数据下答案可能判成缺失）；显式 `finish` 不在 canonical
+  枚举时仍落 `error`（`rawFinish` 别名只在 `finish` 缺失时生效，将来可让显式值也走别名表）；
+  本地 `markSeen` 只看 `idleAt` 的窄窗口（`run.finished` 先到、listing 未推进时旧水位仍可能清
+  新轮本地未读；远端安全，下次 listing 恢复）。（deepseek r2 ④ + grok r2 ②③）
+
 ## 2.2.0 (2026-12-01) — [delegate] 薄接入：只读上下文占用 + prompt 返回 inbox id
 
 2.2.0 只做两项「薄接入」（只读 / 元数据），不接管远端会话内部：`opencode_session_context`

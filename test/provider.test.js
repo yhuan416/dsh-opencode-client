@@ -24,22 +24,47 @@ test('extractAssistant keeps finish and error from v1 and v2 messages', function
   const v1 = extractAssistant({ info: { role: 'assistant', finish: 'content-filter' }, parts: [{ type: 'text', text: 'no' }] })
   assert.equal(v1.finish, 'content-filter')
 
+  // OpenCode 2.4.2 marks `finish` optional but exposes the adapter's raw reason:
+  // a successful adapter turn must be normalized instead of read as "unknown".
+  const rawText = extractAssistant({ type: 'assistant', rawFinish: 'end_turn', content: [{ type: 'text', text: 'ok' }] })
+  assert.equal(rawText.finish, 'stop')
+  assert.equal(rawText.rawFinish, 'end_turn')
+  const rawTool = extractAssistant({ type: 'assistant', rawFinish: 'tool_use', content: [] })
+  assert.equal(rawTool.finish, 'tool-calls')
+  const rawUnknown = extractAssistant({ type: 'assistant', rawFinish: 'something-new', content: [] })
+  assert.equal(rawUnknown.finish, undefined, 'an unrecognized raw finish stays unknown (never success)')
+
   const empty = extractAssistant(undefined)
-  assert.deepEqual(empty, { text: '', structured: undefined, finish: undefined, error: undefined })
+  assert.deepEqual(empty, { text: '', structured: undefined, finish: undefined, rawFinish: undefined, error: undefined })
 })
 
 test('stopReasonFor maps OpenCode finish reasons onto dsh stop reasons', function () {
+  // `completed` is a whitelist: only explicit normal finishes count.
   assert.equal(stopReasonFor({ finish: 'stop' }, false), 'completed')
   assert.equal(stopReasonFor({ finish: 'tool-calls' }, false), 'completed')
   assert.equal(stopReasonFor({ finish: 'length' }, false), 'max-tokens')
   assert.equal(stopReasonFor({ finish: 'content-filter' }, false), 'refusal')
+  // `safety` is the same intercepted outcome as `content-filter` (the board
+  // already labels both as 被拦截); it must not settle as completed either.
+  assert.equal(stopReasonFor({ finish: 'safety' }, false), 'refusal')
   assert.equal(stopReasonFor({ finish: 'error' }, false), 'error')
-  assert.equal(stopReasonFor({ finish: 'unknown' }, false), 'completed')
-  assert.equal(stopReasonFor({}, false), 'completed')
+  // Unknown / missing finish is not proof of a normal completion.
+  assert.equal(stopReasonFor({ finish: 'unknown' }, false), 'error')
+  assert.equal(stopReasonFor({}, false), 'error')
   assert.equal(stopReasonFor({ error: { message: 'failed' } }, false), 'error')
+  // A remote error wins over a whitelisted finish.
+  assert.equal(stopReasonFor({ finish: 'stop', error: { message: 'failed' } }, false), 'error')
   // Cancellation wins over any finish reason the remote reported.
   assert.equal(stopReasonFor({ finish: 'length' }, true), 'aborted')
-  assert.equal(stopReasonFor(undefined, false), 'completed')
+  assert.equal(stopReasonFor(undefined, false), 'error')
+  // Missing `finish` is normalized from the adapter's `rawFinish` first.
+  assert.equal(stopReasonFor({ rawFinish: 'end_turn' }, false), 'completed')
+  assert.equal(stopReasonFor({ rawFinish: 'tool_use' }, false), 'completed')
+  assert.equal(stopReasonFor({ rawFinish: 'max_tokens' }, false), 'max-tokens')
+  assert.equal(stopReasonFor({ rawFinish: 'safety' }, false), 'refusal')
+  assert.equal(stopReasonFor({ rawFinish: 'something-new' }, false), 'error')
+  // An explicit finish always wins over rawFinish.
+  assert.equal(stopReasonFor({ finish: 'unknown', rawFinish: 'end_turn' }, false), 'error')
 })
 
 test('sessionOutputBlocks appends one provenance line with the web link', function () {
@@ -113,8 +138,16 @@ test('turnDiagnostic keeps the remote error identity for an errored turn', funct
   assert.match(turnDiagnostic({ finish: 'error' }, 'error'), /finish=error/)
   assert.match(turnDiagnostic({ finish: 'length' }, 'max-tokens'), /finish=length/)
   assert.match(turnDiagnostic({ finish: 'content-filter' }, 'refusal'), /finish=content-filter/)
+  assert.match(turnDiagnostic({ finish: 'unknown' }, 'error'), /finish=unknown/)
   assert.equal(turnDiagnostic({ finish: 'stop' }, 'completed'), undefined)
   assert.equal(turnDiagnostic({ finish: 'error', error: { message: 'x'.repeat(9000) } }, 'error').length <= 4096, true, 'the diagnostic is bounded')
+  // A failed assistant read is a local problem with its own wording; it must not
+  // be reported as "the remote turn ended with finish=unreadable".
+  const unreadable = turnDiagnostic({ finish: 'unreadable', unreadable: true, error: { name: 'AssistantUnreadable', message: 'HTTP 500 while reading messages' } }, 'error')
+  assert.match(unreadable, /^opencode: assistant unreadable: HTTP 500 while reading messages/)
+  assert.doesNotMatch(unreadable, /remote turn ended/)
+  // A missing finish still reports the raw adapter reason when there is one.
+  assert.match(turnDiagnostic({ rawFinish: 'something-new' }, 'error'), /finish=raw:something-new/)
 })
 
 function startFakeServer(handler) {
@@ -308,8 +341,15 @@ async function startAutoSeenServer(options) {
         if (opts.omitIdleMessageTime !== true) idle.time = { created: SEEN_IDLE }
         return jsonReply(response, { data: [idle] })
       }
-      const finish = typeof opts.finish === 'string' ? opts.finish : 'stop'
-      return jsonReply(response, { data: [{ type: 'assistant', finish: finish, content: [{ type: 'text', text: 'done' }] }] })
+      // A turn whose assistant message cannot be fetched (transport/parse
+      // failure): used to prove the wait reports "unreadable", not a remote failure.
+      if (opts.assistantFails === true) return jsonReply(response, { _tag: 'UnknownError', message: 'assistant list failed' }, 500)
+      // `time.created` before the idle watermark: the bounded assistant read needs
+      // a provable turn membership (see `readLastAssistantMessage`).
+      const assistant = { type: 'assistant', content: [{ type: 'text', text: 'done' }], time: { created: SEEN_IDLE - 1000 } }
+      if (opts.omitFinish === true) assistant.rawFinish = typeof opts.rawFinish === 'string' ? opts.rawFinish : 'end_turn'
+      else assistant.finish = typeof opts.finish === 'string' ? opts.finish : 'stop'
+      return jsonReply(response, { data: [assistant] })
     }
     if (request.method === 'POST' && request.path === prefix + '/view') {
       if (opts.viewFails === true) return jsonReply(response, { _tag: 'UnknownError', message: 'view unavailable' }, 500)
@@ -445,6 +485,70 @@ test('an aborted async delegation stays unread', async function () {
   }
 })
 
+test('an intercepted (safety / content-filter) async delegation stays unread', async function () {
+  // `safety` and `content-filter` are both intercepted outputs: the board labels
+  // them 被拦截, so `stopReasonFor` maps them to `refusal` and the run must stay
+  // in the unread section instead of being silently marked as read.
+  for (const finish of ['safety', 'content-filter']) {
+    const fixture = await startAutoSeenFixture({ finish: finish })
+    try {
+      const result = await settleAutoSeenRun(fixture)
+      assert.equal(result.stopReason, 'refusal', finish + ' maps to refusal')
+      assert.match(String(result.diagnostic), new RegExp('finish=' + finish))
+      assert.equal(await viewAppears(fixture), false, finish + ' must stay unread')
+    } finally {
+      await fixture.close()
+    }
+  }
+})
+
+test('an unknown finish is not treated as a completed async delegation', async function () {
+  // The whitelist means an unknown finish is an explicit non-success: the
+  // parent gets an `error` (with the finish in the diagnostic), not "completed".
+  const fixture = await startAutoSeenFixture({ finish: 'unknown' })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'error')
+    assert.match(String(result.diagnostic), /finish=unknown/)
+    assert.equal(await viewAppears(fixture), false, 'an unknown finish stays unread')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('an adapter success reported only via rawFinish is completed and marked read', async function () {
+  // OpenCode 2.4.2 marks the canonical `finish` optional while carrying the
+  // adapter's own reason in `rawFinish`; a real `end_turn` success must not be
+  // mistaken for an unknown/abnormal end.
+  const fixture = await startAutoSeenFixture({ omitFinish: true, rawFinish: 'end_turn' })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(result.diagnostic, undefined)
+    assert.equal(await viewAppears(fixture, 5000), true, 'a rawFinish-normalized success is marked read')
+    assert.deepEqual(JSON.parse(viewsOf(fixture)[0].body), { idle: SEEN_IDLE })
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('an unreadable assistant is reported as unreadable, not as a remote failure', async function () {
+  // The turn settled but fetching its assistant message failed (transport/500):
+  // that is a local read failure, so the parent gets a distinct diagnostic
+  // instead of "the remote turn ended with finish=undefined".
+  const fixture = await startAutoSeenFixture({ assistantFails: true })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'error')
+    assert.match(String(result.diagnostic), /^opencode: assistant unreadable: /)
+    assert.doesNotMatch(String(result.diagnostic), /remote turn ended|finish=undefined/)
+    assert.equal(fixture.ledger.list().rows[0].status, 'failed')
+    assert.equal(await viewAppears(fixture), false, 'an unreadable answer is not marked read')
+  } finally {
+    await fixture.close()
+  }
+})
+
 test('autoSeenDelegations: false keeps a completed delegation unread', async function () {
   const fixture = await startAutoSeenFixture({ serverConfig: { autoSeenDelegations: false } })
   try {
@@ -529,12 +633,32 @@ test('the marker pushes the observed watermark, never a newer session idle', asy
 
 test('a completed run clears the local observation row too', async function () {
   const seen = []
-  const observation = { markSeen: function (serverId, sessionId) { seen.push([serverId, sessionId]) } }
+  const observation = { markSeen: function (serverId, sessionId, idle) { seen.push([serverId, sessionId, idle]) } }
   const fixture = await startAutoSeenFixture({ observation: observation })
   try {
     const result = await settleAutoSeenRun(fixture)
     assert.equal(result.stopReason, 'completed')
-    assert.deepEqual(seen, [['auto', fixture.sessionId]], 'the local half drops the unread card without waiting for a listing')
+    assert.deepEqual(seen, [['auto', fixture.sessionId, SEEN_IDLE]], 'the local half gets the same idle watermark as the remote marker (so a newer turn is not cleared)')
+  } finally {
+    await fixture.close()
+  }
+})
+
+test('a completed run without an observed watermark keeps the local observation row', async function () {
+  // The local card and the remote marker must agree: `markSessionSeen` skips as
+  // `unobserved` when the wait captured no idle watermark, so hiding the local
+  // card immediately would make it reappear on the next listing. Leave the row
+  // to the remote marker / polling instead.
+  const seen = []
+  const observation = { markSeen: function (serverId, sessionId) { seen.push([serverId, sessionId]) } }
+  const fixture = await startAutoSeenFixture({ omitIdleMessageTime: true, observation: observation })
+  try {
+    const result = await settleAutoSeenRun(fixture)
+    assert.equal(result.stopReason, 'completed')
+    assert.equal(await viewAppears(fixture), false, 'no marker without an observed watermark')
+    // Also give a (wrongly) asynchronous local clear a bounded chance to fire.
+    await new Promise(function (resolve) { setTimeout(resolve, 100) })
+    assert.deepEqual(seen, [], 'no watermark means no remote marker and no local clear')
   } finally {
     await fixture.close()
   }
@@ -621,15 +745,41 @@ test('autoSeenDelegations: false also disables the synchronous wait marker', asy
   }
 })
 
-test('a max-tokens / refusal synchronous wait keeps the session unread', async function () {
-  // `stopReasonFor` maps `length` → max-tokens and `content-filter` → refusal;
-  // both are abnormal endings, so the shared finish hook must stay consistent
-  // with the async provider and leave the unread dot in place.
-  for (const finish of ['length', 'content-filter']) {
+test('a tool-calls synchronous wait is a normal completion and marks the session read', async function () {
+  // `tool-calls` is the other whitelisted finish (the model ended its turn to
+  // call tools); the sync hook must mark it read just like `stop`.
+  const base = await startAutoSeenServer({ finish: 'tool-calls' })
+  try {
+    const outcome = await runSyncTurn(base)
+    assert.equal(outcome.finish, 'tool-calls')
+    assert.equal(stopReasonFor(outcome, false), 'completed')
+    assert.equal(await viewAppears(base, 5000), true, 'tool-calls is a normal completion')
+    assert.deepEqual(JSON.parse(viewsOf(base)[0].body), { idle: SEEN_IDLE })
+  } finally {
+    await base.close()
+  }
+})
+
+test('a max-tokens / refusal / errored / intercepted / unknown synchronous wait keeps the session unread', async function () {
+  // `finish` is whitelisted: only `stop`/`tool-calls` are a completion. `length`
+  // (max-tokens), `content-filter` and `safety` (intercepted), a bare `error`
+  // ending and `unknown` are abnormal, so the shared finish hook must leave the
+  // unread dot in place — same rule as the async provider's `stopReasonFor`,
+  // asserted here on the same outcome object to prove the two paths agree.
+  const expectedStopReason = {
+    length: 'max-tokens',
+    'content-filter': 'refusal',
+    safety: 'refusal',
+    error: 'error',
+    unknown: 'error',
+  }
+  for (const finish of Object.keys(expectedStopReason)) {
     const base = await startAutoSeenServer({ finish: finish })
     try {
       const outcome = await runSyncTurn(base)
       assert.equal(outcome.finish, finish)
+      assert.equal(stopReasonFor(outcome, false), expectedStopReason[finish], finish + ' maps consistently with the async provider')
+      assert.notEqual(stopReasonFor(outcome, false), 'completed')
       assert.equal(await viewAppears(base), false, finish + ' must stay unread')
     } finally {
       await base.close()
