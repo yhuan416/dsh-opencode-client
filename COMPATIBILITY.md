@@ -17,7 +17,19 @@ write; tool count 28 → 29 (`@opencode/client` declared errors also keep `openc
 SDK errors, not JS/DOM names — and `status` when available, which is what makes the context tool's
 404 mapping explicit; HTTP status is not repeated in the message).
 
-**Current release: `2.2.0`** (2026-12-01, annotated tag `v2.2.0`): **thin, read-only additions.** New
+**Current release: `2.2.1`** (2026-12-02, annotated tag `v2.2.1`): **auto-seen completion hardening.**
+The idle watermark used for the remote read marker is now frozen when the wait selects this turn's
+idle (later completion events cannot replace it), the first assistant read is bounded to that turn
+(`notAfter`), and failure events newer than the selected watermark are ignored. A selected wait arms a
+deadline timer so a hung read still settles as `timeout` at the caller's deadline. Finish handling is a
+whitelist: only `stop`/`tool-calls` count as completed (with `rawFinish` aliases normalized);
+`safety`/`content-filter` map to refusal, `unknown`/missing finish to error, and `finish:'unreadable'`
+marks a failed assistant read — none of these are auto-marked read. Local `observation.markSeen` now
+honours the same watermark (including the `/seen` route), so clicking an older row cannot clear a newer
+turn's local unread; a known narrow race remains when `run.finished` arrives before the listing advances
+`idleAt`. `2.2.0` added the read-only context tool and inbox id.
+
+**2.2.0** (2026-12-01, annotated tag `v2.2.0`): **thin, read-only additions.** New
 tool `opencode_session_context` summarizes a session's context without returning message bodies
 (message counts by type, token totals as per-message consumption with a `window:` line for the last
 assistant's input+cache.read, cost, time span, newest message ids). `opencode_prompt` with
