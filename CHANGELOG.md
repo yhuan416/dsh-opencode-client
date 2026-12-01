@@ -1,3 +1,139 @@
+## 1.5.0 (unreleased) — [inbox] steer / queue 投递
+
+### Added
+
+- **inbox 投递（#99）**：`opencode_prompt` 新增 `delivery` 参数（`steer` 在下一次模型调用前插入 /
+  `queue` 等当前工作结束；服务端默认 steer），新工具 `opencode_inbox`（`action=list|steer|queue|cancel`）
+  走原生 `session.inbox.{list,update,cancel}`；`lib/delegate.js` 透出 `delivery` 与 `resume`
+  （`resume:false` 只入 inbox，不启动 agent）。
+
+## 1.4.2 (2026-12-01) — [tools/sessions/client] 工具契约、会话收口、看板台账
+
+### Added
+
+- **看板标记委派来源 + 委派台账面板**（#105 阶段 A）：看板会话卡对台账里存在的会话显示「委派」chip
+  （hover 显示 kind / model / 状态 / 耗时 / parent）；新增「委派台账」区块（最新 5 行，可展开到 50；
+  运行中显示「委派中」，失败行带 `errorName`/`errorCode`；与顶部 server chip 过滤联动；注明「仅本进程」）。
+  同一会话续聊时，卡片 chip 取**最新一次**委派（按 `startedAt`/`id`，不因台账 newest-first 取错行）。
+  数据由 client 侧用 `GET /api/opencode-client/delegations?limit=50` 与 `/board` 快照 join（12s 轮询 +
+  稳定投影去重，失败显示错误 + 重试），Host 无改动。
+
+### Fixed
+
+- **`server=` 不再静默回落到第一台**（#97）：16 个单目标工具（messages / session_info / command /
+  shell / git_status / git_diff / read_file / find / fork / summarize / init / children / abort /
+  prompt / share / subagent）原先用 `servers.find(...) || defaultServer`，多机配置下 typo 会打到错误机器。
+  现在统一走共享 resolver（`lib/server-select.js`，与 `opencode_delegate` 同策略）：显式未知 id 报错并
+  列出已配置 server；多机时省略 `server=` 报 `server is required …`；只有单机时才默认该台。
+- **聚合型工具的未知 server 也报错**：`opencode_board` / `opencode_usage` / `opencode_sessions` /
+  `opencode_search` / `opencode_agents` / `opencode_mcp` / `opencode_progress` 及 catalog 类工具显式给出
+  不存在的 id 时返回错误，而不是空结果。
+
+- **无 agent 的表单请求不再静默丢弃**（#98 B2）：HTTP `/delegate` 起的 run 没有 `run.agent`，之前
+  既不能问用户也不上报，form 直接消失。现在凡是问不到人的情况（无 run、无 agent、无提问 UI、
+  form 无可答字段）都保留 pending 并记录到看板「需要你」；`question: reject` 仍会显式 dismiss。
+- **completion 绑定当前 turn**（#98 B4）：`captureTurnBaseline` 读取失败不再退化成 `''`（那会把
+  上一轮的 idle 当成新完成）；失败时在发 prompt 前报错。同一 `(server, session)` 同时只允许一个
+  等待，并发 prompt 的第二个等待直接拒绝。
+- **abort 标记只在确认中断后写入、且只对本轮生效**（#98 B6）：空闲 session 的 `interrupted:false`
+  不再留标记；等待方只接受晚于本次等待开始的标记（abort 后立刻重试不会被旧标记假报）；未消费
+  标记 15s TTL 兜底过期。
+- **agent/model 切换失败直接报错**（#98 B7）：`sendSessionMessage` 不再吞掉 `prepareTurn` 失败。
+- **非法 JSON body 返回 400**（#98 E1）：`readJsonBody` 抛 `status:400`，`withInvalidBody()` 在路由
+  注册层统一映射 `{ok:false,error:"invalid body"}`。
+- **路由取消透传**（#98 E2）：`ocCall` 接受外部 `AbortSignal` 并与超时组合；`/usage`、`/board`
+  透传 `request.signal`，页面关闭后远端扫描立即停止；取消归类 `opencode.aborted`，aborted 的
+  pending 读取不会被当成"端点不支持"，看板「需要你」快照不被清空。
+
+- **v1 兜底判定收紧 + 单独预算**（#90 P3）：`/api/info` 404 后探测 `/global/health` 只在返回**显式 1.x
+  version** 时判 v1（`{healthy:true}` 无 version、或返回 SPA HTML 均保持瞬态），避免未来 v2 形状被
+  永久钉成 v1；兜底使用独立 2 s 超时，最坏探测不再翻倍。
+- **`/sse/retry` 的 409 带机器码**（#90 P3）：`not-running` / `disposed` / `retrying`；设置页按
+  `code === "retrying"` 显示「正在重连，请稍候…」，不再匹配英文文案。
+- 瞬态探测负缓存 TTL 8 s → **15 s**，与看板整轮刷新（每 3 个 5 s tick）对齐，黑洞型故障每次刷新
+  最多付一次探测成本。
+- `test/agents.test.js` 的端口预留竞态改为固定 `127.0.0.1:1`（必然拒绝），不再抢端口。
+
+### Changed
+
+- **必填参数进 schema**（#97）：`task` / `session` / `command` / `path` / `query` / `confirm` 等 20 个
+  参数标注 `required: true`，缺参由 dsh 在入口拒绝；工具描述里的 `server` 说明同步为"多机时必须显式"。
+- 文档同步：`docs/TOOLS.zh.md` 的 server 参数约定拆成「单目标 / 聚合」两段并补充 required 说明。
+
+### Tests
+
+- 新增 `test/tool-contract.test.js`：30 个工具定义用真实 dsh DSL 编译（host 上可用时）、required
+  标注断言、未知/缺省 server 在单机与多机下的行为（且不调用远端）、聚合工具的过滤与未知 id 拒绝。
+
+- `test/v2-surface.test.js` 补：无 agent 表单进 pending、baseline 失败不发 prompt、同 session 并发
+  等待拒绝、abort 标记按 `since` 分轮、切换失败不 prompt。
+- 新增 `test/cancellation.test.js`：`collectStats` / `board.refreshAll` / `collectPending`（global 与
+  per-session 回退）在 abort 后立即停止或上抛；aborted board refresh 保留「需要你」快照；directory
+  归因 abort 后不重试。
+- `test/http.test.js` 补 `readJsonBody` 400、`withInvalidBody` 只改写 `invalid body`（无关 400 原样抛出）。
+
+## 1.4.1 (2026-12-01) — [delegate] 异步链路补齐，同步入口进入废弃期
+
+### Added
+
+- **异步委派补齐能力**：`opencode_delegate` 新增 `schema=` / `agent=` / `model=`（`provider/model#variant`）/
+  `title=`。`schema` 走 activation 的 `outputSchema`（seam 在建会话前用 `assertObjectJsonSchema` 拒绝不可表示
+  的 schema，不烧 token），provider 返回 `structured`，dsh 完成通知自带 `Structured result: …`，不匹配按
+  `stopReason: error` 结算。远端选择以 `opencodeSelection` 字段随 activation spec 透传——dsh 的外部 provider
+  链路会把 spec 的未知字段原样交给 `provider.start()`——provider 侧对字段缺失做降级守卫（旧宿主只回落
+  server 默认，不报错）。
+- `opencode_delegate` 的 `files=` 会返回明确错误（异步路径暂不支持附件：dsh `ContentBlock` 需要 attachment
+  ref，而不是工具收到的 JSON/base64）。
+
+### Changed
+
+- `opencode_delegate` 工具描述更新：不再声明「不支持 agent/model/schema」，改为说明异步已支持
+  schema/agent/model/title，附件仍走 legacy 工具；`schema` 参数描述写明根必须是 `type: "object"`。
+- `schema=` 的预检与 seam 对齐：根不是 `type: "object"` 时在 activation 前直接失败（错误信息说明原因），
+  不再等 seam 抛出 `unsupported JSON schema`；`model=` 非法（不是 `providerID/modelID[#variant]`）同样
+  在预检失败，不再静默回落 server 默认。
+- `/delegate` 的弃用响应头按 RFC 9745 改为 Structured Field Date（`Deprecation: @<unix 秒>`），并补
+  RFC 8594 `Sunset`（2.0.0 目标日期）；显式 `title` 仍保留 routed provider 的 ` @server` 归属后缀；
+  台账在未显式选模型时记录 server 默认模型。
+
+### Fixed
+
+- **client：`/board` 失败不再永远骨架屏**。`boardWatch` 现在保存不可变快照
+  `{value, error, lastPollAt}`：轮询失败时看板显示「看板读取失败」+ **重试**；已有数据时头部显示
+  「刷新失败 · 重试」并保留上一次内容。设置页的远端列表、今日用量、近 7 天归因、委派台账也会在请求失败时
+  进入 error 态并提供重试，而不是一直停在「载入中…」。
+- **看板去重按稳定投影比较**：`/board` 每次都会变 `at`（以及 `probe.at`），之前整包序列化等于每次都不同，
+  空闲页每 5s 全量重渲染；现在只忽略这些时钟字段，真实内容变化仍触发渲染。
+- `opencode_delegations` 的文本行显示台账记录的 `model`（显式选择或 server 默认），此前只写不读。
+- 失败态细节：`/board` 失败时透出宿主返回的 `error`（不再只有通用文案）；看板「更新于」改显示
+  **上次成功轮询时间**（稳定去重后不会停在旧时刻）；已有数据时后台刷新失败显示「刷新失败 · 重试」；
+  设置页三个 loader 保留宿主错误原因（不再「读取失败：读取失败」），且单次浅拷贝 + 一次 `JSON.stringify`
+  生成去重键；台账卡片与文档补上 `model`。
+
+- **插件更新检查改走 npm registry**（issue #92）：`lib/about.js` 之前只查 GitHub
+  `/releases/latest`，而 GitHub Release 靠手工补，1.2.1/1.3.0 都漏建过，导致已安装用户被告知
+  "已是最新"。现在读 **npm `dist-tags.latest`**（安装通道即事实源），仍沿用 24h/1h 缓存、
+  in-flight 合并与"失败保留上次已知版本"的降级；发布页链接仍指向 GitHub Release（无 GitHub 仓库时
+  回落到 npm 版本页），`published_at` 不再上报（dist-tags 没有发布时间）。
+- **publish workflow 自动创建 GitHub Release**：tag 触发发布并成功后，用 `github.token` 按
+  CHANGELOG 对应小节建 Release（已存在则跳过），避免再次出现"npm 已发、Release 还停在旧版"。
+- 客户端「更新」按钮的 tooltip 从「打开 GitHub 发布页」改为「打开发布页」（链接可能指向 npm）。
+
+### Deprecated
+
+- **`opencode_subagent` 与 `POST /api/opencode-client/delegate` 弃用**：目标 2.0.0 删除（#101）。在此之前
+  保留附件与「同回合拿结果」能力；`/delegate` 的每个响应带 RFC 9745 `Deprecation: @<unix 秒>` + RFC 8594 `Sunset` + `Link: rel="deprecation"`。
+  新代码请统一走 `opencode_delegate`（异步）或 dsh 原生 provider（workflow/`opencode_subagent_<server>`）。
+
+### Tests
+
+- `test/about.test.js` 改为 npm registry：`dist-tags` 解析/归一化、GitHub 与 npm 发布页链接、
+  404/429/网络失败/无 latest 的降级、缓存与并发合并、`createAbout` 传递 `name`。
+- `test/activation.test.js` 补 schema / `opencodeSelection` 透传、附件拒绝、非法 schema 拒绝；
+  `test/provider.test.js` 补远端会话创建 body 的 agent/model/title 与台账 `model` 记录；
+  新增 `test/delegate-deprecation.test.js` 覆盖 `/delegate` 的 Deprecation 头与兼容行为。
+
+## 1.4.0 (2026-11-30) — [delegate] 委派台账与失败原因
 
 ### Added
 
@@ -22,12 +158,6 @@
   任务文本、用 `lib/structured.js` 本地校验，成功返回 `SubagentResult.structured`；不符合则按 seam
   语义结算为 `stopReason: 'error'` + 诊断（workflow 的 `agent(...,{schema})` 会把它当 run 失败），
   而不是把散文当结果交回去。
-
-- **`opencode_inbox` 工具 + `opencode_prompt` 的 `delivery` 参数**：OpenCode 2.4 的 inbox 是原生能力
-  （`GET /api/session/{id}/inbox`、`PATCH`/`DELETE /inbox/{inboxID}`、prompt body 的
-  `delivery: steer|queue` 与 `resume`），这里只做接线：工具可列出待投递项（id / 类型 / 投递方式 /
-  文本预览）、把某项改成 `steer`（下一次模型调用前插入）或 `queue`（等当前工作结束）、或直接取消；
-  `opencode_prompt(delivery=queue)` 可让消息排队而不是插话，`resume:false` 的语义留在 body 层。
 
 ### Changed
 
