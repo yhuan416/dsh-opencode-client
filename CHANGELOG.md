@@ -1,4 +1,4 @@
-## 2.0.0 (unreleased) — [breaking] 删除阻塞派发链路
+## 2.0.0 (2026-12-01) — [breaking] 删除阻塞派发链路
 
 ### Removed（breaking）
 

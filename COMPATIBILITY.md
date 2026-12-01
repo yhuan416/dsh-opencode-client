@@ -3,11 +3,14 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Unreleased `2.0.0` (this branch)** removes the blocking delegation tool and the
-`POST /api/opencode-client/delegate` route — see "2.0.0 breaking changes" below. The current npm release
-is `1.5.0`, which still ships them.
+**Current release: `2.0.0`** (2026-12-01, annotated tag `v2.0.0`): **blocking delegation removed.**
+The `opencode_subagent` tool and `POST /api/opencode-client/delegate` are gone; the async path
+(`opencode_delegate`, `opencode_prompt(wait=true)`) is the only delegation entry point. Tool count is
+28. Migration: one-shot launches use `opencode_delegate`; same-turn continuation uses
+`opencode_prompt(session=…, wait=true)`; attachments are unsupported on the async path, so put files in
+the remote workspace. `1.5.0` remains the last 1.x release that still ships the blocking tool.
 
-**Current release: `1.5.0`** (2026-12-01, annotated tag `v1.5.0`): **inbox/steer-queue and the 1.5.0
+**1.5.0** (2026-12-01, annotated tag `v1.5.0`): **inbox/steer-queue and the 1.5.0
 cleanup batch.** `opencode_prompt` accepts `delivery: steer|queue` (server default steer) and the new
 `opencode_inbox` tool lists/changes/drops pending inbox items via the native
 `session.inbox.{list,update,cancel}` endpoints; both require **OpenCode ≥ 2.4**, and a probed 2.0–2.3
