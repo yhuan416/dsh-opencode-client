@@ -93,7 +93,6 @@ const REQUIRED = {
   opencode_delegate: ['task'],
   opencode_messages: ['session'],
   opencode_session_info: ['session'],
-  opencode_share: ['session'],
   opencode_command: ['session', 'command'],
   opencode_shell: ['session', 'command'],
   opencode_read_file: ['path'],
@@ -111,7 +110,7 @@ const REQUIRED = {
 test('every tool definition compiles under the real dsh DSL (required params included)', function (t) {
   if (realTools === undefined) return t.skip('dsh-tools is not resolvable on this host')
   const harness = makeHarness()
-  assert.equal(harness.raws.length, 31, 'all 31 tool definitions must compile')
+  assert.equal(harness.raws.length, 29, 'all 29 tool definitions must compile')
   // The authoring annotation must survive compilation: dsh turns
   // `required: true` on a property into the wire-level `parameters.required`.
   for (const name of Object.keys(REQUIRED)) {

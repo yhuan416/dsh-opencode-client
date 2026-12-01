@@ -167,6 +167,12 @@ assert.match(clientSource, /function delegationSerializationKey\(payload\)/)
 assert.match(clientSource, /var ledgerWatch = \{/)
 assert.match(clientSource, /boardDelegationSection\(ledgerState, ledgerRows, active/)
 assert.match(clientSource, /仅本进程/)
+// #100 cleanup: one skeleton declaration (no shadowing duplicates), a real
+// disposer for module-level scheduler/style resources, and the skills-abort guard.
+assert.equal((clientSource.match(/function insightBarsSkeleton\(/g) || []).length, 1)
+assert.equal((clientSource.match(/function insightActivitySkeleton\(/g) || []).length, 1)
+assert.match(clientSource, /exports\.dispose = disposeClient/)
+assert.match(clientSource, /if \(!cancelled\) setSkillsLoading\(false\)/)
 assert.match(clientSource, /"更新于 " \+ new Date\(shown\)\.toLocaleTimeString\(\)/)
 // Opt-in instrumentation for the "page still feels janky" question.
 assert.match(clientSource, /function perfMark\(name\)/)

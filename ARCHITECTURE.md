@@ -47,7 +47,7 @@ dsh web host process
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
 │   ├── lib/routes.js            /api/opencode-client/* host HTTP routes
-│   └── lib/tools.js             31 model-facing opencode_* tools
+│   └── lib/tools.js             29 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
 remote machines
@@ -192,6 +192,7 @@ assembled per field `key` into `{key: value}`, and dismissal (reject / user clos
 
 | Decision | Rationale |
 |---|---|
+| Blocking vs async delegation | `opencode_delegate` (async activation) is the default; `opencode_subagent` / `POST /delegate` stay as the synchronous wait path for remote agent/model/attachments. Re-evaluate convergence only after the async seam covers attachments and agent+model selection (1.5.0, A5). |
 | Require OpenCode 2 and reject v1 at the transport | one supported generation keeps the read surface small; an old server fails with an actionable error instead of silently degrading |
 | Normalize read surfaces in `sessions` / `catalog` / `workspace` | all tools consume one shape; API differences stay centralized and testable instead of leaking into tool definitions |
 | Pin `@opencode/client` to an exact version | upgrades are deliberate: compatibility is verified, then the pin is bumped and released independently |

@@ -116,7 +116,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>board page · settings section"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>31 × opencode_*"]
+        TOOLS["tools<br/>29 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -152,20 +152,18 @@ More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHI
 
 ## Features
 
-31 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
+29 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
 same tool names. **OpenCode 2 is the only supported generation**: v1 was frozen in 0.7.2 and
 removed in **1.0.0**; a v1 server is rejected at the transport with an actionable error ([policy](COMPATIBILITY.md#v1-policy-removed)).
 
 ### OpenCode 2 API notes
 
-OpenCode 2 removed a few v1 endpoints. Two capabilities now return an explicit "not available on
-OpenCode 2" message instead of empty data, two are restored with v2-native calls, and two are
-v2-only:
+OpenCode 2 removed a few v1 endpoints. Two capabilities (share links, tool-id listing) have no v2
+replacement and were removed as tools in 1.5.0 (the host routes keep an explicit error); two are
+restored with v2-native calls, and two are v2-only:
 
 | Capability | OpenCode 2 behaviour |
 |---|---|
-| `opencode_share` | **not available** (no share endpoint) |
-| `opencode_tools` | **not available** (no tool-ids endpoint) |
 | `opencode_find` with `kind=text` | **restored via fallback**: no content-search endpoint, so the plugin runs a workspace `grep` through the async shell (literal substring, first 100 matches) |
 | todo list in `opencode_session_info` | **restored via fallback**: `/session/{id}/todo` was removed, so todos are derived from the last `todowrite` tool call |
 | `opencode_usage` | **OpenCode 2 only**: `GET /experimental/session/stats` aggregates sessions/steps/tokens/cost/tool success rate, plus per-model attribution and (host route `?group=directory`) per-directory cost |
@@ -240,8 +238,7 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   call input summary and the first output line; `type=` filters one message kind (server-side).
   Useful to decide whether a session is the right one to continue.
 - **Session info** — tool `opencode_session_info` (title/summary/todos/diff; the todo list is derived from the last `todowrite` call, and
-  outcome/cost/tokens plus the changed-file diff are reported) and `opencode_share` (share/unshare
-  link; not available on OpenCode 2 and the tool says so).
+  outcome/cost/tokens plus the changed-file diff are reported).
 - **Session management** — `opencode_fork`, `opencode_children`, `opencode_summarize` (mutating;
   v2 maps it to `compact`, where the session's own model is used and `model` is optional),
   `opencode_init` (writes AGENTS.md, requires `confirm=true`; runs the built-in `init` command).
@@ -261,8 +258,7 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Agent catalog** — tool `opencode_agents` + `GET /api/opencode-client/agents`
   (primary/subagent, native/custom); call it before `opencode_subagent` to pick an agent name.
 - **Catalogs** — `opencode_models` (providers/models, credentials stripped), `opencode_commands`,
-  `opencode_skills`, `opencode_tools` (not available on OpenCode 2; no tool-ids endpoint),
-  `opencode_references`.
+  `opencode_skills`, `opencode_references`.
 - **Command execution** — `opencode_command` runs a remote command (e.g. `init`) inside a session
   and returns its final text.
 
@@ -319,8 +315,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Plugin page** — "OpenCode Client" section: servers/workspaces/sessions, session ids, active
   tool, messages, create session.
 - **Embedded OpenCode UI** — a server row's "打开" button opens the real OpenCode Web UI in a
-  fullscreen overlay; a board card opens that session in an in-panel iframe, with "全屏" and
-  "新标签" as escapes. No reimplementation — the embedded page keeps streaming, tool cards, diffs
+  fullscreen overlay; a board card opens that session in an in-panel view with a "← 返回" action
+  and an "↗ 新标签" escape (no iframe chrome, the view is the real OpenCode Web UI). No reimplementation — the embedded page keeps streaming, tool cards, diffs
   and permissions.
 - **Usage & attribution (0.7.1 / 0.8.0)** — per-server cards show today's tokens/cost, the board has a
   "finished, not looked at" zone, and the settings page shows a 7-day per-model / per-directory split
@@ -487,7 +483,7 @@ generic completion. With multiple servers, `opencode-auto` routes each child (se
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：31 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting
@@ -563,7 +559,7 @@ are kept in [docs/opencode-v2-migration.zh.md](docs/opencode-v2-migration.zh.md)
 - The plugin page shows `live` (SSE connected) and the number of currently running sessions.
 - **OpenCode 2 transport**: requests go through `@opencode/client` (`2.4.2`), which owns paths,
   Basic auth and response envelopes; `lib/oc-client.js` caches one client per server. The
-  remaining v2 gaps (`opencode_share`, `opencode_tools`) fail with an explicit "not available on
-  OpenCode 2" message rather than empty data; content search and session todos are restored with
+  share / tool-id tools were removed in 1.5.0 (no v2 endpoint; their host routes keep an explicit
+  error); content search and session todos are restored with
   v2-native fallbacks (see [Features](#opencode-2-api-notes) and
   [COMPATIBILITY.md](COMPATIBILITY.md)).
