@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
-> **当前版本 `1.4.0`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-11-30。
+> **当前版本 `2.1.2`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-01。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -36,23 +36,28 @@
 
 验收：workflow 扇出跑在远端 OpenCode 且结构化出参可靠；台账能回答「这次花了多少、为什么失败」。
 
-### 1.2 `[delegate]` 可纠偏与安全 —— 候选 v1.4（约 4–6 天）
+### 1.2 `[delegate]` 薄接入（2.2.0，只做只读/元数据）
 
-> 这四项都是 OpenCode 2.4 的原生端点（`session/{id}/inbox`、`revert/stage|commit`、`worktree`、
-> `context`），工作量在安全语义与映射，不在协议。
+> 原则：插件不接管远端会话内部。`revert` / `worktree` / 改动审批这类「替远端改会话或工作区」的能力
+> 已移到 §1.4 暂缓，等真正用起来觉得不方便再论证。
 
-- [x] `opencode_prompt` 支持 `delivery: steer|queue`；新工具 `opencode_inbox`（列出 / 改投递 / 取消）
-      —— 走原生 `session.inbox.{list,update,cancel}` 与 prompt body 的 `delivery`（`resume` 为 helper 能力，
-      工具未暴露：`resume:false` 的「只入队不唤醒」语义与 `wait` 组合较绕，留待需要时再开）
 - [ ] `opencode_prompt` fire-and-forget 返回 inbox id（现在要再 `opencode_inbox(action=list)` 才知道 id，
       取消/改投递多一次往返；需要扩展 `sendSessionMessage` 的返回形状，`delivery=steer|queue` 时才有 id）
-- [ ] `opencode_session_context`（或 `session_info` 扩展）：读模型实际上下文占用
-- [ ] `opencode_revert` 检查点：`stage` 预览 → dsh 审批卡 → `commit` / `discard`（`revert` 高风险，
-      `unrevert` 一并设计）
-- [ ] `opencode_worktree`：create/list/remove；委派会话建在独立 worktree，完成后 `git_diff` 验收
-- [ ] 委派路径默认带「改动预览」进审批卡
+- [ ] `opencode_session_context`（或 `session_info` 扩展）：**只读**模型实际上下文占用
+      （SDK `client.session.context`），信息进 observe/诊断，不改远端状态
 
-验收：跑偏能 steer、能撤回；误操作可回滚；主工作区不被直改。
+验收：fire-and-forget 能直接拿到 inbox id；能读到上下文占用；两者都不新增远端写操作。
+
+### 1.4 暂缓：更深入地接远端会话（先不做）
+
+> 均超出「core / observe / delegate」的薄接入边界；**等真实使用中确实不方便时再重新论证**，
+> 论证时必须先给「只读预览 / 不可逆边界 / 失败回滚」设计，且默认关闭。
+
+- `opencode_revert` 检查点（stage → 审批 → commit/discard）：修改远端会话历史，与 §4「会话 part 编辑/删除」
+  和「会话运维交给 OpenCode」冲突；`unrevert` 无原生端点，风险高。
+- `opencode_worktree`（create/list/remove）：替远端管理项目工作树。若只是「委派别改主工作区」，
+  优先用**委派参数透传 `directory`**，由调用方准备目录，插件不创建/清理。
+- 委派改动预览进入审批卡：把插件变成远端改动的审批层，依赖上面两项；如要做，先限定为**只读 diff 展示**。
 
 ### 1.3 `[observe]` 收尾小项（随下一次发版带走，不必单独排期）
 
@@ -102,6 +107,7 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 | 项 | 为什么不做 |
 |---|---|
 | 替远端改配置（agents / models / providers / MCP / plugins / credentials / policies） | 管理实例 ≠ 观测或委派；高风险且与定位无关 |
+| 接管远端会话内部（revert / part 编辑 / 工作树管理 / 改动审批） | 会话内操作交给 OpenCode 自己的 TUI/Web；插件只观察状态、只透传参数（见 §1.4） |
 | 聊天页 / 聚合工作台 / LLM 桥接 | 0.6.0 已排除；会话内交互交给 OpenCode 自己的 TUI/Web |
 | PTY 终端（`pty` / `persistent-pty`） | 需要 WebSocket 交互；`opencode_shell` 已覆盖确定性命令 |
 | 会话 part 编辑 / 删除 | 低频，且可用「重开 / 分叉」绕过 |
