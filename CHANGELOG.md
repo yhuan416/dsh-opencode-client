@@ -1,4 +1,4 @@
-## 2.1.0 (unreleased) — [http] 裁剪宿主 HTTP 面
+## 2.1.0 (2026-12-01) — [http/sdk] 裁剪宿主 HTTP 面 + SDK 迁移
 
 ### Removed
 

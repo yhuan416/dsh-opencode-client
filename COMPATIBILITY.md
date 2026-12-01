@@ -3,7 +3,21 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**Current release: `2.0.0`** (2026-12-01, annotated tag `v2.0.0`): **blocking delegation removed.**
+**Current release: `2.1.0`** (2026-12-01, annotated tag `v2.1.0`): **HTTP surface trim + SDK-first
+transport.** The plugin's own host HTTP surface is down to **15 routes** (14 used by the bundled UI plus
+`/list`): 28 tool-mirror routes were removed (tool capabilities stay available through the tool layer and
+`@opencode/client`; `/list` remains under the 1.x promise until 3.0.0). Transport now goes through the
+official `@opencode/client@2.4.2` wherever it can: version probe uses `server.info()` (with
+`redirect:'manual'`, parse-first and an 8 MiB streaming cap), usage uses
+`experimental.session.stats`, active sessions/live events use `session.active()` /
+`event.subscribe()` (the plugin keeps its own supervisor: reconnect/backoff/give-up, frame guard,
+idle/connect watchdogs, events ring), and per-session permission/form fallbacks use the SDK methods.
+Remaining hand-written HTTP is diagnostic only: the v1 `/global/health` fallback, a parse-first
+`opencodeValue` fallback for old permission/form builds, and the e2e script's `/config/providers`.
+Tool count stays 28; the ledger/board behavior is unchanged. `2.0.0` removed the blocking delegation
+tool and route.
+
+**2.0.0** (2026-12-01, annotated tag `v2.0.0`): **blocking delegation removed.**
 The `opencode_subagent` tool and `POST /api/opencode-client/delegate` are gone; the async path
 (`opencode_delegate`, `opencode_prompt(wait=true)`) is the only delegation entry point. Tool count is
 28. Migration: one-shot launches use `opencode_delegate`; same-turn continuation uses
