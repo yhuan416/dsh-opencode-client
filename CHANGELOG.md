@@ -1,4 +1,4 @@
-## 2.2.1 (unreleased) — [fix] `Session.view` 自动已读收尾
+## 2.2.1 (2026-12-02) — [fix] `Session.view` 自动已读收尾
 
 2.1.2「完成后自动已读」的 4 条 non-blocking 审查项收尾：读标记的水位只能来自被 dsh 消费的那次
 idle、被拦截/未知 finish 不再算 completed、同步负向用例补齐、本地卡片与远端 marker 口径一致。

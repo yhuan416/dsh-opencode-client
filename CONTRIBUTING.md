@@ -125,3 +125,10 @@ should not create release tags. The versioning promise and the covered API surfa
 For usage questions, read the [README](README.md), [docs/TOOLS.zh.md](docs/TOOLS.zh.md) and
 [COMPATIBILITY.md](COMPATIBILITY.md) first. If the answer is still missing, open a discussion-worthy
 issue with the smallest reproducible setup.
+
+## 发版节奏（2026-12-02 起）
+
+- **patch 只用于已发布版本的回归/错误行为**：review 里的非阻塞项不单独发 patch，随下一班车；
+- **minor 按批次发**：攒 2–3 个用户可感知的能力再发，开发期 `CHANGELOG` 保持 `(unreleased)`；
+- **3.0.0 只放契约变更**（例如 `/list` 移除），不混进 2.x；
+- **发版窗口由用户确认**：代码合入 master 不等于发版；发布前先跑 `npm run check` 并用真机（e5/n100）验证一次。
