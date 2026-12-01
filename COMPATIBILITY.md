@@ -20,6 +20,16 @@ listing now pins `archived: false`: measured on OpenCode 2.4.2, omitting `archiv
 sessions too, so archiving only truly leaves the default view with the explicit flag (the archived
 count keeps using `archived: true`). No new host route; scope A's pagination/`truncated` behavior is
 unchanged apart from that filter.
+**Scope D — opt-in automatic archiving**: `delegate.autoArchiveAfterHours` (number, **default `0` =
+off**; `72` = completed delegations are archived three days after they finished). The sweep runs at
+most once an hour (timer cleaned up through `ctx.effect` on dispose), touches **only `completed`
+delegations** proven by the durable registry, never `error`/`aborted`/`running` rows, never a session
+already archived, and never re-archives one the user restored manually (`archiveHandledAt` is a new
+optional registry field, never cleared by unarchive). It is **reversible** (same
+`PATCH /session/{id} {archived:true}` as the tool; nothing is deleted and no message/history is
+modified), capped at 50 sessions per pass, and paused when the profile has no durable registry
+(`storage-domain` missing/opened in memory) because pre-restart delegations cannot be identified.
+Last-pass status is exposed on `/board` (`autoArchive`) and logged; no new host route or tool.
 
 **2.2.0 (unreleased)**: **thin, read-only additions.** New tool `opencode_session_context`
 (read-only model-context summary from `/api/session/{id}/context`, **requires OpenCode ≥ 2.4** — a

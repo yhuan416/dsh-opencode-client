@@ -6,6 +6,9 @@
 1500 个"，而不是假装列表完整。低于整页的 server（n100/e5 现状）仍只发原本那一个 list 请求。
 同一版加入**委派会话的可逆归档**：持久化委派账本 + `opencode_session_archive`（只碰插件自己
 创建的会话，`PATCH /session/{id}` 归档/恢复，不做删除；工具数 29→30）。
+再补一个**默认关闭**的自动归档（范围 D）：`delegate.autoArchiveAfterHours` 设为 `72` 后，每小时
+最多扫一次，把「已完成且完成超过 N 小时」的委派会话自动归档（可逆、只碰 completed 委派、
+只归档一次，不删除）。
 
 ### Added
 
@@ -21,7 +24,7 @@
 - **持久化委派账本（`lib/delegation-registry.js`，范围 C）**：重启后仍能回答「哪些远端会话是本插件
   委派创建的」。经宿主 `ctx.storageDomain` 声明并打开自有 domain `opencode_client_delegations`
   （`per-record` 布局、schema 校验 + `invalidRecords: backup-and-skip`），只存最小字段
-  `{serverId, sessionId, createdAt, stopReason, settledAt, archivedAt}`——**不含消息正文 / prompt / 凭据**，
+  `{serverId, sessionId, createdAt, stopReason, settledAt, archivedAt, archiveHandledAt}`——**不含消息正文 / prompt / 凭据**，
   不写仓库、不写用户 home 任意路径、不进 session 事件。委派 `start` 拿到 sessionId 后登记
   （provider 两条委派路径共用同一 `startRun`），settle 更新 `stopReason`，容量上限 2000 条（超出
   淘汰最旧）。写失败 fail-open（日志节流 + `lastPersistError` 可查，委派不受影响）；损坏的
@@ -35,6 +38,19 @@
   `archived`，故走 SDK 而非裸 PATCH；204 后 `session.get` 的 `time.archived` 出现/消失作校验），
   归档成功后回写账本 `archivedAt`（供范围 D 的自动归档幂等判断）。404 明确说明「会话不存在或该
   OpenCode 版本无归档端点（需 ≥ 2.4）」，401 指向凭据。**不做删除**。
+- **自动归档 `delegate.autoArchiveAfterHours`（范围 D，默认 `0` 关闭）**：配置
+  `delegate.autoArchiveAfterHours: 72` 表示「completed 的委派会话在完成 3 天后自动归档」。
+  插件激活时（`apply`）若 `>0` 就挂一个定时器，每小时最多扫一次（定时器 unref，不阻塞激活；
+  `ctx.effect` 在 dispose 时清理）。候选条件只认账本里的 `stopReason === 'completed'` 且
+  `settledAt + N 小时 <= now`、且 `archivedAt` / `archiveHandledAt` 都为空的行，
+  `error/aborted/max-tokens/refusal/running` 与 `settledAt` 缺失的行一律跳过；每个候选走现有
+  归档 helper（`PATCH {archived:true}` + `session.get` 校验），成功后回写 `archivedAt` 与
+  `archiveHandledAt`。单次 sweep 上限 `50` 条（积压分多轮排空，避免一次打爆远端），逐条串行；
+  单条失败只记日志/`lastError` 并继续其它行，下一轮再试。**幂等**：已归档的不再 PATCH；用户手动
+  `unarchive` 会清 `archivedAt`，但 `archiveHandledAt`（`lib/delegation-registry.js` 新增的
+  additive 可选字段，老记录缺省按 `archivedAt` 推断）保留，所以自动 sweep 不会「追着」再归档。
+  **只在持久化账本可用时生效**：`storage-domain` 未挂载 / 打开失败（内存模式）时 sweep 暂停并
+  记 `lastSkipped: 'memory-registry'`——内存账本无法跨重启识别委派来源，猜着归档不可接受。
 
 ### Changed
 
@@ -50,6 +66,16 @@
   完整走完的列表（例如 500+100）不再误报截断；旧行为在 500 条整时会误报、且拿不到第 501 条。
 - `board.serverInfo` 增加 `sessions` / `truncated`，`/board` 与 `opencode_board` 直接复用，
   不额外扫描会话树。
+- **自动归档可观测**：`GET /api/opencode-client/board` 顶层新增 `autoArchive`
+  （`{enabled, afterHours, intervalMs, storage, lastSweepAt, lastArchived, lastCandidates,
+  lastFailed, lastSkipped, lastError, archivedTotal, sweeps, …}`）；`opencode_board` 与
+  `opencode_session_archive`（list）在开启时各多一行 `auto-archive: …`。每次归档/失败都写
+  host 日志（server / session / 时间 / 结果），无需翻远端即可回答「上次 sweep 何时跑、归档了
+  几条、为什么失败」。默认关闭时不加任何输出。
+- **配置规范化（`lib/config.js`）**：新增 `normalizeDelegateOptions()` / `normalizeAutoArchiveHours()`；
+  `delegate.autoArchiveAfterHours` 非法值（负数 / 非数字 / NaN / Infinity）一律回落 `0`（关闭，
+  绝不解释成「立刻全归档」），极大值上限 10 年以防阈值算术溢出；小数小时（如 `0.5`）保留，便于
+  真机用短阈值验证。
 
 ### Tests
 
@@ -66,7 +92,16 @@
   （stopReason=error）、从未建会话则零登记。
 - `test/paging.test.js` 增 1 项：默认列表请求（含 cursor 后续页）必须带 `archived=false`，
   防止「省略即包含归档」的服务端语义让归档悄悄失效。
-- `test/activate.test.js` 增 1 项：`apply()` 用 fake `storageDomain` 打开
+- 新增 `test/auto-archive.test.js`（11 项）：`0` 完全惰性（无定时器、零请求）；`72` 只归档
+  完成 ≥72h 的 completed（边界含等号）、`error/aborted/max-tokens/新完成/已归档/无 settledAt`
+  全部跳过；内存账本与 `isDurable` 默认判据都暂停 sweep；重复 sweep 幂等且手动 unarchive 不被
+  追归档；单轮 50 条上限 + 下一轮排空剩余 10 条；单条 PATCH 失败不影响其它行（失败行留待下轮）；
+  定时器触发一次后自续、dispose 清定时器且陈旧回调不再发请求；`describeAutoArchive` 文案；
+  `/board` 顶层 `autoArchive` 暴露最近一次 sweep。
+- 新增 `test/config.test.js`（3 项）：`autoArchiveAfterHours` 缺省/负数/字符串/NaN/Infinity → 0，
+  正数与小数保留，`delegate` 块规范化。
+- `test/activate.test.js` 增 1 项：`apply()` 在 `delegate.autoArchiveAfterHours > 0` 时挂
+  auto-archive 生命周期 effect、默认配置不挂。增 1 项：`apply()` 用 fake `storageDomain` 打开
   `opencode_client_delegations` domain、注册 `opencode_session_archive`、dispose 时关闭 domain
   （覆盖只在宿主启动时执行的接线）。
 - 新增 `test/paging.test.js`：500+100 两页聚合（顺序/去重/2 次请求）、4 页→前 3 页 + `truncated`
@@ -74,7 +109,7 @@
   失败 reject 且不缓存（下次重试成功）。`test/board.test.js` 三个截断用例改为分页 fake（1500 行
   的 prune/floor/无 floor 语义）；`test/tool-contract.test.js` 断言 `opencode_board` 的
   sessions/truncated 行；`test/client-render.test.js` 断言卡片与页面提示。
-- 全量 `npm run check`：518 项测试全绿。
+- 全量 `npm run check`：533 项测试全绿。
 
 ### Fixed
 

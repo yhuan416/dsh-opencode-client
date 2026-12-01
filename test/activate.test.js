@@ -133,6 +133,27 @@ test('apply() wires the durable delegation registry domain and the archive tool'
   assert.equal(state.domainClosed, hostStorage === null ? 0 : 1, 'the opened domain is closed when the plugin is disposed')
 })
 
+test('apply() arms the auto-archive timer only when delegate.autoArchiveAfterHours > 0', async function () {
+  // Default (absent / 0): no timer effect, so a stock install never sweeps.
+  const off = fakeContext()
+  await apply(off.ctx, { servers: [] })
+  assert.equal(off.state.effects.includes('opencode-client: auto-archive sweep'), false)
+  for (const dispose of off.state.disposers) {
+    try { dispose() } catch (error) {}
+  }
+  // Opt-in: the sweep timer is mounted behind its own lifecycle effect, and the
+  // dispose path cancels it (the timer is unref'd so it never holds the process).
+  const on = fakeContext()
+  await apply(on.ctx, { servers: [], delegate: { autoArchiveAfterHours: 72 } })
+  assert.ok(on.state.effects.includes('opencode-client: auto-archive sweep'), 'the sweep has a lifecycle effect')
+  for (const dispose of on.state.disposers) {
+    try {
+      const result = dispose()
+      if (result !== null && typeof result === 'object' && typeof result.then === 'function') await result
+    } catch (error) {}
+  }
+})
+
 test('apply() with a configured server still activates its per-server routes', async function () {
   const { ctx, state } = fakeContext()
   // No network: the server points at a closed port; every remote call is

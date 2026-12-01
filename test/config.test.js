@@ -1,0 +1,33 @@
+/**
+ * Scope D: `delegate.autoArchiveAfterHours` normalization.
+ *
+ * The safe default is "off": a missing, negative, non-numeric or non-finite
+ * value must collapse to `0`, never to "archive now". The option is nested under
+ * `delegate` because it is fleet-wide, not a per-remote setting.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import { AUTO_ARCHIVE_DEFAULT_HOURS, AUTO_ARCHIVE_MAX_HOURS, normalizeAutoArchiveHours, normalizeDelegateOptions } from '../lib/config.js'
+
+test('autoArchiveAfterHours defaults to 0 (off) for missing / invalid values', function () {
+  assert.equal(AUTO_ARCHIVE_DEFAULT_HOURS, 0)
+  for (const raw of [undefined, null, 0, -1, -72, '72', 'abc', true, {}, [], NaN, Infinity, -Infinity]) {
+    assert.equal(normalizeAutoArchiveHours(raw), 0, 'invalid value ' + String(raw) + ' must mean off')
+  }
+})
+
+test('autoArchiveAfterHours keeps a positive number of hours (fractional allowed) and caps absurd values', function () {
+  assert.equal(normalizeAutoArchiveHours(72), 72)
+  assert.equal(normalizeAutoArchiveHours(1), 1)
+  assert.equal(normalizeAutoArchiveHours(0.5), 0.5)
+  assert.equal(normalizeAutoArchiveHours(AUTO_ARCHIVE_MAX_HOURS + 1), AUTO_ARCHIVE_MAX_HOURS, 'a typo must not overflow the threshold arithmetic')
+})
+
+test('delegate options normalize to an explicit default block', function () {
+  assert.deepEqual(normalizeDelegateOptions(undefined), { autoArchiveAfterHours: 0 })
+  assert.deepEqual(normalizeDelegateOptions(null), { autoArchiveAfterHours: 0 })
+  assert.deepEqual(normalizeDelegateOptions('nope'), { autoArchiveAfterHours: 0 })
+  assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: 72 }), { autoArchiveAfterHours: 72 })
+  assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: '72' }), { autoArchiveAfterHours: 0 }, 'YAML strings are not numbers here')
+})

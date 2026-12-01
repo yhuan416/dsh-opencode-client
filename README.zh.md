@@ -410,7 +410,18 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       policy: [directory, sticky, least-busy, round-robin]
       sticky: true               # 同一父 agent 的子代理固定在同一台
       failover: true             # start 发布前失败时换下一台
+    delegate:                    # 委派生命周期（整机生效）
+      autoArchiveAfterHours: 0   # 0 = 关闭（默认）；72 = completed 的委派会话完成 3 天后自动归档
 ```
+
+`delegate.autoArchiveAfterHours`（默认 `0` = 关闭）开启自动 sweep：每小时最多一次，把「运行
+**completed** 且完成超过 N 小时」的委派会话**可逆归档**。只碰持久化委派账本证明由本插件创建的
+会话，跳过 `error`/`aborted` 与已归档会话，单轮上限 50 条，且**不会追着**再归档你用
+`opencode_session_archive action=unarchive` 手动恢复的会话。归档就是同一条可逆的
+`PATCH /session/{id} {archived:true}`（不删除、不改消息/历史）；profile 未挂载 `storage-domain`
+（内存账本）时 sweep 暂停——内存账本无法跨重启识别委派来源。最近一次 sweep 可在
+`GET /api/opencode-client/board` 的 `autoArchive`（`lastSweepAt`、`lastArchived`、`lastError` …）
+与 host 日志里查看。
 
 `autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
 替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填
