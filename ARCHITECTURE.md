@@ -154,7 +154,7 @@ session id, so `opencode_prompt(session=)` continues it later. The async path ha
 supported `schema` (validated result in the completion notice) and the remote
 `agent`/`model`/`title` selection (carried as the plugin's `opencodeSelection` spec
 field) since 1.4.1; attachments are unsupported on the async path (2.0 removed the blocking tool),
-deprecated since 1.4.1 and is removed in 2.0.0.
+removed in 2.0.0; use the async path instead.
 
 ### SSE pipeline
 

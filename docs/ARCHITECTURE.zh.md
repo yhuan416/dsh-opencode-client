@@ -105,7 +105,7 @@ HTTP 路由调用 ──▶ lib/routes.js ─┘
 ```
 
 原生 provider（`lib/provider.js`）实现 dsh 的进程外接缝
-（`start → {id, result, dispose}`），并复用与异步委派完全相同的生命周期。
+（`start → {id, result, dispose}`），并生命周期与原生 provider 路径一致。
 详见 `docs/subagent-seam.md`。
 
 异步派遣（`lib/activation.js`，工具 `opencode_delegate`）直接调 dsh 原生的
@@ -115,8 +115,8 @@ provider 按调用选择（`server` → `opencode-<id>`），一个工具服务�
 工具行，也不做自动路由。外部 provider 一次性（无 `send_message`），返回的 `childId` 就是远端会话
 id，之后可用 `opencode_prompt(session=)` 续聊。自 1.4.1 起异步路径已支持 `schema`（结果校验后以
 `Structured result:` 出现在完成通知）与远端 `agent`/`model`/`title` 选择（以插件私有的
-`opencodeSelection` 字段随 activation spec 透传）；附件在异步路径不支持（阻塞工具自 1.4.1 起 deprecated、2.0 已删除）
-起 deprecated，2.0.0 移除。
+`opencodeSelection` 字段随 activation spec 透传）；附件在异步路径不支持（阻塞工具 2.0 已删除）
+自 1.4.1 弃用、2.0.0 移除。
 
 ### SSE 管道
 

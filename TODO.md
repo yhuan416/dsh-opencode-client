@@ -159,7 +159,7 @@
 - **多 server 客户端聚合**：server 无联邦 API。
 - **权限默认 `ask`**：工具发起的委派走 dsh 审批卡；无 agent 的 HTTP 调用回落到 allow。
 - **原生 subagent 一次性、远端会话可续**：外部 provider 无法实现 `prepareContinuable`；续用通过
-  `opencode_subagent(session=)`（任务级）或 `opencode_prompt`（消息级）。
+  `opencode_prompt(session=)（2.0 起唯一入口）`（任务级）或 `opencode_prompt`（消息级）。
 - **直接操作 vs 委派**：确定性操作走 shell/read/git 等直连工具；开放式任务才走远端 agent。
 - **发布方式（1.2.0，2026-11-28）**：npm 主通道（`publishConfig` + `prepublishOnly` 门禁 + tag 触发
   `publish.yml`，OIDC + provenance），git / 本地 checkout 作开发通道。推翻了 1.0.0 的 git-only 定稿，
