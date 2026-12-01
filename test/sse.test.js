@@ -1023,11 +1023,14 @@ test('sdk: a non-SSE 200 is retried and recovers', async function () {
     }
     replyJson(response, 404, {})
   })
-  const events = healthStream({ shortLivedMs: 30, backoffMs: 10, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 300, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
   const server = makeServer({ id: 'sdk-html', url: fake.url, apiVersion: '2' })
   let dispose
   try {
     dispose = events.subscribeEvents(server)
+    await waitFor(function () { return server.sse.lastErrorCode === 'bad-content-type' }, 3000)
+    assert.equal(server.sse.connects, 0, 'a non-SSE 200 must never count as a healthy open')
+    assert.equal(server.sse.state, 'reconnecting')
     await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 && stream !== undefined }, 4000)
     assert.ok(opens >= 2, 'the non-SSE answer was retried, not accepted')
     assert.equal(server.sse.lastErrorCode, undefined)
@@ -1037,31 +1040,110 @@ test('sdk: a non-SSE 200 is retried and recovers', async function () {
   }
 })
 
-test('sdk: a complete oversized frame is dropped and the stream stays open', async function () {
-  let stream
+test('sdk: a complete oversized frame is dropped without entering skip mode', async function () {
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/event') {
-      openSse(response)
-      // One complete frame above the (test-narrowed) ceiling, terminator included:
-      // the guard drops it before the SDK parser can end the subscription.
-      response.write('data: ' + 'x'.repeat(64 * 1024) + '\n\n')
-      stream = response
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      // Heartbeat + one complete oversized frame + a valid event in a single
+      // write, so the guard sees the oversized frame terminated in one chunk:
+      // it must be dropped whole (no skip state) and the stream must continue.
+      const succeeded = { id: 'evt_after_big', created: 2, type: 'session.execution.succeeded', data: { sessionID: SES } }
+      response.write(': heartbeat\n\n' + 'data: ' + 'x'.repeat(2048) + '\n\n' + 'data: ' + JSON.stringify(succeeded) + '\n\n')
       return
     }
     replyJson(response, 404, {})
   })
-  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, maxAttempts: 3, connectTimeoutMs: 500, maxBufferBytes: 32 * 1024 })
+  const events = healthStream({ shortLivedMs: 20, backoffMs: 10, maxAttempts: 3, connectTimeoutMs: 500, maxBufferBytes: 512 })
   const server = makeServer({ id: 'sdk-oversized', url: fake.url, apiVersion: '2' })
   let dispose
   try {
     dispose = events.subscribeEvents(server)
-    await waitFor(function () { return server.sse.state === 'open' && server.sse.droppedFrames === 1 }, 3000)
-    assert.equal(server.sse.state, 'open', 'a dropped frame must not kill the stream')
-    assert.equal(server.sse.skipping, false, 'a complete frame needs no skip')
     const idle = new Promise(function (resolve) { events.subscribeIdle(server, SES, resolve) })
-    writeEvent(stream, { id: 'evt_after_big', created: 2, type: 'session.execution.succeeded', data: { sessionID: SES } })
-    assert.equal(await idle, 'succeeded')
+    assert.equal(await idle, 'succeeded', 'the frame after the dropped one still arrives')
     assert.equal(server.sse.droppedFrames, 1)
+    assert.equal(server.sse.skipping, false, 'a complete dropped frame must not set the skip state')
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a 3xx redirect is not followed and backs off instead of failing', async function () {
+  let opens = 0
+  let redirectTarget = 0
+  let stream
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      opens += 1
+      if (opens === 1) {
+        // A cross-origin/proxy redirect that would land on a 401 if followed.
+        response.writeHead(302, { location: '/api/event-auth-required' })
+        response.end('')
+        return
+      }
+      openSse(response)
+      stream = response
+      return
+    }
+    if (request.url === '/api/event-auth-required') {
+      redirectTarget += 1
+      replyJson(response, 401, { _tag: 'UnauthorizedError', message: 'Unauthorized' })
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = healthStream({ shortLivedMs: 30, backoffMs: 150, idleTimeoutMs: 1000, connectTimeoutMs: 500 })
+  const server = makeServer({ id: 'sdk-redirect', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    // The raw 3xx must be classified as a transient http-3xx (the old transport
+    // did the same), never followed into the 401 → terminal "unauthorized".
+    await waitFor(function () { return server.sse.lastErrorCode === 'http-302' }, 3000)
+    assert.equal(redirectTarget, 0, 'the redirect target must not be requested')
+    assert.notEqual(server.sse.state, 'failed')
+    await waitFor(function () { return server.sse.state === 'open' && server.sse.connects === 1 && stream !== undefined }, 4000)
+    assert.equal(redirectTarget, 0)
+    assert.equal(server.sse.lastErrorCode, undefined)
+  } finally {
+    if (dispose !== undefined) dispose()
+    await fake.close()
+  }
+})
+
+test('sdk: a near-limit frame followed by a small frame is not rejected by the SDK buffer cap', async function () {
+  // Regression for the multi-frame enqueue bug: the SDK parser checks its read
+  // buffer (>16 MiB) before splitting frames. Joining a near-limit frame and a
+  // small one into one chunk exceeded that cap and killed the whole subscription
+  // (without even counting a dropped frame). One enqueue per frame fixes it.
+  const CAP = 16 * 1024 * 1024
+  const bigPrefix = JSON.stringify({ id: 'evt_big', created: 1, type: 'session.text.delta', data: { sessionID: SES, delta: '' } })
+  // Make the frame one small trailing frame away from the cap: a single chunk
+  // holding both is over it, each frame alone is not.
+  const padding = 'x'.repeat(CAP - 12 - bigPrefix.length)
+  const big = { id: 'evt_big', created: 1, type: 'session.text.delta', data: { sessionID: SES, delta: padding } }
+  const small = { id: 'evt_small', created: 2, type: 'session.execution.succeeded', data: { sessionID: SES } }
+  let eventRequests = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/event') {
+      eventRequests += 1
+      response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' })
+      response.write('data: ' + JSON.stringify(big) + '\n\ndata: ' + JSON.stringify(small) + '\n\n')
+      return
+    }
+    replyJson(response, 404, {})
+  })
+  const events = createStream()
+  const server = makeServer({ id: 'sdk-near-limit', url: fake.url, apiVersion: '2' })
+  let dispose
+  try {
+    dispose = events.subscribeEvents(server)
+    await waitFor(function () {
+      return (server.events || []).some(function (event) { return event.wireType === 'session.execution.succeeded' })
+    }, 30000)
+    assert.equal(eventRequests, 1, 'the stream must not reconnect: both frames arrived on the first connection')
+    assert.equal(server.sse.state, 'open')
+    assert.equal(server.sse.droppedFrames === undefined ? 0 : server.sse.droppedFrames, 0, 'neither frame is oversized on its own')
   } finally {
     if (dispose !== undefined) dispose()
     await fake.close()

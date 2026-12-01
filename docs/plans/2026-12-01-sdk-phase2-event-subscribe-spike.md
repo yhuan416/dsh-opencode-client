@@ -89,6 +89,12 @@ SDK 版本：`@opencode/client@2.4.2`（`packages/client` 的 promise 入口）�
 合法帧（≤上限）再转发给 SDK。这样 `droppedFrames` / 流不中断 / 其他 session 不受影响全部保留，
 SDK 仍负责真正的 SSE 解码与事件解析。
 
+**关键约束（评审补充）**：SDK 解析器是「先把 read chunk 追加进 buffer，再检查 `buffer.length > 16MiB`，
+最后才拆帧」，所以守卫**必须一帧一次 enqueue**。把同一次 pull 里拆出的多个帧拼成一个 chunk，会让
+「近上限合法帧（如 16777210）+ 尾随小帧（如 100）」共用一次 read，buffer 超 16 MiB → 整条订阅被
+`SseEventTooLarge` 误杀（且 `droppedFrames` 不增加、两帧全丢）。实现与回归用例（`test/sse.test.js`
+「near-limit frame followed by a small frame」）已按此约束锁定。
+
 ## A.5 abort
 
 | 场景 | 结果 |
@@ -145,11 +151,13 @@ spike 结论判定「可安全替换」，`lib/sse.js` 已按 A.7 实施，并�
 
 | 验证项 | 结果 |
 | --- | --- |
-| `npm run check` | **375/375 通过**（含原有 23 条 sse 测试原样通过 + 新增 7 条 SDK supervisor 用例） |
+| `npm run check` | **379/379 通过**（含原有 23 条 sse 测试原样通过 + 新增 9 条 SDK supervisor 用例；board 3 条回退用例） |
 | 真机 e2e（`scripts/e2e-live.mjs`） | e5 **11/11**、n100 **11/11**（probe / 读面 / 建会话+异步委派 / 结构化 / follow-up / shell / workspace / fork+compact / abort / v1 unsupported） |
 | 插件级 SSE（e5/n100） | `state=open, connects=1, healthy=true`；真实 prompt 后 `subscribeIdle` 收到 `succeeded`、`server.progress.status=idle`、events 环形缓冲记录到 `session.execution.succeeded`、`droppedFrames=0`；`dispose()` 后连接关闭、无重连 |
 | 真机 board 读面（e5/n100） | `scripts/probe-observation.mjs` 正常输出（探测 v2、sessions 250/401、running/pending 计数） |
-| 保护等价性 | 超大帧 → `limitEventFrames` 整帧丢弃且流保持 open（新测试锁定）；403/非 SSE 200/坏帧/重连/dispose 均有新测试 |
+| 保护等价性 | 超大帧 → `limitEventFrames` 整帧丢弃且流保持 open（完整帧不置 `skipping`，续帧才置）；一帧一次 enqueue（近上限帧+尾随小帧不重连）；3xx 不跟随（`redirect:'manual'`，记 `http-3xx` 退避）；403/非 SSE 200/坏帧/重连/dispose 均有新测试；per-session 回退对裸数组/`text/plain`+JSON 保留 parse-first 兜底 |
 
-需要 root 复核的取舍：①单帧守护是新增的一小段传输层代码（只做帧边界/丢弃，不做 JSON 解析）；
-②坏 JSON 帧由「跳过」变「重连」；③`types` 过滤不使用。详见任务报告。
+需要 root 复核的取舍：①单帧守护是新增的一小段传输层代码（只做帧边界/丢弃，不做 JSON 解析），且必须
+维持「一帧一次 enqueue」；②坏 JSON 帧由「跳过」变「重连」；③`types` 过滤不使用；④per-session pending
+回退保留 parse-first 的旧解析作为「SDK 解不开」时的兜底（裸数组 / `text/plain` + JSON），合规 server
+仍只发一次请求。详见任务报告。
