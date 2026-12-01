@@ -36,6 +36,15 @@
   透传 `request.signal`，页面关闭后远端扫描立即停止；取消归类 `opencode.aborted`，aborted 的
   pending 读取不会被当成"端点不支持"，看板「需要你」快照不被清空。
 
+- **v1 兜底判定收紧 + 单独预算**（#90 P3）：`/api/info` 404 后探测 `/global/health` 只在返回**显式 1.x
+  version** 时判 v1（`{healthy:true}` 无 version、或返回 SPA HTML 均保持瞬态），避免未来 v2 形状被
+  永久钉成 v1；兜底使用独立 2 s 超时，最坏探测不再翻倍。
+- **`/sse/retry` 的 409 带机器码**（#90 P3）：`not-running` / `disposed` / `retrying`；设置页按
+  `code === "retrying"` 显示「正在重连，请稍候…」，不再匹配英文文案。
+- 瞬态探测负缓存 TTL 8 s → **15 s**，与看板整轮刷新（每 3 个 5 s tick）对齐，黑洞型故障每次刷新
+  最多付一次探测成本。
+- `test/agents.test.js` 的端口预留竞态改为固定 `127.0.0.1:1`（必然拒绝），不再抢端口。
+
 ### Changed
 
 - **必填参数进 schema**（#97）：`task` / `session` / `command` / `path` / `query` / `confirm` 等 20 个

@@ -42,19 +42,10 @@ function startGoodServer() {
 }
 
 /** Reserve then release a port so the URL is certainly not listening. */
-function closedPortUrl() {
-  return new Promise(function (resolve) {
-    const probe = http.createServer(function () {})
-    probe.listen(0, '127.0.0.1', function () {
-      const port = probe.address().port
-      probe.close(function () { resolve('http://127.0.0.1:' + port) })
-    })
-  })
-}
-
 test('one unreachable server does not erase the other servers\' agents', async function () {
   const good = await startGoodServer()
-  const deadUrl = await closedPortUrl()
+  // Port 1 refuses immediately: no reserve/release window for another test to reuse.
+  const deadUrl = 'http://127.0.0.1:1'
   try {
     const servers = normalizeServers([
       { id: 'dead', url: deadUrl, password: 'secret' },
@@ -74,7 +65,8 @@ test('one unreachable server does not erase the other servers\' agents', async f
 
 test('a good-first ordering also keeps the healthy agents', async function () {
   const good = await startGoodServer()
-  const deadUrl = await closedPortUrl()
+  // Port 1 refuses immediately: no reserve/release window for another test to reuse.
+  const deadUrl = 'http://127.0.0.1:1'
   try {
     const servers = normalizeServers([
       { id: 'good', url: good.url, password: 'secret' },

@@ -708,16 +708,29 @@ test('POST /sse/retry validates the target and refuses duplicate work', async fu
   response = await call(route, {})
   assert.equal(response.status, 400, 'a missing id needs an explicit choice when several servers exist')
 
+  // No live stream at all: a conflict, but a different machine code than a
+  // disposed or in-flight stream.
+  route = retryRoute([server('a', undefined)])
+  response = await call(route, { server: 'a' })
+  assert.equal(response.status, 409)
+  const notRunning = await response.json()
+  assert.equal(notRunning.code, 'not-running')
+  assert.match(notRunning.error, /not running/)
+
   // Disposed stream (plugin reloading) and an in-flight retry are both conflicts.
   route = retryRoute([server('a', { state: 'failed', disposed: true, retry: function () { return true } })])
   response = await call(route, { server: 'a' })
   assert.equal(response.status, 409)
-  assert.match((await response.json()).error, /disposed/)
+  const disposed = await response.json()
+  assert.equal(disposed.code, 'disposed')
+  assert.match(disposed.error, /disposed/)
 
   route = retryRoute([server('a', { state: 'reconnecting', retry: function () { return false } })])
   response = await call(route, { server: 'a' })
   assert.equal(response.status, 409)
-  assert.match((await response.json()).error, /already reconnecting/)
+  const retrying = await response.json()
+  assert.equal(retrying.code, 'retrying')
+  assert.match(retrying.error, /already reconnecting/)
 
   // A single configured server can be retried without repeating its id.
   let retried = 0
