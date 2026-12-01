@@ -41,7 +41,7 @@ dsh web 宿主进程
 │   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
 │   ├── lib/routes.js            /api/opencode-client/* 宿主路由（15 条：14 条 UI + /list，1.x 兼容承诺内，随 3.0.0 再评估）
-│   └── lib/tools.js             28 个面向模型的 opencode_* 工具
+│   └── lib/tools.js             29 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
 远端机器

@@ -108,7 +108,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>看板页 · 设置分区"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>28 × opencode_*"]
+        TOOLS["tools<br/>29 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -164,7 +164,7 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-28 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+29 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
@@ -209,7 +209,9 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   深链和插件看板卡片才是打开远端会话的入口；`sessionLink: false` 可关掉通知里那行 provenance。
 - **回合制续聊** — `opencode_prompt` 向已有远端会话发一条消息（默认 fire-and-forget，
   `wait=true` 则阻塞等本轮结束）；用 `opencode_messages`/`opencode_progress` 读回复，再发下一条。
-  远端会话可跨 dsh 回合长期存活。
+  远端会话可跨 dsh 回合长期存活。fire-and-forget 且 `delivery=steer|queue` 时返回值带 `inboxId`
+  （OpenCode 2.4 回 `SessionInboxUser`），可直接用 `opencode_inbox` 改投递/取消，不用先 list 一次；
+  `wait=true` 行为不变、不返回 inbox id。
 - **完成等待** — SSE 事件驱动（远端结束立即返回），5s 轮询兜底，再阻塞等待。
   完成判定来自 `session.execution.succeeded|failed|interrupted`。完成的等待轮次被 dsh 消费后同样
   自动点掉远端未读（某台 server 设 `autoSeenDelegations: false` 关闭）。
@@ -239,6 +241,12 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。
 - **会话信息** — 工具 `opencode_session_info`（title/summary/todos/diff、model#variant、agent、
   parent/fork 来源与时间；无 model 时显示 `(server default)`；todo 从 `todowrite` 推导）。
+- **上下文占用** — 工具 `opencode_session_context`（**只读**，需 OpenCode ≥ 2.4；更老的 server 会
+  得到版本提示而不是裸 404）：远端模型当前实际携带的上下文——总消息数、按类型计数、最早/最新时间、
+  成本、最新几个消息 id，以及两种 token 口径：逐条 assistant 求和 = **消耗量**，不是当前窗口
+  （缓存上下文会重复、会高估窗口）；`window:` 行用「最后一条 assistant 的 input + cache.read」
+  近似当前窗口。**不返回消息正文与 tool 输出**（端点
+  返回的是整个上下文窗口）；续聊前可用它判断会话有多满。
 - **委派台账** — 每次委派（原生 `opencode-<id>` provider）在本进程留一行：
   server、任务、目录、耗时、结果、失败身份（`errorName`/`errorCode`）、该会话的 tokens/成本与父会话。
   用 `opencode_delegations` 或 `GET /api/opencode-client/delegations` 读（`DELETE` 清空），设置页显示最近 5 条。
@@ -457,7 +465,7 @@ session 运行生命周期（`lib/session-run.js`）：同一套建会话、交�
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：28 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告

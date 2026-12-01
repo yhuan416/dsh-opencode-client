@@ -11,6 +11,7 @@ import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { cancelInbox, describeInboxItem, inboxCompatibilityHint, inboxVersionHint, listInbox, updateInboxDelivery } from '../lib/inbox.js'
 import { buildPrompt } from '../lib/delegate.js'
+import { makeToolHarness } from './helpers/tool-harness.js'
 
 const ITEM = { id: 'inbox_1', sessionID: 'ses_1', time: { created: 1 }, type: 'user', payload: { text: 'queue this' }, delivery: 'steer' }
 
@@ -157,6 +158,62 @@ test('a failed probe (404) is never reported as an old OpenCode version', async 
     const server = normalizeServers([{ id: 'bad', url: fake.url, password: 'secret' }])[0]
     // /api/info 404 says "wrong url / proxy / still starting", not "2.3".
     assert.equal(await inboxCompatibilityHint(server), null)
+  } finally {
+    await fake.close()
+  }
+})
+
+/** opencode_prompt with its real transport, against the fake server. */
+function promptTool(servers) {
+  return makeToolHarness(servers).tool('opencode_prompt')
+}
+
+test('fire-and-forget prompt prints the inbox id for steer and queue without another request', async function () {
+  for (const delivery of ['steer', 'queue']) {
+    resetOcClients()
+    const fake = await startServer(function (request, response) {
+      const body = request.body === '' ? {} : JSON.parse(request.body)
+      return reply(response, 200, { data: { id: 'inbox_1', sessionID: 'ses_1', type: 'user', time: { created: 1 }, payload: { text: body.text }, delivery: body.delivery } })
+    })
+    try {
+      const text = await promptTool([makeServer(fake.url)]).execute({ server: 'v2', session: 'ses_1', message: 'hello', delivery: delivery })
+      assert.equal(fake.requests.length, 1, 'no list round-trip is needed to learn the id')
+      assert.equal(JSON.parse(fake.requests[0].body).delivery, delivery)
+      assert.match(text, new RegExp('inboxId=inbox_1, delivery=' + delivery))
+      assert.match(text, /opencode_inbox\(action=steer\|queue\|cancel, id=inbox_1\)/)
+      assert.match(text, /while the message is still unconsumed/)
+      assert.match(text, /opencode_messages or opencode_progress/)
+    } finally {
+      await fake.close()
+    }
+  }
+})
+
+test('fire-and-forget prompt without an inbox id keeps the old output and says so', async function () {
+  resetOcClients()
+  const fake = await startServer(function (request, response) { reply(response, 200, { data: {} }) })
+  try {
+    const text = await promptTool([makeServer(fake.url)]).execute({ server: 'v2', session: 'ses_1', message: 'hello' })
+    assert.match(text, /^sent to ses_1 on v2 \(no inbox id returned by this server\);/)
+    assert.doesNotMatch(text, /inboxId=/)
+    assert.match(text, /read the reply with opencode_messages or opencode_progress/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an inbox id without an echoed delivery does not invent a delivery or a cancel hint', async function () {
+  resetOcClients()
+  const fake = await startServer(function (request, response) {
+    // No `delivery` in the payload: 2.4 echoes it, but never assume it.
+    return reply(response, 200, { data: { id: 'inbox_2', sessionID: 'ses_1', type: 'user', time: { created: 1 }, payload: { text: 'x' } } })
+  })
+  try {
+    const text = await promptTool([makeServer(fake.url)]).execute({ server: 'v2', session: 'ses_1', message: 'hello', delivery: 'queue' })
+    assert.match(text, /inboxId=inbox_2/)
+    assert.doesNotMatch(text, /delivery=/)
+    assert.doesNotMatch(text, /opencode_inbox/)
+    assert.match(text, /read the reply with opencode_messages or opencode_progress/)
   } finally {
     await fake.close()
   }

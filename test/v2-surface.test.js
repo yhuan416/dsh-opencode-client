@@ -23,6 +23,7 @@ import { forkSession, summarize, sessionChildren, initSession } from '../lib/man
 import { ensureSession, sendSessionMessage, prepareTurn, modelRef, trackRun, runKey } from '../lib/session-run.js'
 import { buildPrompt, captureTurnBaseline, extractAssistant, v2PromptBody, asyncPrompt, waitAssistant } from '../lib/delegate.js'
 import { createInteractions, questionPolicyOf } from '../lib/interactions.js'
+import { makeToolHarness } from './helpers/tool-harness.js'
 
 const SESSION = {
   id: 'ses_1',
@@ -41,13 +42,14 @@ const SESSION = {
 function startServer() {
   return new Promise(function (resolve) {
     const requests = []
+    const state = {}
     const server = http.createServer(function (request, response) {
       const chunks = []
       request.on('data', function (chunk) { chunks.push(chunk) })
       request.on('end', function () {
         const entry = { method: request.method, url: request.url, headers: request.headers, body: Buffer.concat(chunks).toString('utf8') }
         requests.push(entry)
-        handle(entry, response)
+        handle(entry, response, state)
       })
     })
     server.listen(0, '127.0.0.1', function () {
@@ -75,7 +77,7 @@ function noContent(response) {
   response.end()
 }
 
-function handle(entry, response) {
+function handle(entry, response, state) {
   const url = new URL(entry.url, 'http://localhost')
   const path = url.pathname
   if (path === '/api/info') return json(response, 200, { version: '2.3.0' })
@@ -136,7 +138,21 @@ function handle(entry, response) {
   }
   if (path === '/api/session/ses_1') return json(response, 200, { data: SESSION })
   if (path === '/api/session/ses_1/diff') return json(response, 200, { data: [] })
-  if (path === '/api/session/ses_1/prompt') return json(response, 200, { data: { id: 'msg_new' } })
+  if (path === '/api/session/ses_1/prompt') return json(response, 200, { data: { id: 'msg_new', sessionID: 'ses_1', type: 'user', payload: { text: 'x' }, delivery: 'steer' } })
+  // wait=true turn: the baseline idle is old, a new idle appears after the prompt.
+  if (path === '/api/session/ses_waited/prompt') {
+    state.waitedPrompted = true
+    return json(response, 200, { data: { id: 'inbox_wait', sessionID: 'ses_waited', type: 'user', payload: { text: 'x' }, delivery: 'steer' } })
+  }
+  if (path === '/api/session/ses_waited/view') return noContent(response)
+  if (path === '/api/session/ses_waited/message') {
+    if (url.searchParams.get('type') === 'idle') {
+      const created = state.waitedPrompted === true ? 900 : 300
+      const id = state.waitedPrompted === true ? 'msg_idle_new' : 'msg_idle_old'
+      return json(response, 200, { data: [{ id: id, type: 'idle', outcome: 'succeeded', time: { created: created } }] })
+    }
+    return json(response, 200, { data: [{ id: 'msg_answer', type: 'assistant', time: { created: 800 }, content: [{ type: 'text', text: 'WAITED ANSWER' }] }] })
+  }
   if (path === '/api/session/ses_1/agent') return noContent(response)
   if (path === '/api/session/ses_1/model') return noContent(response)
   if (path === '/api/session/ses_1/interrupt') return json(response, 200, { interrupted: true })
@@ -447,6 +463,8 @@ test('v2 prompts: create carries location/agent/model, prompt has text, agent/mo
 
     const sent = await sendSessionMessage(server, 'ses_1', body, { wait: false, agent: 'build', model: { providerID: 'p', modelID: 'm1' } })
     assert.equal(sent.accepted, true)
+    assert.equal(sent.inboxId, 'msg_new', 'the SessionInboxUser id is returned to the caller')
+    assert.equal(sent.delivery, 'steer')
     assert.ok(lastRequest(fake, 'POST', '/api/session/ses_1/prompt'))
     assert.ok(lastRequest(fake, 'POST', '/api/session/ses_1/agent'))
     const modelBody = JSON.parse(lastRequest(fake, 'POST', '/api/session/ses_1/model').body)
@@ -459,6 +477,36 @@ test('v2 prompts: create carries location/agent/model, prompt has text, agent/mo
     assert.equal(baseline.id, 'msg_idle', 'the poll baseline is the previous idle id')
     assert.equal(baseline.createdAt, 300, 'the remote idle time is the completion-clock baseline')
     assert.equal(extractAssistant({ type: 'assistant', content: [{ type: 'text', text: 'answer' }] }).text, 'answer')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('wait=true returns the turn text and no inbox id', async function () {
+  const fake = await startServer()
+  try {
+    const server = makeServer(fake)
+    const sent = await sendSessionMessage(server, 'ses_waited', { text: 'x' }, { wait: true })
+    assert.equal(sent.waited, true)
+    assert.equal(sent.text, 'WAITED ANSWER')
+    assert.equal('inboxId' in sent, false, 'a waited turn settles on the next execution; no inbox item is surfaced')
+    assert.equal('delivery' in sent, false)
+  } finally {
+    await fake.close()
+  }
+})
+
+/** opencode_prompt with its real transport, against the fake server. */
+function promptTool(servers) {
+  return makeToolHarness(servers).tool('opencode_prompt')
+}
+
+test('opencode_prompt(wait=true) tool text returns the turn text and no inbox id', async function () {
+  const fake = await startServer()
+  try {
+    const text = await promptTool([makeServer(fake)]).execute({ server: 'v2', session: 'ses_waited', message: 'x', wait: true })
+    assert.match(text, /^server v2 session ses_waited:\n\nWAITED ANSWER$/)
+    assert.doesNotMatch(text, /inboxId/)
   } finally {
     await fake.close()
   }

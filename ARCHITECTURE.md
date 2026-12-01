@@ -46,7 +46,7 @@ dsh web host process
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
 │   ├── lib/routes.js            /api/opencode-client/* host routes (15: 14 UI + /list, in the 1.x promise until 3.0.0)
-│   └── lib/tools.js             28 model-facing opencode_* tools
+│   └── lib/tools.js             29 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
 remote machines

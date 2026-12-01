@@ -46,6 +46,7 @@ function makeHarness(options) {
     readMessages: spy('readMessages', []),
     collectAgents: spy('collectAgents'),
     collectSessionInfo: spy('collectSessionInfo', { session: {}, todos: [], diffs: [] }),
+    collectSessionContext: spy('collectSessionContext', { count: 0, text: 'messages: 0 (empty context)' }),
     collectModels: spy('collectModels'),
     collectCommands: spy('collectCommands'),
     collectSkills: spy('collectSkills'),
@@ -93,6 +94,7 @@ const REQUIRED = {
   opencode_delegate: ['task'],
   opencode_messages: ['session'],
   opencode_session_info: ['session'],
+  opencode_session_context: ['session'],
   opencode_command: ['session', 'command'],
   opencode_shell: ['session', 'command'],
   opencode_read_file: ['path'],
@@ -107,10 +109,17 @@ const REQUIRED = {
   opencode_inbox: ['session'],
 }
 
+test('all 29 tool definitions are registered (count drift gate, runs without dsh-tools too)', function () {
+  const harness = makeHarness()
+  assert.equal(harness.raws.length, 29, 'all 29 tool definitions must compile')
+})
+
 test('every tool definition compiles under the real dsh DSL (required params included)', function (t) {
   if (realTools === undefined) return t.skip('dsh-tools is not resolvable on this host')
   const harness = makeHarness()
-  assert.equal(harness.raws.length, 28, 'all 28 tool definitions must compile')
+  // In an environment that *does* have dsh-tools, lock that every one of the
+  // definitions survives real-DSL compilation (not just the raw authoring objects).
+  assert.equal(harness.compiled.length, 29, 'all 29 definitions must compile under the real dsh DSL')
   // The authoring annotation must survive compilation: dsh turns
   // `required: true` on a property into the wire-level `parameters.required`.
   for (const name of Object.keys(REQUIRED)) {
