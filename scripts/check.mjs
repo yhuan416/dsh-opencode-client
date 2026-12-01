@@ -239,21 +239,22 @@ const httpSource = readFileSync(new URL('../lib/http.js', import.meta.url), 'utf
 assert.match(httpSource, /export const LEGACY_PROBE_TIMEOUT_MS = 2000/)
 assert.match(httpSource, /Number\.parseInt\(version, 10\) !== 1/)
 assert.match(httpSource, /export const TRANSIENT_PROBE_CACHE_MS = 15000/)
-// 2.1.0 SDK Phase 1: the version probe is the generated client's
-// `server.info()`, not a hand-written GET /api/info. Keep it that way (the
-// probe owns a minimal client instance so http.js never imports oc-client.js).
+// Source anchors only (behavior is asserted in test/http.test.js and
+// test/sdk-phase1.test.js): the probe must stay on the generated client, and
+// the two read paths must not drift back to the raw/deprecated call.
 assert.match(httpSource, /function createProbeClient\(server\)/)
-assert.match(httpSource, /client\.server\.info\(\{ signal:/)
+assert.match(httpSource, /client\.server\.info\(/)
+assert.match(httpSource, /redirect: 'manual'/)
 assert.doesNotMatch(httpSource, /requestRaw\(server, '\/api\/info'/)
 assert.match(routesSource, /code: 'retrying'/)
 assert.match(clientSource, /payload\.code === "retrying"/)
 const sessionsSource = readFileSync(new URL('../lib/sessions.js', import.meta.url), 'utf8')
 assert.match(sessionsSource, /statsInflight/)
-// Stats and active reads are SDK calls: `client.session.stats` is deprecated
-// upstream (removed in the next minor), and `session.active` replaced the raw
-// /session/active read. Neither may fall back to opencodeValue.
+// `client.session.stats` is deprecated upstream (removed in the next minor);
+// also catch the quoted/bracket spellings of the same call.
+const deprecatedStatsCall = /client(?:\s*\.\s*session\s*\.\s*stats|\[\s*['"]session['"]\s*\]\s*\.\s*stats|\s*\.\s*session\s*\[\s*['"]stats['"]\s*\]|\[\s*['"]session['"]\s*\]\s*\[\s*['"]stats['"]\s*\])\s*\(/
+assert.doesNotMatch(sessionsSource, deprecatedStatsCall)
 assert.match(sessionsSource, /client\.experimental\.session\.stats\(/)
-assert.doesNotMatch(sessionsSource, /client\.session\.stats\(/)
 assert.match(sessionsSource, /client\.session\.active\(/)
 assert.doesNotMatch(sessionsSource, /opencodeValue\(server, '\/session\/active'/)
 const insightsSource = readFileSync(new URL('../lib/insights.js', import.meta.url), 'utf8')

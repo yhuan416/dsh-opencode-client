@@ -69,7 +69,7 @@ test('phase 1: the probe is one SDK server.info() call carrying Basic auth', asy
     assert.equal(info.detail, '2.4.2')
     assert.equal(fake.hits('/api/info'), 1)
     assert.equal(fake.requests[0].headers.authorization, BASIC)
-    assert.equal(fake.requests[0].headers.accept, '*/*', 'the generated client sends its own accept header')
+    assert.equal(fake.requests[0].headers.accept, 'application/json', 'the probe asks for JSON like the hand-written transport did')
     // Cached: later calls reuse the probe instead of re-hitting /api/info.
     await ensureApiVersion(server)
     assert.equal(fake.hits('/api/info'), 1)

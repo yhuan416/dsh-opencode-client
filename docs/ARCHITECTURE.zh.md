@@ -83,9 +83,11 @@ HTTP 路由调用 ──▶ lib/routes.js ─┘
 `oc-client.js` 每台 server（id + url + password）缓存一个 client，负责调用超时并把 client 错误
 映射成 `OpenCodeError`；路径、Basic 认证与响应包络由 `@opencode/client` 负责。`http.js` 仍负责
 `/api/info` 探测（自建最小 `@opencode/client` 实例的 `client.server.info()`，用公开 `fetch` 钩子记录
-状态码做诊断；避免 import `oc-client.js` 造成 `requireV2` 循环/自等待）、少量诊断调用的 Basic 认证与 v1 拒绝。
-tools / routes 不感知版本；不支持的端点或参数在模块内转成明确的 `OpenCodeError` 或工具错误文本，
-不会退化成空数据。
+状态码做诊断，并恢复手工传输的保证：不跟随重定向、先解析 JSON 再看 content-type、8 MiB 上限；
+避免 import `oc-client.js` 造成 `requireV2` 循环/自等待）、少量诊断调用的 Basic 认证与 v1 拒绝。
+手工 `requestRaw` 仍用于 v1 `/global/health` 兜底、`/probe` 路由的二次 `/info` 校验与
+per-session permission/form 回退，其余调用都走生成的 client。tools / routes 不感知版本；
+不支持的端点或参数在模块内转成明确的 `OpenCodeError` 或工具错误文本，不会退化成空数据。
 
 直接调用从不经过远端模型：shell 命令、文件读取、git status/diff、目录列举、搜索、abort、
 消息发送都是确定性的 HTTP 请求。
@@ -162,7 +164,7 @@ GET /api/event（Basic），每台 server，重连/退避
 | 读面在 `sessions` / `catalog` / `workspace` 归一化 | 所有工具只消费统一形状，API 差异集中、可测试，不会泄漏到工具定义 |
 | `@opencode/client` 锁定精确版本 | 升级是刻意行为：先验证兼容性，再单独发版抬高 pin |
 | 探测一次并记录失败原因 | 401 表示密码错误；其它失败可在启动日志与 `server.versionProbe` 诊断，而不是静默 |
-| 探测走 `@opencode/client`（`client.server.info()`） | 传输只有一条代码路径；探测用记录状态码的 `fetch` 保留按状态的诊断，最小实例避免 `oc-client` → `requireV2` 的循环/自等待 |
+| 探测走 `@opencode/client`（`client.server.info()`），`requestRaw` 仅留兜底 | 探测用 `fetch` 钩子保留按状态的诊断（不跟随重定向、先解析 JSON、8 MiB 上限），最小实例避免 `oc-client` → `requireV2` 的循环/自等待；剩余手工调用都是生成 client 覆盖不到的诊断兜底 |
 | 传输失败一律抛 `OpenCodeError`，不降级为空数据 | 401、HTML/SPA、非 JSON、非 2xx、超时都是显式错误，避免“0 条结果”掩盖真实故障 |
 | v2 无对应端点的能力：能补则补，不能补才显式失败 | 文本 find / session todo 用 v2 原生能力补回；share、tool ids 没有替代端点，返回明确错误/提示 |
 | 结构化输出用 prompt 约束，而非 `format=` | schema 跨模型可移植，结果在本地校验 |

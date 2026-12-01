@@ -166,9 +166,10 @@ oversized icon, injected syntax error) and fails on all four.
 
 ## OpenCode compatibility
 
-Only OpenCode 2 is supported (**v1 removed in 1.0.0**). Every request goes through
-`@opencode/client` (pinned `2.4.2`) and carries HTTP Basic auth (username `opencode`, password from
-the serve process' `OPENCODE_SERVER_PASSWORD`). `apiVersion: auto|2` is accepted (`auto` probes
+Only OpenCode 2 is supported (**v1 removed in 1.0.0**). Calls go through
+`@opencode/client` (pinned `2.4.2`) and carry HTTP Basic auth (username `opencode`, password from
+the serve process' `OPENCODE_SERVER_PASSWORD`); a few diagnostic fallbacks (v1 `/global/health`,
+`/probe`'s second `/info`, permission/form polling) still use the hand-written transport. `apiVersion: auto|2` is accepted (`auto` probes
 `/api/info` through `client.server.info()`); a missing password or HTTP 401 records one diagnosable
 reason on `server.versionProbe`, and any v1 answer is rejected — never silently routed to old paths.
 Stats come from `client.experimental.session.stats()` and running sessions from

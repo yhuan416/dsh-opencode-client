@@ -628,3 +628,115 @@ test('an unparseable server url is a loud invalid_url, not a version decision', 
   })
   assert.equal(server.versionProbe, undefined)
 })
+
+test('a 3xx probe answer is a transient failure and never writes versionProbe', async function () {
+  // The generated client default would follow the redirect and could land on the
+  // OpenCode web SPA (200 HTML) — pinning a permanent v1 decision for a server
+  // that merely answered a transient redirect.
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') {
+      response.writeHead(302, { location: '/spa' })
+      response.end('')
+      return
+    }
+    reply(response, 200, '<!doctype html><html><title>OpenCode</title></html>', 'text/html')
+  })
+  try {
+    const server = makeServer({ id: 'redirected', url: fake.url, password: 'secret' })
+    await assert.rejects(ensureApiVersion(server), function (error) {
+      assert.ok(error instanceof OpenCodeError)
+      assert.equal(error.code, 'opencode.probe_http')
+      assert.equal(error.status, 302)
+      return true
+    })
+    assert.equal(server.versionProbe, undefined, 'a redirect must not become a cached version decision')
+    assert.equal(server.detectedVersion, undefined)
+    assert.equal(server.versionProbeTransient.code, 'opencode.probe_http')
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/api/info' }).length, 1)
+    assert.equal(fake.requests.some(function (entry) { return entry.url === '/spa' }), false, 'redirects are not followed')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a JSON probe body without a JSON content-type is accepted (parse-first)', async function () {
+  // Some front proxies mislabel JSON as text/plain; the hand-written probe
+  // parsed the body itself, so a valid 2.4.2 answer must still be detected.
+  const fake = await startServer(function (request, response) {
+    reply(response, 200, { version: '2.4.2', pid: 42 })
+  })
+  try {
+    const server = makeServer({ id: 'no-content-type', url: fake.url, password: 'secret' })
+    const info = await ensureApiVersion(server)
+    assert.equal(info.version, '2')
+    assert.equal(info.reason, 'probe-ok')
+    assert.equal(info.detail, '2.4.2')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a non-http(s) server url is an invalid_url before any request', async function () {
+  const server = makeServer({ id: 'ftp', url: 'ftp://127.0.0.1:2121', password: 'secret' })
+  await assert.rejects(ensureApiVersion(server), function (error) {
+    assert.ok(error instanceof OpenCodeError)
+    assert.equal(error.code, 'opencode.invalid_url')
+    assert.match(error.message, /only http:\/\/ and https:\/\//)
+    return true
+  })
+  assert.equal(server.versionProbe, undefined)
+})
+
+test('a network failure keeps the underlying cause in the message', async function () {
+  const fake = await startServer(function (request, response) { replyJson(response, 200, {}) })
+  const url = fake.url
+  await fake.close()
+  const server = makeServer({ id: 'refused', url: url, password: 'secret' })
+  await assert.rejects(ensureApiVersion(server), function (error) {
+    assert.equal(error.code, 'opencode.network')
+    // `fetch failed` alone is useless for diagnosis; the ECONNREFUSED detail of
+    // the inner cause must survive into the OpenCodeError message.
+    assert.match(error.message, /ECONNREFUSED/)
+    return true
+  })
+})
+
+test('a probe whose response body hangs is a timeout, not a version decision', async function () {
+  const fake = await startServer(function (request, response) {
+    response.writeHead(200, { 'content-type': 'application/json' })
+    if (typeof response.flushHeaders === 'function') response.flushHeaders()
+    // Headers arrive, the body never does: the wall-clock deadline must win.
+  })
+  try {
+    const server = makeServer({ id: 'body-hang', url: fake.url, password: 'secret' })
+    const started = Date.now()
+    await assert.rejects(ensureApiVersion(server, { timeoutMs: 150 }), function (error) {
+      assert.ok(error instanceof OpenCodeError)
+      assert.equal(error.code, 'opencode.timeout')
+      return true
+    })
+    assert.ok(Date.now() - started < 1800, 'the deadline bounds the body read')
+    assert.equal(server.versionProbe, undefined)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an oversized probe response is rejected instead of buffered', async function () {
+  const oversized = '{"version":"2.4.2","pid":1,"pad":"' + 'x'.repeat(9 * 1024 * 1024) + '"}'
+  const fake = await startServer(function (request, response) {
+    reply(response, 200, oversized, 'application/json')
+  })
+  try {
+    const server = makeServer({ id: 'oversized', url: fake.url, password: 'secret' })
+    await assert.rejects(ensureApiVersion(server), function (error) {
+      assert.ok(error instanceof OpenCodeError)
+      assert.equal(error.code, 'opencode.response_too_large')
+      return true
+    })
+    assert.equal(server.versionProbe, undefined)
+    assert.equal(server.versionProbeTransient.code, 'opencode.response_too_large')
+  } finally {
+    await fake.close()
+  }
+})

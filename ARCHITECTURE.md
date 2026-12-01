@@ -89,12 +89,15 @@ HTTP route call ──▶ lib/routes.js ──┘
 `oc-client.js` caches one client per server (id + url + password), applies a per-call timeout and
 maps client failures to `OpenCodeError`; `@opencode/client` owns paths, Basic auth and response
 envelopes. `http.js` probes `/api/info` through its own minimal generated client
-(`client.server.info()`; a status-capturing `fetch` keeps the 401/403/404/HTML/non-JSON diagnosis),
-adds Basic auth for the few diagnostic calls and rejects v1. The probe instance is created locally
-instead of imported from `oc-client.js`: that module awaits `requireV2` (→ `ensureApiVersion` → probe),
-so reusing it here would self-deadlock and close an import cycle. tools/routes are version
-agnostic; an unsupported endpoint or argument becomes an explicit `OpenCodeError` or tool error
-text, never empty data.
+(`client.server.info()`); a status-capturing `fetch` hook keeps the 401/403/404/HTML/non-JSON
+diagnosis and restores the hand-written transport's guarantees (no redirect following, parse-first
+JSON, an 8 MiB response cap). The probe instance is created locally instead of imported from
+`oc-client.js`: that module awaits `requireV2` (→ `ensureApiVersion` → probe), so reusing it here
+would self-deadlock and close an import cycle. The hand-written `requestRaw` is still used by the v1
+`/global/health` fallback, `/probe`'s second `/info` check and the per-session permission/form
+fallback; every other call is a generated-client call. tools/routes are version agnostic; an
+unsupported endpoint or argument becomes an explicit `OpenCodeError` or tool error text, never
+empty data.
 
 Direct calls never involve a remote model: shell commands, file reads, git status/diff,
 catalog listings, search, abort, prompt send are deterministic HTTP requests.
@@ -204,7 +207,7 @@ assembled per field `key` into `{key: value}`, and dismissal (reject / user clos
 | Normalize read surfaces in `sessions` / `catalog` / `workspace` | all tools consume one shape; API differences stay centralized and testable instead of leaking into tool definitions |
 | Pin `@opencode/client` to an exact version | upgrades are deliberate: compatibility is verified, then the pin is bumped and released independently |
 | Probe once and record failures | a 401 means a bad password; other failures are diagnosable (startup log + `server.versionProbe`) instead of silent |
-| Probe through `@opencode/client` (`client.server.info()`) | one transport code path; the probe keeps its status-based diagnosis via a status-capturing `fetch`, and a local instance avoids the `oc-client` → `requireV2` cycle/self-wait |
+| Probe through `@opencode/client` (`client.server.info()`) while `requestRaw` remains for fallbacks | the probe keeps its status-based diagnosis via a `fetch` hook (no redirects, parse-first JSON, 8 MiB cap), and a local instance avoids the `oc-client` → `requireV2` cycle/self-wait; the few remaining hand-written calls are diagnostic fallbacks the generated client does not cover |
 | Transport failures raise `OpenCodeError`, never degrade to empty data | 401, HTML/SPA, non-JSON, non-2xx and timeouts are explicit errors, so "0 results" cannot mask a real failure |
 | Capabilities without a v2 endpoint fail explicitly | share, tool ids, text find and session todos have no replacement endpoint; return a clear error/hint |
 | Structured output is prompt-enforced, not `format=` | schemas stay portable across models; result is validated locally |
