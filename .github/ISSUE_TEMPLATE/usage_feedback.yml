@@ -1,0 +1,73 @@
+name: Usage feedback / 使用反馈
+description: How you use dsh-opencode-client, what is confusing, or what is missing (not a bug report)
+title: "[feedback] "
+labels: ["feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the feedback. Use this form for usage, ideas and paper cuts — a
+        reproducible defect belongs in the bug template, and a conversation belongs in
+        [Discussions](https://github.com/yhuan416/dsh-opencode-client/discussions).
+        Remove passwords, tokens and private hostnames before submitting.
+        The plugin's **Settings → About → Copy diagnostics** button produces a paste-ready
+        block (plugin/server versions, probe and event-stream state; no URLs or passwords).
+
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What do you use it for?
+      description: How many servers, board / insights / delegation / native subagents, how often.
+      placeholder: |
+        Two OpenCode servers; mostly the board and delegation from dsh.
+    validations:
+      required: true
+
+  - type: textarea
+    id: good
+    attributes:
+      label: What works well?
+      description: Optional — what should not regress when this area changes.
+
+  - type: textarea
+    id: missing
+    attributes:
+      label: What is missing or confusing?
+      description: Ideas, paper cuts, documentation gaps, defaults you would change.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Board / insights (Web UI)
+        - Settings / plugin detail
+        - Agent tools (opencode_*)
+        - Subagent provider / delegation
+        - Embedded OpenCode Web UI
+        - Documentation / install
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: plugin-version
+    attributes:
+      label: Plugin version
+      description: Settings → About, the plugin detail page, or the diagnostics block. Optional.
+      placeholder: "2.3.1"
+
+  - type: input
+    id: dsh-version
+    attributes:
+      label: dsh version
+      placeholder: "0.2.2-rc.5"
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics (optional)
+      description: Paste the output of Settings → About → Copy diagnostics.
+      render: text

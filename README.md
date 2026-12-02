@@ -660,15 +660,20 @@ are kept in [docs/opencode-v2-migration.zh.md](docs/opencode-v2-migration.zh.md)
 
 ## Feedback & support
 
-- **Bugs / feature requests** go to GitHub Issues; the templates ask for the plugin version, the
-  dsh version, the OpenCode `/api/info` version, the affected surface and logs:
+- **Bugs** go to GitHub Issues; the bug template asks for the plugin version, the dsh version,
+  the OpenCode `/api/info` version, the affected surface and logs:
   <https://github.com/yhuan416/dsh-opencode-client/issues/new/choose>
+- **Suggestions and usage questions** go to GitHub Discussions (Ideas / Q&A / Show and tell; the
+  pinned "introduce your setup" thread is a good place to start):
+  <https://github.com/yhuan416/dsh-opencode-client/discussions>
 - **Security issues**: do not open a public issue; report privately as described in
   [SECURITY.md](SECURITY.md).
-- The settings page's About block links the same place, and the plugin detail page is this README.
+- The settings page's About block links the same places and offers **Copy diagnostics** (plugin
+  version, each server's OpenCode/API version, probe and event-stream state; no URLs or passwords)
+  so a report is one paste. The plugin detail page is this README.
 - dsh's built-in `/feedback` records **session feedback** as a local session event; it does not
-  reach the plugin author. Use the issues above for this plugin. There is no email channel — use
-  SECURITY.md when a report must stay private.
+  reach the plugin author. There is no email channel — use SECURITY.md when a report must stay
+  private.
 
 ## Notes
 

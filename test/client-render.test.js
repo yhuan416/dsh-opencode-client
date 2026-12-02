@@ -128,6 +128,37 @@ function renderTree(React, node, depth = 0) {
 
 const SUBJECT = { kind: 'bundle', pkg: { name: 'dsh-opencode-client' } }
 
+/** Depth-first search for one rendered node matching a predicate. */
+function findNode(node, predicate) {
+  if (node === null || node === undefined || typeof node !== 'object') return undefined
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = findNode(child, predicate)
+      if (found !== undefined) return found
+    }
+    return undefined
+  }
+  if (predicate(node)) return node
+  const children = node.props === undefined ? undefined : node.props.children
+  if (children === undefined) return undefined
+  return findNode(children, predicate)
+}
+
+test('the About block copies diagnostics without throwing when clicked', function () {
+  const { registered, React } = loadClient()
+  const detail = { kind: 'bundle', pkg: { name: 'dsh-opencode-client', version: '2.3.1' } }
+  React.reset()
+  const tree = renderTree(React, registered['plugins.detail.section#opencode-client']({ subject: detail }))
+  const button = findNode(tree, function (node) {
+    return node.type === 'button' && node.props !== undefined && node.props.children === '复制诊断信息'
+  })
+  assert.ok(button, 'the About block must render the copy-diagnostics button')
+  // The clipboard is unavailable in this sandbox, so the handler takes its legacy
+  // fallback and then reveals the text; it must never throw on a click.
+  assert.doesNotThrow(function () { button.props.onClick() })
+})
+
+
 test('every registered surface renders while its data is still loading', () => {
   const { registered, React } = loadClient()
   const names = Object.keys(registered).sort()
@@ -167,6 +198,11 @@ test('the settings About block is static identity only, with no upgrade check', 
   assert.match(flat, /关于 dsh-opencode-client/)
   assert.match(flat, /v2\.3\.0/)
   assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client/)
+  // Feedback entries: bugs to the issue forms, suggestions to Discussions, and
+  // one paste-ready diagnostics block for either.
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client\/issues\/new\/choose/)
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client\/discussions/)
+  assert.match(flat, /复制诊断信息/)
   // Updates are delegated to the Host: the block says where they live.
   assert.match(flat, /插件管理器的「版本 \/ 更新」入口/)
   // The plugin's own check is gone (copy, status, recheck button and retry).
@@ -184,6 +220,11 @@ test('the settings About block still renders without a reported version', () => 
   const flat = JSON.stringify(renderTree(React, registered['plugins.detail.section#opencode-client']({ subject: SUBJECT })))
   assert.match(flat, /关于 dsh-opencode-client/)
   assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client/)
+  // Feedback entries: bugs to the issue forms, suggestions to Discussions, and
+  // one paste-ready diagnostics block for either.
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client\/issues\/new\/choose/)
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client\/discussions/)
+  assert.match(flat, /复制诊断信息/)
   assert.doesNotMatch(flat, /"vundefined"|vundefined/)
 })
 
