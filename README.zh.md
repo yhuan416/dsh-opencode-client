@@ -431,7 +431,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
         # directory: /home/user/workspace   # 调用方未给目录时的默认远端目录
         # agent: plan            # 委派默认 agent
         # model: deepseek/deepseek-chat      # 默认模型 "provider/model"
-        # allowedModels: ["token-plan/deepseek-v4.1-flash#high"]   # 可选：本机委派可用的模型（替换整机列表）
+        # allowedModels: ["token-plan/deepseek-v4.1-flash#high"]   # 可选：本机委派可用的模型（[] = 退出整机列表）
         # autoSeenDelegations: true          # 委派/等待完成被 dsh 消费后自动标记已读（默认开）
     permission: ask              # ask（默认，审批卡）| allow | reject
     question: ignore             # ignore（默认：挂起 + 看板「需要你」+ 通知）| reject（无人值守时直接 dismiss）
@@ -447,8 +447,8 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       autoArchiveAfterHours: 0   # 0 = 关闭（默认）；72 = completed 的委派会话完成 3 天后自动归档
       waitMs: 900000             # 一轮 turn 的等待上限（毫秒，默认 15 分钟）；0 = 不设上限
       # allowedModels:           # 可选：委派模型白名单；注释掉 = 不限制
-      #   - token-plan/deepseek-v4.1-flash#high
-      #   - xai/grok-4.7#*
+      #   - "token-plan/deepseek-v4.1-flash#high"
+      #   - "xai/grok-4.7#*"
 ```
 
 `delegate.autoArchiveAfterHours`（默认 `0` = 关闭）开启自动 sweep：每小时最多一次，把「运行
@@ -481,15 +481,34 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 `delegate.allowedModels`（整机，可选）与 `servers[].allowedModels`（per-server 覆盖）限制插件能写进远端
 会话的模型 ref。条目是精确 ref：`provider/model` 只允许该模型的默认推理档，`provider/model#variant` 只允许
 那一档（如 `#high`），`provider/model#*` 允许它的所有档位，`#default` 等同「不写 variant」。匹配精确、大小写
-敏感；server 级列表**替换**整机列表。白名单生效时：`opencode_delegate` 必须显式给 `model=`（或该 server 配了
-在白名单内的 `servers[].model` 默认值）；`opencode_prompt` 带 `model=` 的切换要校验；`opencode_prompt` 不带
-`model=` 会先读一次会话，若会话被人改成名单外的模型则拒绝。所有拒绝都发生在**任何远端写入之前**，被拒的模型
-不会创建会话、也不会切 agent；报错带被拒 ref、白名单，以及只差推理档时的精确写法（`did you mean …#high?`）。
-`model` 参数同时以 `enum` 广告允许值，`opencode_models` 会标注限制而不是隐藏模型。无法解析的条目直接丢弃
-（笔误只会收窄名单，不会放宽），空列表 = 不限制。边界：这是对**插件自己写入**的准入控制，不是 ACL——人在
-OpenCode UI 里改模型、OpenCode agent 自带 model 配置，以及 `opencode_summarize` / `opencode_command` /
-`opencode_init` 用会话当前模型跑（OpenCode 2 下这里的 `model=` 被忽略，没有写入可校验）都在范围外。
-`servers[].allowedModels` 和 `autoSeenDelegations` 一样是 server 级字段：`servers/update` 会保留，但 `POST /servers` 是整条替换，重新添加同 id 的 server 会把它丢掉。
+敏感。server 级列表**替换**整机列表；显式写 `allowedModels: []` 是文档化的「退出整机策略」写法，该机不受限制。
+
+白名单生效时：`opencode_delegate` 必须显式给 `model=`（或该 server 配了在白名单内的 `servers[].model` 默认值）；
+`opencode_prompt` 带 `model=` 的切换要校验；不带 `model=` 的续聊会读一次会话、拒绝被人改到名单外的会话；
+`opencode_fork` 也不会复制一个钉在名单外的会话。所有拒绝都发生在**任何远端写入之前**，被拒的模型不会创建
+会话、也不会切 agent；报错会说明被拒 ref、它的来源（参数 / `servers[].model` / 会话当前模型）、白名单，
+只差推理档时给出 `did you mean …#high?`。
+
+`#*` 是**列表标记，不是可传的值**：`model="…/…#*"` 会被拒绝（否则会把字面量 `*` 当 variant 发给远端）。要
+「默认档」就写 `provider/model`。
+
+配了白名单时，`model` 工具参数只有在**所有 server 都受限、且没有任何 `#*` 条目**时才以 `enum` 广告允许值
+（只要有一台不受限，任何模型在那台都合法；通配无法枚举——部分枚举会让 schema 拒掉合法选择）。`enum` 只列
+规范写法：`provider/model#default` 策略上被接受但不会出现在 `enum` 里；被 schema 拒掉的值到不了工具层，所以
+`did you mean` 是工具正文的提示，不是宿主 schema 的报错。`opencode_models` 会标注限制（模型仍全部列出）。
+
+无法解析的条目会被丢弃并在启动时告警（笔误只会收窄名单，不会放宽）；声明的列表若没有任何有效条目，整机列表
+仍然生效，若最终什么都不剩则委派不受限——两种情况都在激活时打印日志，`servers[].model` 在名单外或写成 `#*`
+同样告警。YAML 里请给条目加引号：`#` 前有空格会被当成注释，`- token-plan/flash #high` 实际是裸 ref `flash`。
+
+边界：这是对**插件自己写入**的准入控制，不是 ACL——人在 OpenCode UI 里改模型、OpenCode agent 自带 model 配置、
+`opencode_summarize` / `opencode_command` / `opencode_init` 用会话当前模型跑（OpenCode 2 下那里的 `model=` 被
+忽略，没有写入可校验）都在范围外；续聊校验在**读不到会话报告**或会话没有 model 时按放行处理（没有观测不等于
+违规，那次校验本身也不写任何东西）。绑定到 `opencode-<id>` 的 dsh 子代理行无法传 model，请给该 server 配
+`servers[].model` 默认值，否则那些行会被拒绝。
+
+`servers[].allowedModels` 和 `autoSeenDelegations` 一样是 server 级字段：`servers/update` 会保留，但
+`POST /servers` 是整条替换，重新添加同 id 的 server 会把它丢掉。
 
 `autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
 替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填

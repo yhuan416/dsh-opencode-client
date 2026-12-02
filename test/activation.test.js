@@ -298,3 +298,12 @@ test('an allowlisted model still reaches the activation spec unchanged', async f
   assert.equal(subagents.started.length, 1)
   assert.equal(subagents.started[0].opencodeSelection.model, 'token-plan/flash#high')
 })
+
+test('a wildcard written as a value is refused instead of being sent as a variant', async function () {
+  const servers = [{ id: 'n100' }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100', model: 'xai/grok-4.7#*' }, makeExec())
+
+  assert.match(text, /^opencode_delegate: #\* is an allowlist wildcard, not a model variant/)
+  assert.equal(subagents.started.length, 0)
+})

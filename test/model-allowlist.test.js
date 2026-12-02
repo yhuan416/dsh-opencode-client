@@ -16,11 +16,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 
-import { normalizeServers } from '../lib/config.js'
-import { ensureSession, prepareTurn } from '../lib/session-run.js'
+import { normalizeAllowedModels, normalizeServers } from '../lib/config.js'
+import { applyFleetAllowlist } from '../lib/model-policy.js'
+import { ensureSession, prepareTurn, sendSessionMessage } from '../lib/session-run.js'
+import { collectModels } from '../lib/catalog.js'
 import { makeToolHarness } from './helpers/tool-harness.js'
 
-function startFake() {
+function startFake(options) {
+  const opts = options === undefined ? {} : options
   return new Promise(function (resolve) {
     const requests = []
     const server = http.createServer(function (request, response) {
@@ -35,6 +38,12 @@ function startFake() {
           response.end(JSON.stringify(value))
         }
         if (path === '/api/info') return reply(200, { version: '2.4.2' })
+        if (path === '/api/provider') {
+          if (opts.failProviders === true) return reply(500, {})
+          return reply(200, { data: [{ id: 'token-plan', name: 'Token Plan' }] })
+        }
+        if (path === '/api/model') return reply(200, { data: [{ providerID: 'token-plan', id: 'flash', variants: [{ id: 'high' }] }] })
+        if (path === '/api/model/default') return reply(200, { data: { providerID: 'token-plan', id: 'flash' } })
         if (path === '/api/session' && request.method === 'POST') return reply(200, { data: { id: 'ses_new' } })
         // A session a human re-pinned to a model outside the allowlist.
         if (path === '/api/session/ses_pin') return reply(200, { data: { id: 'ses_pin', model: { id: 'gpt-5', providerID: 'openai' } } })
@@ -163,10 +172,10 @@ test('a continuation without model= is refused when the session is pinned outsid
   try {
     const servers = normalizeServers([{ id: 'n100', url: fake.url, password: 'secret', allowedModels: ['token-plan/flash#high'] }])
     const harness = makeToolHarness(servers)
-    const text = await harness.tool('opencode_prompt').execute({ session: 'ses_pin', message: 'carry on' })
-    assert.match(text, /^opencode_prompt: openai\/gpt-5 is not allowed on server n100/)
-    const prompts = fake.requests.filter(function (entry) { return entry.url === '/api/session/ses_pin/prompt' })
-    assert.equal(prompts.length, 0, 'the prompt must not be sent to a disallowed model')
+    const text = await harness.tool('opencode_prompt').execute({ session: 'ses_pin', message: 'carry on', agent: 'plan' })
+    assert.match(text, /^opencode_prompt: session ses_pin is pinned to a model outside the allowlist: openai\/gpt-5 is not allowed on server n100/)
+    const writes = fake.requests.filter(function (entry) { return entry.method !== 'GET' })
+    assert.equal(writes.length, 0, 'neither the prompt nor the agent switch may be written to a disallowed session')
   } finally {
     await fake.close()
   }
@@ -192,6 +201,159 @@ test('an explicit disallowed model is refused in the prompt tool, before the swi
     const text = await harness.tool('opencode_prompt').execute({ session: 'ses_switch', message: 'go', model: 'openai/gpt-5' })
     assert.match(text, /^opencode_prompt: openai\/gpt-5 is not allowed on server n100/)
     assert.equal(fake.requests.length, 0, 'neither the session read nor the model switch may happen')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the fleet list reaches the tool enum and the create check', async function () {
+  const fake = await startFake()
+  try {
+    const servers = applyFleetAllowlist(
+      normalizeServers([{ id: 'n100', url: fake.url, password: 'secret' }]),
+      normalizeAllowedModels(['token-plan/flash#high', 'xai/grok-4.7#high']),
+    )
+    assert.equal(servers[0].allowedModelsSource, 'delegate.allowedModels')
+    const harness = makeToolHarness(servers)
+    assert.deepEqual(harness.tool('opencode_delegate').parameters.model.enum, ['token-plan/flash#high', 'xai/grok-4.7#high'])
+    await assert.rejects(ensureSession(servers[0], { title: 'x' }), /delegate\.allowedModels/)
+    assert.equal(fake.requests.length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a declared empty per-server list opts that server out of the fleet list', async function () {
+  const fake = await startFake()
+  try {
+    const servers = applyFleetAllowlist(
+      normalizeServers([
+        { id: 'restricted', url: fake.url, password: 'secret' },
+        { id: 'opted-out', url: fake.url, password: 'secret', allowedModels: [] },
+      ]),
+      normalizeAllowedModels(['token-plan/flash#high']),
+    )
+    assert.equal(servers[0].allowedModels.length, 1)
+    assert.equal(servers[1].allowedModels, undefined)
+    // Any unrestricted server makes the legal set unbounded, so no enum is advertised.
+    assert.equal(makeToolHarness(servers).tool('opencode_delegate').parameters.model.enum, undefined)
+    const id = await ensureSession(servers[1], { title: 'x' })
+    assert.equal(id, 'ses_new', 'the opted-out server accepts the remote default')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a wildcard entry lets every variant through to the switch', async function () {
+  const fake = await startFake()
+  try {
+    const server = policyServer(fake, ['xai/grok-4.7#*'])
+    await prepareTurn(server, 'ses_switch', { model: { providerID: 'xai', modelID: 'grok-4.7', variant: 'max' } })
+    const writes = fake.requests.filter(function (entry) { return entry.url === '/api/session/ses_switch/model' })
+    assert.equal(writes.length, 1)
+    assert.deepEqual(JSON.parse(writes[0].body).model, { id: 'grok-4.7', providerID: 'xai', variant: 'max' })
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a malformed model value is refused instead of falling back to the session model', async function () {
+  const fake = await startFake()
+  try {
+    const servers = normalizeServers([{ id: 'n100', url: fake.url, password: 'secret', allowedModels: ['token-plan/flash#high'] }])
+    const harness = makeToolHarness(servers)
+    const text = await harness.tool('opencode_prompt').execute({ session: 'ses_ok', message: 'go', model: 'grok-4.7' })
+    assert.match(text, /^opencode_prompt: model must be providerID\/modelID \(optionally #variant\), got "grok-4\.7"/)
+    assert.equal(fake.requests.length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('forking a session pinned outside the list is refused before the fork request', async function () {
+  const fake = await startFake()
+  try {
+    const servers = normalizeServers([{ id: 'n100', url: fake.url, password: 'secret', allowedModels: ['token-plan/flash#high'] }])
+    const harness = makeToolHarness(servers)
+    const text = await harness.tool('opencode_fork').execute({ session: 'ses_pin' })
+    assert.match(text, /^opencode_fork: session ses_pin is pinned to a model outside the allowlist: openai\/gpt-5 is not allowed on server n100/)
+    assert.equal(fake.requests.filter(function (entry) { return entry.method === 'POST' }).length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the shared session lifecycle itself refuses a pinned-out continuation', async function () {
+  const fake = await startFake()
+  try {
+    const server = policyServer(fake, ['token-plan/flash#high'])
+    await assert.rejects(sendSessionMessage(server, 'ses_pin', { text: 'go' }, {}), function (error) {
+      return error.code === 'opencode.model_not_allowed' && /openai\/gpt-5 is not allowed/.test(error.message)
+    })
+    assert.equal(fake.requests.filter(function (entry) { return entry.method === 'POST' }).length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('opencode_models annotates the restriction next to the server rows', async function () {
+  const fake = await startFake()
+  try {
+    const servers = normalizeServers([{ id: 'n100', url: fake.url, password: 'secret', allowedModels: ['token-plan/flash#high'] }])
+    const result = await collectModels(servers)
+    assert.match(result.text, /- \[n100\] token-plan \(Token Plan\).*models: flash\{high\}/)
+    assert.match(result.text, /- \[n100\] servers\[\]\.allowedModels restricts delegation to: token-plan\/flash#high/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a restricted server that cannot list providers still shows the restriction', async function () {
+  const fake = await startFake({ failProviders: true })
+  try {
+    const servers = normalizeServers([{ id: 'n100', url: fake.url, password: 'secret', allowedModels: ['token-plan/flash#high'] }])
+    const result = await collectModels(servers)
+    assert.match(result.text, /- \[n100\] servers\[\]\.allowedModels restricts delegation to: token-plan\/flash#high/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an unrestricted server shows no restriction line', async function () {
+  const fake = await startFake()
+  try {
+    const servers = normalizeServers([{ id: 'n100', url: fake.url, password: 'secret' }])
+    const result = await collectModels(servers)
+    assert.equal(/restricts delegation to/.test(result.text), false)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('#* as a model= value is refused by the prompt tool, before any request', async function () {
+  const fake = await startFake()
+  try {
+    const servers = normalizeServers([{ id: 'n100', url: fake.url, password: 'secret', allowedModels: ['xai/grok-4.7#*'] }])
+    const harness = makeToolHarness(servers)
+    const text = await harness.tool('opencode_prompt').execute({ session: 'ses_ok', message: 'go', model: 'xai/grok-4.7#*' })
+    assert.match(text, /^opencode_prompt: #\* is an allowlist wildcard, not a model variant/)
+    assert.equal(fake.requests.length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('an all-invalid per-server list is not an opt-out: the fleet list still applies', async function () {
+  const fake = await startFake()
+  try {
+    const servers = applyFleetAllowlist(
+      normalizeServers([{ id: 'n100', url: fake.url, password: 'secret', allowedModels: ['nonsense'] }]),
+      normalizeAllowedModels(['token-plan/flash#high']),
+    )
+    assert.equal(servers[0].allowedModelsOptOut, undefined)
+    assert.deepEqual(servers[0].allowedModels, normalizeAllowedModels(['token-plan/flash#high']))
+    assert.deepEqual(servers[0].allowedModelsInvalid, ['nonsense'])
+    await assert.rejects(ensureSession(servers[0], { title: 'x', model: { providerID: 'openai', modelID: 'gpt-5' } }), /not allowed/)
   } finally {
     await fake.close()
   }

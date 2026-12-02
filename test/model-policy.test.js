@@ -51,6 +51,14 @@ test('the fleet list fills servers without their own list and never overrides on
   assert.equal(servers[1].allowedModelsSource, 'servers[].allowedModels')
 })
 
+test('a declared empty per-server list opts out of the fleet list', function () {
+  const servers = [{ id: 'a' }, { id: 'b', allowedModelsOptOut: true }]
+  applyFleetAllowlist(servers, LIST)
+  assert.deepEqual(servers[0].allowedModels, LIST)
+  assert.equal(servers[1].allowedModels, undefined, 'a declared empty list means "this machine is unrestricted"')
+  assert.equal(isModelAllowed(servers[1], { providerID: 'any', modelID: 'thing' }), true)
+})
+
 test('applyFleetAllowlist is a no-op without a fleet list', function () {
   const servers = [{ id: 'a' }]
   applyFleetAllowlist(servers, undefined)
@@ -90,7 +98,7 @@ test('an unrestricted server allows every model reference', function () {
 
 test('an omitted model is refused with the list and how to recover', function () {
   const violation = modelViolation(serverWith(LIST), undefined)
-  assert.match(violation, /server n100 restricts delegation models \(servers\[\]\.allowedModels: token-plan\/deepseek-v4\.1-flash#high, xai\/grok-4\.7#\*\)/)
+  assert.match(violation, /server n100 restricts delegation models \(servers\[\]\.allowedModels: token-plan\/deepseek-v4\.1-flash#high, xai\/grok-4\.7 \(any variant\)\)/)
   assert.match(violation, /pass model="providerID\/modelID\[#variant\]" explicitly/)
 
   const fleet = serverWith(LIST, { allowedModelsSource: 'delegate.allowedModels' })
@@ -111,21 +119,49 @@ test('an allowed model produces no violation', function () {
   assert.equal(modelViolation(serverWith(LIST), { providerID: 'token-plan', modelID: 'deepseek-v4.1-flash', variant: 'high' }), undefined)
 })
 
-test('the tool enum is the union of concrete refs across servers', function () {
+test('the tool enum is the union of concrete refs when every server is restricted', function () {
   const servers = [
-    serverWith(LIST),
-    { id: 'e5', allowedModels: normalizeAllowedModels(['xai/grok-4.7#*', 'z/zeta']) },
-    { id: 'plain' },
+    serverWith(normalizeAllowedModels(['b/one', 'a/two#low'])),
+    { id: 'e5', allowedModels: normalizeAllowedModels(['c/three']), allowedModelsSource: 'delegate.allowedModels' },
   ]
-  // A wildcard cannot be enumerated: advertising only concrete refs would make
-  // the schema reject a legal wildcard choice, so the enum is omitted entirely.
-  assert.equal(modelChoices(servers), undefined)
+  assert.deepEqual(modelChoices(servers), ['a/two#low', 'b/one', 'c/three'])
+})
 
-  const concrete = modelChoices([serverWith(normalizeAllowedModels(['b/one', 'a/two#low'])), { id: 'plain' }])
-  assert.deepEqual(concrete, ['a/two#low', 'b/one'])
+test('the tool enum is omitted when any server is unrestricted', function () {
+  // An unrestricted machine accepts any model, so an enum built from the other
+  // machines would make the schema reject a legal choice.
+  assert.equal(modelChoices([serverWith(LIST), { id: 'plain' }]), undefined)
+  assert.equal(modelChoices([serverWith(LIST), { id: 'opt-out', allowedModelsOptOut: true }]), undefined)
+})
+
+test('the tool enum is omitted when any entry is a wildcard', function () {
+  // A wildcard cannot be enumerated: advertising only concrete refs would make
+  // the schema reject a legal variant choice.
+  assert.equal(modelChoices([
+    serverWith(normalizeAllowedModels(['b/one'])),
+    { id: 'e5', allowedModels: normalizeAllowedModels(['xai/grok-4.7#*']) },
+  ]), undefined)
 })
 
 test('no policy anywhere means no enum', function () {
   assert.equal(modelChoices([{ id: 'a' }, { id: 'b' }]), undefined)
   assert.equal(modelChoices([]), undefined)
+})
+test('#* is refused as a value, not forwarded as a literal variant', function () {
+  // Copying a list marker into `model=` used to match and then send variant "*"
+  // to the remote; the refusal must not depend on a policy being configured.
+  const message = modelViolation({ id: 'plain' }, { providerID: 'xai', modelID: 'grok-4.7', variant: '*' })
+  assert.match(message, /#\* is an allowlist wildcard, not a model variant/)
+  assert.match(modelViolation(serverWith(LIST), { providerID: 'xai', modelID: 'grok-4.7', variant: '*' }), /allowlist wildcard/)
+  assert.match(modelViolation(serverWith(LIST), { providerID: 'token-plan', modelID: 'flash', variant: '*' }), /allowlist wildcard/, 'a wildcard on an unlisted model is still a marker error')
+})
+
+test('the allowlist text renders a wildcard as "(any variant)", not as #*', function () {
+  assert.equal(describeAllowlist(serverWith(LIST)), 'token-plan/deepseek-v4.1-flash#high, xai/grok-4.7 (any variant)')
+})
+
+test('#default is policy-legal but is not advertised in the enum', function () {
+  const server = serverWith(normalizeAllowedModels(['p/m']))
+  assert.equal(modelViolation(server, { providerID: 'p', modelID: 'm', variant: 'default' }), undefined)
+  assert.deepEqual(modelChoices([server]), ['p/m'], 'the enum lists the canonical bare ref only')
 })

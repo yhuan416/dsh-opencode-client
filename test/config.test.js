@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { AUTO_ARCHIVE_DEFAULT_HOURS, AUTO_ARCHIVE_MAX_HOURS, AUTO_ARCHIVE_MIN_HOURS, normalizeAllowedModels, normalizeAutoArchiveHours, normalizeDelegateOptions, normalizeServers, normalizeVariant, normalizeWaitMs, WAIT_MS_DEFAULT } from '../lib/config.js'
+import { AUTO_ARCHIVE_DEFAULT_HOURS, AUTO_ARCHIVE_MAX_HOURS, AUTO_ARCHIVE_MIN_HOURS, normalizeAllowedModels, normalizeAutoArchiveHours, parseAllowedModels, normalizeDelegateOptions, normalizeServers, normalizeVariant, normalizeWaitMs, WAIT_MS_DEFAULT } from '../lib/config.js'
 
 test('autoArchiveAfterHours defaults to 0 (off) for missing / invalid values', function () {
   assert.equal(AUTO_ARCHIVE_DEFAULT_HOURS, 0)
@@ -72,4 +72,36 @@ test('normalizeAllowedModels is exported for the policy and never mutates its in
   const first = normalizeAllowedModels(raw)
   assert.deepEqual(raw, ['p/m#high'])
   assert.deepEqual(first, [{ providerID: 'p', modelID: 'm', variant: 'high' }])
+})
+
+test('allowlist entries are trimmed before parsing', function () {
+  assert.deepEqual(normalizeAllowedModels([' p/m#high ', 'a/b#*']), [
+    { providerID: 'p', modelID: 'm', variant: 'high' },
+    { providerID: 'a', modelID: 'b', variant: '*' },
+  ])
+})
+
+test('a declared per-server list stays declared when it is empty or invalid', function () {
+  const servers = normalizeServers([
+    { id: 'a', url: 'http://a', allowedModels: [] },
+    { id: 'b', url: 'http://b', allowedModels: ['broken'] },
+    { id: 'c', url: 'http://c' },
+  ])
+  assert.equal(servers[0].allowedModelsDeclared, true, 'an empty list is a declaration')
+  assert.equal(servers[0].allowedModelsOptOut, true, 'an explicit empty list opts out of the fleet list')
+  assert.equal(servers[0].allowedModels, undefined)
+  assert.equal(servers[1].allowedModelsDeclared, true)
+  assert.equal(servers[1].allowedModelsOptOut, undefined, 'all-invalid is a typo, not an opt-out: the fleet list still applies')
+  assert.equal(servers[1].allowedModels, undefined)
+  assert.deepEqual(servers[1].allowedModelsInvalid, ['broken'], 'the dropped entry is reported for the startup warning')
+  assert.equal(servers[2].allowedModelsDeclared, undefined)
+})
+
+test('parseAllowedModels reports dropped entries instead of hiding them', function () {
+  assert.deepEqual(parseAllowedModels(undefined), { entries: undefined, invalid: [] })
+  assert.deepEqual(parseAllowedModels('p/m'), { entries: undefined, invalid: ['p/m'] }, 'a string instead of a list is one bad entry')
+  assert.deepEqual(parseAllowedModels(['p/m', 'nope', null]), {
+    entries: [{ providerID: 'p', modelID: 'm' }],
+    invalid: ['nope', null],
+  })
 })

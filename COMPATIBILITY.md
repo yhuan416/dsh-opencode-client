@@ -564,12 +564,19 @@ Covered by the 1.x compatibility promise:
   unless explicitly set; `waitMs` — 2.3.1; `allowedModels` — a **2.4.0 addition**, optional and
   absent = unrestricted).
 - **Delegation model allowlist (2.4.0, client-side)**: with `delegate.allowedModels` /
-  `servers[].allowedModels` set, `opencode_delegate` / `opencode_prompt` refuse a model ref outside
-  the list **before** any remote write (`session.create`, `POST /session/{id}/model`), and the tool
-  `model` parameter advertises the allowed refs as an `enum`. No OpenCode version support is
-  involved, and without the option 2.4.0 behaves exactly like 2.3.x. It is admission control over
-  this plugin's writes, not an ACL: a human can still switch models in OpenCode's UI, and
-  `opencode_summarize` / `opencode_command` / `opencode_init` run on the session's current model.
+  `servers[].allowedModels` set, `opencode_delegate` / `opencode_prompt` / `opencode_fork` refuse a
+  model ref outside the list **before** any remote write (`session.create`,
+  `POST /session/{id}/model`, the fork request). A continuation without `model=` reads the session
+  once and refuses a re-pinned session; the check fails **open** when that read fails or the session
+  reports no model, because it writes nothing. `#*` is a list marker and is refused as a value
+  (`model="p/m#*"`). A declared `servers[].allowedModels: []` opts that server out of the fleet list;
+  a list whose entries are all invalid is reported on startup and still inherits the fleet list. The
+  `model` parameter advertises an `enum` only when every server is restricted and no entry is `#*`.
+  No OpenCode version support is involved, and without the option 2.4.0 behaves exactly like 2.3.x.
+  It is admission control over this plugin's writes, not an ACL: a human can still switch models in
+  OpenCode's UI, `opencode_summarize` / `opencode_command` / `opencode_init` run on the session's
+  current model, and dsh subagent rows bound to `opencode-<id>` cannot pass a model (give that server
+  a `servers[].model` default).
 - The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
   (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
   `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus

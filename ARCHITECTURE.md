@@ -241,7 +241,7 @@ assembled per field `key` into `{key: value}`, and dismissal (reject / user clos
 | Structured output is prompt-enforced, not `format=` | schemas stay portable across models; result is validated locally |
 | Native subagent provider advertises `outputSchema` only | schema requests are honored by prompt constraint + local validation (`lib/structured.js`); `agentOptions`/`agentPreset`/`maxDepth` cannot be honored and are refused before start |
 | One shared session-run lifecycle | delegate tool and native provider must not drift in timing/abort/cleanup |
-| Delegation model allowlist sits at the two write chokepoints | `ensureSession` (create) and `prepareTurn` (switch) are the only places that write a remote model, so delegate/prompt pass one check; the tool layer adds only the `enum` and the continuation read, and a refusal happens before any remote write |
+| Delegation model allowlist sits at the write chokepoints and the shared lifecycle | `ensureSession` (create) and `prepareTurn` (switch) are the only places that write a remote model; the continuation read lives in `sendSessionMessage`, so every caller of the shared lifecycle gets it and the tool layer adds only the `enum` and the fork pre-check; a refusal happens before any remote write |
 | Multi-server aggregation in the client | opencode has no server-side federation |
 | Plugin page is read-mostly + open-in-OpenCode | deep interactive editing belongs to the OpenCode UI |
 
