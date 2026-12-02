@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic, createProvider, createRoutedProvider } from '../lib/provider.js'
-import { runKey } from '../lib/session-run.js'
+import { runKey, sendSessionMessage } from '../lib/session-run.js'
 import { extractAssistant, asyncPrompt, waitAssistant } from '../lib/delegate.js'
 import { createLedger } from '../lib/ledger.js'
 import { normalizeServers } from '../lib/config.js'
@@ -946,6 +946,23 @@ test('waitMs 0 disables the deadline (an abort still settles the wait)', async f
     setTimeout(function () { controller.abort() }, 700)
     await assert.rejects(pending, /aborted/)
     assert.ok(Date.now() - started < 3000, 'the abort settled the wait instead of a deadline')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a timed-out opencode_prompt wait leaves the remote turn running too', async function () {
+  // `opencode_prompt(wait=true)` shares `delegate.waitMs`. Its timeout path has
+  // no dispose at all (the tool is not an activation), so the only risk was the
+  // wait itself interrupting: it must simply stop waiting.
+  const fake = await neverIdleServer({ sessionId: 'ses_prompt_timeout' })
+  const servers = normalizeServers([{ id: 'promptwait', url: fake.url, password: 'secret', apiVersion: '2' }])
+  try {
+    await assert.rejects(
+      sendSessionMessage(servers[0], 'ses_prompt_timeout', { text: 'long prompt' }, { wait: true, waitMs: 120 }),
+      /timeout/,
+    )
+    assert.equal(fake.state.interrupts, 0, 'timing out an awaited prompt must not interrupt the remote turn')
   } finally {
     await fake.close()
   }
