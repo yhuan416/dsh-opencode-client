@@ -232,6 +232,11 @@
   只覆盖本版之后、本插件创建的 completed 委派（≤2.2.1 没有账本）；修复前的构建不建议生产启用。
 - **`/about`、`/upgrade` deprecated（2.3.0）**：设置页移除自带升级检查后已无插件 UI 调用方；
   响应形状在 2.x 内不变（2.1.0 的 HTTP 相容承诺），计划 3.0.0 移除。
+- **委托等待上限可配、超时不再杀远端（2.3.1，2026-12-02）**：`delegate.waitMs`（默认 `900000` 毫秒，
+  `0` = 无上限）覆盖 delegate / `opencode_prompt(wait=true)` / command / init。dsh 对**已结算**的
+  activation 也会 dispose（`accept()` → `result.then(finish)` → `finishDisposal` → `run.dispose()`），
+  原 dispose 无条件 `POST /interrupt`，所以「15 分钟不再等待」会变成「杀掉仍在跑的 turn」（idle
+  `outcome=interrupted`）；现在 dispose 只在尚未结算时中断。要主动停远端用 `opencode_abort`。
 - **分页语义分家（2.3.0）**：看板/`opencode_board`/`/list` 走 cursor 聚合到 1500 行并显式暴露
   `truncated`；`opencode_sessions` 默认视图走自然分页（每台一页 + 服务端自己的 `nextCursor`，
   固定 `order=desc`）。两者不混用（误用看板聚合 cursor 会跳过第 51–1499 行）。
