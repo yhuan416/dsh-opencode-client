@@ -243,10 +243,16 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `/list` is part of the 1.x compatibility promise, so it is kept until 3.0.0.
 - **Board** — tool `opencode_board` (needs-you / running / background / idle partitions plus the
   `health:` line: probe state, current SSE state and last error); the Web board reads the same
-  data from `GET /api/opencode-client/board`. The per-server listing is aggregated across up to
-  three 500-row cursor pages (~1500 sessions); a server above that cap is reported as `truncated`
-  on its card and in `opencode_board` instead of silently losing sessions, while a server below a
-  full page still costs exactly one listing request. The default-visible listing passes
+  data from `GET /api/opencode-client/board`. The per-server listing is aggregated across cursor
+  pages up to `SESSION_MAX_SESSIONS` 1500 rows (a full 500-row page reaches it in three requests;
+  the walk makes at most 12 requests); a server above that cap is reported as `truncated` on its
+  card and in `opencode_board` instead of silently losing sessions. A short page is not trusted
+  blindly: a short page *with* a non-empty `cursor.next` is followed once, because a 2.4.x
+  build/proxy can clamp `limit=500` to a smaller page size — an empty probe proves the cursor was
+  phantom and the listing complete (cached per server for 10 minutes, after which polls cost one
+  request again), while a probe page with rows means the smaller page size is real and the walk
+  continues to the 1500-row cap. A short page with no cursor, or a short page on a server already
+  known to hand out phantom cursors, still costs exactly one listing request. The default-visible listing passes
   `archived: false` (on OpenCode 2.4.2 an omitted flag also returns archived sessions), but the
   filter is **caller-scoped**: `/usage`, insights and skills keep the include-archived listing so
   their totals still reconcile with the server-side stats. A 2.0–2.3 server or a strict proxy that

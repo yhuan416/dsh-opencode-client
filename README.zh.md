@@ -154,8 +154,12 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 - **board store**：`/board` 的轮询收敛成一个共享 store（看板 / 注意力 toast / 设置页共用），
   5s 一跳，其中每 3 跳才 `refresh=1` 让远端重新采集，其余读宿主 observation 快照（`refresh=0`，
   内存读）；payload 序列化相同则不通知，内容没变的 tick 不触发任何重渲染。每台 server 的会话
-  列表按 cursor 聚合最多 3 页（≈1500 条），达到上限时 `/board`、`opencode_board` 与看板卡片
-  都会显示截断提示；不足整页的 server（n100/e5 现状）仍只发一个 list 请求。
+  列表按 cursor 聚合最多 1500 条（整页 500 时 3 个请求即到上限，遍历本身最多 12 个请求），
+  达到上限时 `/board`、`opencode_board` 与看板卡片都会显示截断提示。**短页不再直接当成结束**：
+  短页且带非空 `cursor.next` 时追一页探针——探针为空说明是「幻影 cursor」（列表其实已结束），
+  按 server 缓存 10 分钟，期间同型短页仍只发一个请求；探针有数据则说明 2.4.x/代理把
+  `limit=500` 钳小了，继续按 cursor 聚合直到 1500 条上限或结束。短页且无 cursor 的 fast path
+  不变（仍只发一个 list 请求）。
 - **渐进填充 / 占位**：洞察区、远端条、看板首帧都先渲染骨架与等高占位（`asyncSlot`）；
   看板首帧按上次快照的**形状**（只存分组计数）预留分组，数据到达不撑页。首屏以下的两块
   （洞察 4 个列表面板、空闲会话）用 `LazyRender` 接近视口才建 DOM；空闲列表折叠态最多 12 张卡。
@@ -253,7 +257,8 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   **自然分页**：每次每台 server 取一页 `limit` 条（默认 50、上限 200）并返回服务端自己的
   `nextCursor`，`cursor` 从刚打印的最后一行之后继续（`limit=50` 的第 2 页首行是第 51 行，
   连续翻页无跳号/重复）；单机 profile 无需传 `server=`，多 server 需先 `server=<id>`（cursor
-  只对单台有效）。看板仍是独立的有界聚合（每台最多 1500 条）并在卡片/页面上单独提示截断。
+  只对单台有效）。看板仍是独立的有界聚合（每台最多 1500 条；短页 + 非空 cursor 先探一页，
+  幻影 cursor 按 server 缓存 10 分钟）并在卡片/页面上单独提示截断。
 - **会话消息** — 工具 `opencode_messages`（含 text / tool /
   file part；`content[]` text/reasoning/tool part 会归一化）；tool 行带调用入参摘要与输出首行，
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。

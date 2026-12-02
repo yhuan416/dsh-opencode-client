@@ -1,16 +1,20 @@
 /**
  * Collection-path test for the bounded session-list aggregation: the board used
  * to read a single 500-row page, so a fleet above the page limit silently lost
- * its oldest sessions. These cases pin the fast path (a short page must not cost
- * a second request), the multi-page merge, the cap/`truncated` contract and the
- * failure semantics (a failed follow-up page must fail the snapshot, never be
- * cached as a complete one).
+ * its oldest sessions. These cases pin the fast path (a short page without a
+ * cursor must not cost a second request), the short-page probe (a short page
+ * *with* a cursor may hide rows when the server/proxy clamps `limit=500`, so it
+ * is followed once), the phantom-cursor capability (a probe that comes back
+ * empty is remembered per server and the next poll takes the one-request fast
+ * path), the multi-page merge, the cap/`truncated` contract and the failure
+ * semantics (a failed follow-up/probe page must fail the snapshot, never be
+ * cached as a complete one and never record a capability).
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
-import { collectServer, collectSessionRows, SESSION_MAX_SESSIONS } from '../lib/sessions.js'
+import { collectServer, collectSessionRows, SESSION_MAX_PAGES, SESSION_MAX_SESSIONS, PHANTOM_CURSOR_TTL_MS, resetPhantomCursorCapability } from '../lib/sessions.js'
 
 const NOW = 1_760_000_000_000
 const PAGE_LIMIT = 500
@@ -135,20 +139,241 @@ test('the aggregation cap keeps the first pages and reports truncated', async fu
   }
 })
 
-test('a short first page is the fast path: no cursor request at all', async function () {
-  // n100's real shape (2026-12-02): 474 rows and a non-empty `cursor.next` even
-  // though the listing is exhausted; following it would add a request per poll.
+test('a short first page without a cursor is the fast path: no second request', async function () {
   const fake = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
     '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
-    '/api/session': function () { return { data: rows(0, 474), cursor: { next: 'cursor-1' } } },
+    '/api/session': function () { return { data: rows(0, 474), cursor: { next: null } } },
   })
   try {
     const { value } = await collect(fake)
     assert.equal(value.projects[0].sessions.length, 474)
     assert.equal(value.truncated, false)
     assert.equal(value.pages, 1)
-    assert.equal(fake.sessionRequests(), 1, 'a short page must not fan out')
+    assert.equal(fake.sessionRequests(), 1, 'a short page with no cursor must not fan out')
+  } finally {
+    await fake.close()
+  }
+})
+
+/**
+ * Fake `/api/session` that clamps the requested 500-row page to `pageSize` rows
+ * (like a 2.4.x build or a proxy) and pages by numeric offset. `phantom` keeps
+ * a non-empty `cursor.next` even after the last row, which is how OpenCode
+ * 2.4.2 behaves on an exhausted listing.
+ */
+function clampedSessions(total, pageSize, phantom) {
+  return function (request) {
+    const url = new URL(request.url, 'http://localhost')
+    const cursor = url.searchParams.get('cursor')
+    const start = cursor === null ? 0 : Number(cursor.slice('offset-'.length))
+    const data = rows(start, Math.max(0, Math.min(total, start + pageSize) - start))
+    const end = start + data.length
+    const next = end < total ? 'offset-' + end : (phantom === true ? 'offset-' + end : null)
+    return { data: data, cursor: { next: next } }
+  }
+}
+
+test('a server that clamps limit=500 to 200 is walked instead of silently ending at 200', async function () {
+  // The P1 this test pins: the page is short (200 < 500) *and* has a cursor;
+  // treating the short page as complete showed only the first 200 of 2000
+  // sessions while claiming the listing was not truncated.
+  resetPhantomCursorCapability()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': clampedSessions(2000, 200, false),
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const value = await collectServer(servers[0], { archived: false })
+    const sessions = value.projects[0].sessions
+    assert.equal(sessions.length, SESSION_MAX_SESSIONS, 'the clamped page size still reaches the documented row cap')
+    assert.equal(value.truncated, true, 'stopping at the cap with a next page is reported, never silently complete')
+    assert.equal(value.pages, 8, '200-row pages: 8 requests reach 1500 rows')
+    assert.equal(fake.sessionRequests(), 8, 'the walk neither stops at the first short page nor follows past the cap')
+    assert.equal(sessions[0].id, 'ses_0')
+    assert.equal(sessions[1499].id, 'ses_1499')
+    assert.equal(new Set(sessions.map(function (row) { return row.id })).size, 1500, 'no duplicates')
+    const sessionUrls = fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 })
+    assert.equal(sessionUrls.length, 8)
+    for (const url of sessionUrls) {
+      assert.match(url, /archived=false/, 'the probe and every follow-up page repeat the first page filter: ' + url)
+      assert.match(url, /limit=500/)
+    }
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a clamped listing that ends before the cap is aggregated completely', async function () {
+  resetPhantomCursorCapability()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': clampedSessions(700, 200, false),
+  })
+  try {
+    const { value } = await collect(fake)
+    assert.equal(value.projects[0].sessions.length, 700, 'all clamped pages are merged')
+    assert.equal(value.truncated, false, 'a listing walked to the end is complete')
+    assert.equal(value.pages, 4)
+    assert.equal(fake.sessionRequests(), 4)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a phantom short-page cursor is probed once, then cached for the TTL', async function () {
+  // n100's real shape (2026-12-02): 474 rows and a non-empty `cursor.next` even
+  // though the listing is exhausted; the first poll pays one probe, later polls
+  // within the TTL take the one-request fast path.
+  resetPhantomCursorCapability()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': function (request) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('cursor') === null) return { data: rows(0, 474), cursor: { next: 'cursor-1' } }
+      return { data: [], cursor: { next: null } }
+    },
+  })
+  try {
+    const first = await collect(fake)
+    assert.equal(first.value.projects[0].sessions.length, 474)
+    assert.equal(first.value.truncated, false, 'the empty probe page confirms the listing is complete')
+    assert.equal(first.value.pages, 2, 'first poll: page 1 + the probe')
+    assert.equal(fake.sessionRequests(), 2)
+
+    // A fresh server object shares the id+url key but not the 10 s snapshot, so
+    // this is a real second board poll.
+    const second = await collect(fake)
+    assert.equal(second.value.projects[0].sessions.length, 474)
+    assert.equal(second.value.truncated, false)
+    assert.equal(second.value.pages, 1, 'cached phantom cursor: one request, no probe')
+    assert.equal(fake.sessionRequests(), 3, 'the TTL suppresses the second probe')
+
+    // After the TTL the probe is paid again (a changed page-size behaviour must
+    // not stay masked forever).
+    const realNow = Date.now
+    const base = realNow()
+    try {
+      Date.now = function () { return base + PHANTOM_CURSOR_TTL_MS + 1 }
+      const third = await collect(fake)
+      assert.equal(third.value.pages, 2, 'the expired capability is re-probed')
+      assert.equal(fake.sessionRequests(), 5)
+    } finally {
+      Date.now = realNow
+    }
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a failed probe page rejects the snapshot and records no phantom capability', async function () {
+  resetPhantomCursorCapability()
+  let failProbe = true
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': function (request) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('cursor') === null) return { data: rows(0, 474), cursor: { next: 'cursor-1' } }
+      if (failProbe) {
+        failProbe = false
+        return { status: 500, body: { error: 'boom' } }
+      }
+      return { data: [], cursor: { next: null } }
+    },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const server = servers[0]
+    await assert.rejects(collectServer(server), /request failed/)
+    assert.equal(server.snapshot, undefined, 'a failed probe must not cache a partial listing')
+    assert.equal(fake.sessionRequests(), 2)
+    // No capability was recorded: the next poll probes again instead of
+    // assuming the unreadable page was empty.
+    const value = await collectServer(server)
+    assert.equal(value.projects[0].sessions.length, 474)
+    assert.equal(value.truncated, false)
+    assert.equal(value.pages, 2)
+    assert.equal(fake.sessionRequests(), 4)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a short page deep in a clamped walk does not poison the phantom cache', async function () {
+  // Clamped to 200 rows with a phantom cursor: the walk ends on an empty page
+  // after the short 74-row page. Remembering "phantom" there would make the next
+  // poll stop at the short first page (200 of 474 rows) — the original bug.
+  resetPhantomCursorCapability()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': clampedSessions(474, 200, true),
+  })
+  try {
+    const first = await collect(fake)
+    assert.equal(first.value.projects[0].sessions.length, 474)
+    assert.equal(first.value.truncated, false)
+    assert.equal(first.value.pages, 4)
+    assert.equal(fake.sessionRequests(), 4)
+    // Still 4 requests: no phantom capability was learned from the deep short page.
+    const second = await collect(fake)
+    assert.equal(second.value.projects[0].sessions.length, 474)
+    assert.equal(second.value.pages, 4)
+    assert.equal(fake.sessionRequests(), 8)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a short page after a full page is probed once, then ended from the cached phantom cursor', async function () {
+  resetPhantomCursorCapability()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': function (request) {
+      const url = new URL(request.url, 'http://localhost')
+      const cursor = url.searchParams.get('cursor')
+      if (cursor === null) return { data: rows(0, PAGE_LIMIT), cursor: { next: 'page-2' } }
+      if (cursor === 'page-2') return { data: rows(PAGE_LIMIT, 100), cursor: { next: 'page-3' } }
+      return { data: [], cursor: { next: null } }
+    },
+  })
+  try {
+    const first = await collect(fake)
+    assert.equal(first.value.projects[0].sessions.length, 600)
+    assert.equal(first.value.truncated, false)
+    assert.equal(first.value.pages, 3, 'full page → short page → empty probe')
+    assert.equal(fake.sessionRequests(), 3)
+    // A full page was seen, so "short page = end" is safe: the cached phantom
+    // cursor saves the probe request on the next poll.
+    const second = await collect(fake)
+    assert.equal(second.value.projects[0].sessions.length, 600)
+    assert.equal(second.value.truncated, false)
+    assert.equal(second.value.pages, 2)
+    assert.equal(fake.sessionRequests(), 5, 'the second poll stops at the short page')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the request cap bounds a pathological tiny-page server and reports truncation', async function () {
+  resetPhantomCursorCapability()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': clampedSessions(10000, 10, false),
+  })
+  try {
+    const { value } = await collect(fake)
+    assert.equal(fake.sessionRequests(), SESSION_MAX_PAGES, 'a broken server cannot turn a poll into an unbounded walk')
+    assert.equal(value.projects[0].sessions.length, 10 * SESSION_MAX_PAGES)
+    assert.equal(value.truncated, true, 'the page cap cut a listing that still had a next page')
+    assert.equal(value.pages, SESSION_MAX_PAGES)
   } finally {
     await fake.close()
   }
