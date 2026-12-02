@@ -98,6 +98,9 @@ assert.match(clientSource, /payload\.needsMe \|\| \[\]\)\.concat\(payload\.unsee
 // the source-level half; test/client-render.test.js renders the block.
 assert.match(clientSource, /function aboutBlock\(/)
 assert.match(clientSource, /data-opencode-about/)
+// The in-app feedback entry must reach the repository's issue forms, not a
+// blank issue (blank issues are disabled) — a dead link is silent for users.
+assert.match(clientSource, /issues\/new\/choose/)
 assert.match(clientSource, /"关于 " \+ OWNER/)
 assert.match(clientSource, /var ABOUT_REPOSITORY = "https:\/\/github\.com\/yhuan416\/dsh-opencode-client"/)
 assert.match(clientSource, /版本更新请使用上方插件管理器的「版本 \/ 更新」入口/)

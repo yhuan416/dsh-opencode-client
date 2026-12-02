@@ -658,6 +658,18 @@ server; upgrades are deliberate, independent releases); it also included the unt
 version matrix live in [COMPATIBILITY.md](COMPATIBILITY.md); historical v1→v2 migration notes
 are kept in [docs/opencode-v2-migration.zh.md](docs/opencode-v2-migration.zh.md).
 
+## Feedback & support
+
+- **Bugs / feature requests** go to GitHub Issues; the templates ask for the plugin version, the
+  dsh version, the OpenCode `/api/info` version, the affected surface and logs:
+  <https://github.com/yhuan416/dsh-opencode-client/issues/new/choose>
+- **Security issues**: do not open a public issue; report privately as described in
+  [SECURITY.md](SECURITY.md).
+- The settings page's About block links the same place, and the plugin detail page is this README.
+- dsh's built-in `/feedback` records **session feedback** as a local session event; it does not
+  reach the plugin author. Use the issues above for this plugin. There is no email channel — use
+  SECURITY.md when a report must stay private.
+
 ## Notes
 
 - The remote OpenCode server must be reachable from the dsh host; `opencode serve` binds
