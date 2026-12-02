@@ -27,16 +27,22 @@ dsh 原生 subagent provider（`opencode-<serverId>`）。
 >
 > **一核两轨（2026-11-27）**：`[observe]` 观测台（消费者＝**人**：看板、注意力、成本治理）
 > **当前优先，先把观测做完善**；`[delegate]` 委派面（消费者＝**agent**：工具 + 原生子代理）
-> 在后续版本逐步推进。两者共用同一套传输与版本探测核心。分轨路线图见 `TODO.md` §10。
+> 在后续版本逐步推进。两者共用同一套传输与版本探测核心。分轨路线图、HTTP 面决策与归档记录见
+> `TODO.md` §1/§2/§7。
+>
+> **2.3.0 写面**：唯一新增的远端写是**可逆归档**——`PATCH /session/{id}
+> {archived:true|false}`，只作用于本插件委派创建的会话（不删除、不改消息/历史）。归档只是
+> 「默认视图可见性」开关；使用它的自动 sweep 默认关闭、仅在显式配置后运行。
 
 **兼容性**：**仅支持 OpenCode 2.x**（`/api/*` + HTTP Basic 认证）。v1（1.18.x）在 0.7.2 冻结、
 **1.0.0 移除**；探测到 v1 会直接报「requires OpenCode 2.x」。`apiVersion: auto|2` 仍可用，
 `auto` 通过 `@opencode/client`（`client.server.info()`）探测 `/api/info` 并记录失败原因。详见 [兼容性与版本](#兼容性与版本)。
 
-> **定位**：核心能力是把 OpenCode 注册为 dsh 的**原生 subagent 后端**
-> （`opencode_subagent_<server>`），并把远端会话/工作区暴露为工具（
-> `opencode_prompt`、shell/git/read/find、各类目录）。嵌入的 OpenCode Web UI 只是可选的完整
-> 功能入口，不替代 OpenCode 客户端。
+> **定位**：核心能力是把每台 OpenCode server 注册为 dsh 的**原生 subagent provider**
+> （`opencode-<serverId>`，`lib/provider.js`），并把远端会话/工作区暴露为工具（
+> `opencode_prompt`、shell/git/read/find、各类目录）。每台 server 的一次性工具行由 profile 的
+> `toolName` 命名（下文示例用 `opencode_subagent_<server>`），不是 provider 本身的名字。嵌入的
+> OpenCode Web UI 只是可选的完整功能入口，不替代 OpenCode 客户端。
 
 ## 界面
 
@@ -108,7 +114,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>看板页 · 设置分区"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>29 × opencode_*"]
+        TOOLS["tools<br/>30 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -142,12 +148,18 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 看板/洞察的数据流不是"一次性拉全再渲染"，而是**分层 + 渐进填充**：
 
-- **客户端单调度器**：所有轮询（board / insights / activity / skills / usage / upgrade）注册到同一个
-  1s tick 的 keyed 调度器，按优先级（board > insights/activity > usage/about/upgrade > skills）排队、
+- **客户端单调度器**：所有轮询（board / insights / activity / skills / usage）注册到同一个
+  1s tick 的 keyed 调度器，按优先级（board > insights/activity > usage > skills）排队、
   并发上限 3、重任务串行、同 key in-flight 去重；`visibilitychange` 只保留一个监听，回页时只补刷已到期任务。
 - **board store**：`/board` 的轮询收敛成一个共享 store（看板 / 注意力 toast / 设置页共用），
   5s 一跳，其中每 3 跳才 `refresh=1` 让远端重新采集，其余读宿主 observation 快照（`refresh=0`，
-  内存读）；payload 序列化相同则不通知，内容没变的 tick 不触发任何重渲染。
+  内存读）；payload 序列化相同则不通知，内容没变的 tick 不触发任何重渲染。每台 server 的会话
+  列表按 cursor 聚合最多 1500 条（整页 500 时 3 个请求即到上限，遍历本身最多 12 个请求），
+  达到上限时 `/board`、`opencode_board` 与看板卡片都会显示截断提示。**短页不再直接当成结束**：
+  短页且带非空 `cursor.next` 时追一页探针——探针为空说明是「幻影 cursor」（列表其实已结束），
+  按 server 缓存 10 分钟，期间同型短页仍只发一个请求；探针有数据则说明 2.4.x/代理把
+  `limit=500` 钳小了，继续按 cursor 聚合直到 1500 条上限或结束。短页且无 cursor 的 fast path
+  不变（仍只发一个 list 请求）。
 - **渐进填充 / 占位**：洞察区、远端条、看板首帧都先渲染骨架与等高占位（`asyncSlot`）；
   看板首帧按上次快照的**形状**（只存分组计数）预留分组，数据到达不撑页。首屏以下的两块
   （洞察 4 个列表面板、空闲会话）用 `LazyRender` 接近视口才建 DOM；空闲列表折叠态最多 12 张卡。
@@ -164,7 +176,7 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 ## 功能
 
-29 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
+30 个面向模型的 `opencode_*` 工具、宿主 HTTP 路由，以及每台 server 一个原生 subagent
 provider。**OpenCode 2 是唯一支持代际**：v1 在 0.7.2 冻结，**1.0.0 移除**；探测到 v1 会在传输层直接报错（[政策](COMPATIBILITY.md#v1-policy-removed)）。
 
 ### OpenCode 2 API 说明
@@ -232,10 +244,21 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 - **看板工具** — 工具 `opencode_board`（needs-you / running / background / idle 分区，以及
   `health:` 行：探测状态、事件流当前状态与最后错误）；Web 看板从
   `GET /api/opencode-client/board` 读同一份数据。完成的委派在 dsh 消费结果后会自动点掉远端未读，
-  不再滞留在「刚完成 · 未查看」；失败/中止的运行仍留在那里，直到你打开它。
+  不再滞留在「刚完成 · 未查看」；失败/中止的运行仍留在那里，直到你打开它。默认可见列表带
+  `archived=false`（实测 OpenCode 2.4.2 省略该参数时归档会话也会返回），但过滤是**调用方
+  作用域**的：`/usage`、insights 与 skills 继续用「含归档」列表，保证与 stats 对账；2.0–2.3
+  或严格代理拒绝该参数时同一请求去参重试一次、按 server 缓存能力位，并在
+  `archivedFilter: 'unsupported'` 标注后回退 2.2.1 形状（含归档），不会让整台 server 的看板
+  因此退化离线。同一条能力位也覆盖 `archived=true`（归档计数/归档状态分区）：一旦判定不支持，
+  插件不再反复试探，归档计数报 `supported:false`，归档状态显示 `unknown` 而不是拿「去参回退」
+  的结果把归档会话误标成 active。
 - **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
-  model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
-  `cursor`/`nextCursor` 可翻过首屏 500 条快照。
+  model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话。列表走
+  **自然分页**：每次每台 server 取一页 `limit` 条（默认 50、上限 200）并返回服务端自己的
+  `nextCursor`，`cursor` 从刚打印的最后一行之后继续（`limit=50` 的第 2 页首行是第 51 行，
+  连续翻页无跳号/重复）；单机 profile 无需传 `server=`，多 server 需先 `server=<id>`（cursor
+  只对单台有效）。看板仍是独立的有界聚合（每台最多 1500 条；短页 + 非空 cursor 先探一页，
+  幻影 cursor 按 server 缓存 10 分钟）并在卡片/页面上单独提示截断。
 - **会话消息** — 工具 `opencode_messages`（含 text / tool /
   file part；`content[]` text/reasoning/tool part 会归一化）；tool 行带调用入参摘要与输出首行，
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。
@@ -254,6 +277,29 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
 - **会话管理** — `opencode_fork`、`opencode_children`、`opencode_summarize`（mutating；映射为
   `compact`，使用会话自身 model，`model` 可省略）、`opencode_init`（写 AGENTS.md，需
   `confirm=true`；执行内置 `init` 命令）。
+- **可逆归档** — 工具 `opencode_session_archive`：`action=list` 最多列 50 个**本插件委派创建**的
+  会话（server/session/标题/创建时间/stopReason/归档状态，**不含消息正文**；两个归档分区都会
+  按 cursor 最多读 3 页 ≈1500 行，触顶时给 `truncated` note）；
+  `action=archive|unarchive` 通过 `PATCH /session/{id}` `{archived:true|false}` 隐藏/恢复
+  （需 OpenCode ≥ 2.4；当前 SDK 已透传该字段）。**运行中的委派（`stopReason` 为空）默认拒绝
+  归档且零 PATCH**，`force=true` 才强制——避免把正在工作的会话从看板隐藏。进程在 settle 前
+  被杀留下的孤儿行在 24h 后按 `aborted (stale)` 载入（`settledAt=createdAt`）：实时状态可读且
+  空闲时手工归档免 `force`，实时判活读取失败时仍要求 `force=true`（不静默隐藏可能仍活跃的会话）；
+  归档/handled 行按 tombstone 单独上限 5000 保留（不随 live 2000 淘汰），恢复窗口更长。账本显示已 settle
+  但远端仍在跑（续聊过：看板 observation 行，或 `session.get` 的 `time.busy > time.idle`）同样
+  默认拒绝；实时状态读不到时退回只判账本（工具描述已写明）。归档/恢复成功后同时清掉两种列表
+  快照，看板立即换边而不是最多等 10s。server 不支持归档过滤（2.0–2.3 或严格代理）时，list 的
+  归档状态显示 `unknown`（绝不写 active）并说明原因。资格只看持久化委派
+  账本（经宿主 `storageDomain` 落盘，最小字段 server/session/时间/原因，不存 prompt 与凭据；
+  假设一个 domain 只有一个写者＝一个 profile 一个 dsh 进程）；**不是委派创建的会话会明确拒绝
+  且不发任何请求**；不提供删除。确认语义与自动 sweep 一致：PATCH 后 `session.get` 404 只写
+  `archiveHandledAt`（不写 `archivedAt`），GET 失败/未确认不写永久标记（只记 sweep 重试 + host
+  日志）。profile 未挂载 `storage-domain` 时账本退化为内存并如实提示——重启前委派的会话会显示为
+  未知，而不是猜测。只覆盖**本版之后、本插件创建的委派**：≤ 2.2.1 没有持久化账本，升级前的
+  存量不会被自动归档（不猜）。`action=unarchive` 清 `archivedAt` 但保留 `archiveHandledAt`，
+  所以 sweep 不会追着再归档你恢复过的会话；唯一的升级迁移例外（升级前手动恢复的存量没有
+  `archiveHandledAt`，可能被首个 sweep 再归档一次）见 [COMPATIBILITY.md](COMPATIBILITY.md)
+  的范围 D 升级说明。`opencode_search` / `opencode_children` 仍能看到归档会话：归档只影响默认视图。
 - **会话搜索 / 诊断** — `opencode_search`（通过列表端点的 `search` 过滤）、
   `opencode_mcp`（MCP 服务状态）。
 - **多 server** — 以数组配置，由客户端聚合（OpenCode 服务端没有联邦 API）。
@@ -326,16 +372,11 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   **技能加载**按名计数；除独立 30 天活跃度外都是窗口内口径，脚注写明 OpenCode 无法提供的东西
   （逐日费用、token 构成、耗时拆解）。技能名来自懒加载的消息扫描（`/insights/skills`）；
   活跃度由 `/insights/activity` 提供（固定 30 天，会话/Token 二选一）。
-- **可升级提示** — 有新版时 server 卡片版本旁显示 `→ vX.Y.Z`（启动时查一次、之后每天一次；离线时不显示）。
-- **插件自身的版本 / 仓库 / 更新检查（1.1.0）** — 看板页头部显示 `vX.Y.Z` chip（点击开 GitHub 仓库），
-  有新版本时变成「可更新 vY」；插件设置区底部「关于」块显示版本、仓库链接、
-  `已是最新版本 / 可更新到 vY / 无法检查更新`、上次检查时间与「重新检查」。版本与仓库来自本包
-  `package.json`，最新版本查 **npm registry 的 `dist-tags.latest`**（宿主缓存 24 小时，失败 1 小时后重试；
-  看板 chip、设置区块与详情页标签共享一次加载，冷启动只打一次 registry）。npm 是安装通道，版本检查不会
-  再滞后于未发的 GitHub Release；tag 触发的 publish workflow 会同步创建 GitHub Release。离线 / 限流只降级
-  检查区并保留上次已知版本；
-  「更新」对 registry 安装（npm 安装也属于这一类）交给 DSH 原生流程；路径安装打开发布页并给出可复制的
-  `git -C <目录> pull --ff-only`；git 源安装（插件市场）更新走发布页 / 市场。
+- **插件自身身份（名称 / 版本 / 仓库）—— 静态「关于」块** — 插件设置区底部的「关于」块只显示插件名、
+  宿主报告的已安装版本和仓库链接，**不再自带升级检查**：2.3.0 起移除「可更新到 / 已是最新版本 /
+  重新检查」及自动检查请求与定时器（它会与宿主插件管理器的结论不一致）。**版本更新请使用上方插件管理器
+  的「版本 / 更新」入口**：那里列出可用版本并直接执行更新。`/about`、`/upgrade` 两条 HTTP 路由仅为兼容
+  外部脚本保留，插件 UI 不再调用；两者均已 **deprecated**，计划 **3.0.0 移除**。
 - **入口** — 左侧栏 `OpenCode` 入口打开看板；服务器行与看板卡片负责打开内嵌 UI。已去掉会话头
   按钮与右侧栏标签页。
 
@@ -399,7 +440,25 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       policy: [directory, sticky, least-busy, round-robin]
       sticky: true               # 同一父 agent 的子代理固定在同一台
       failover: true             # start 发布前失败时换下一台
+    delegate:                    # 委派生命周期（整机生效）
+      autoArchiveAfterHours: 0   # 0 = 关闭（默认）；72 = completed 的委派会话完成 3 天后自动归档
 ```
+
+`delegate.autoArchiveAfterHours`（默认 `0` = 关闭）开启自动 sweep：每小时最多一次，把「运行
+**completed** 且完成超过 N 小时」的委派会话**可逆归档**。值必须是 YAML **数字**（不加引号写
+`72`；写成字符串 `"72"` 会回落 `0`），小于 1 分钟的正数也按关闭处理；激活后先等约 2 分钟跑
+第一轮，之后每小时一轮。只碰持久化委派账本证明由本插件创建的会话，跳过
+`error`/`aborted` 与已归档会话，单轮上限 50 次尝试；每次写前先 `session.get`——完成之后又被
+手动续聊的会话本轮 deferred，只写**独立 skip 标记** `activityDeferredAt`（不是
+`archivedAt`/`archiveHandledAt`），之后的 sweep 不再把它计入单轮 50 条配额、每 24h 才复查一次；
+会话已消失的只 retire；某个 server 的归档端点疑似不可用会冷却 1 小时而不是逐行硬打；且
+**不会追着**再归档你用 `opencode_session_archive action=unarchive` 手动恢复的会话。只覆盖
+**本版之后、本插件创建的 completed 委派**（v2.2.1 及更早版本没有这份账本），且仍是**实验性**
+选项：在未包含 deferred 修复的构建上不要在生产启用。归档就是同一条可逆的
+`PATCH /session/{id} {archived:true}`（不删除、不改消息/历史）；profile 未挂载 `storage-domain`
+（内存账本）时 sweep 暂停——内存账本无法跨重启识别委派来源。最近一次 sweep 可在
+`GET /api/opencode-client/board` 的 `autoArchive`（默认关闭时也在，`enabled:false`；
+`lastSweepAt`、`lastArchived`、`lastError` …）与 host 日志里查看。
 
 `autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
 替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填
@@ -468,7 +527,7 @@ session 运行生命周期（`lib/session-run.js`）：同一套建会话、交�
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) —— 模块地图、数据流、设计决策
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) —— 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) —— 中文工具总览：30 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) —— dsh / OpenCode 兼容性矩阵与版本策略
 - [CONTRIBUTING.md](CONTRIBUTING.md) —— 开发环境、测试、提交/PR 与发布策略
 - [SECURITY.md](SECURITY.md) —— 支持版本与私下漏洞报告

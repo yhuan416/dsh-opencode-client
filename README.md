@@ -30,7 +30,13 @@ dsh subagent provider (`opencode-<serverId>`).
 > **Two tracks, one core (2026-11-27)**: `[observe]` — the human-facing console (board, attention,
 > cost governance) — is the current priority and is being finished first; `[delegate]` — the
 > agent-facing tools and native subagent provider — follows in later releases. Both share one
-> transport and version-probing core. See `TODO.md` §10 for the per-track roadmap.
+> transport and version-probing core. See `TODO.md` §1/§2/§7 for the per-track roadmap, the HTTP
+> decisions and the archive log.
+>
+> **2.3.0 write surface**: the only new remote write is **reversible archiving** —
+> `PATCH /session/{id} {archived:true|false}` for sessions this plugin created by delegation
+> (no deletion, no message/history change). Archiving is a visibility toggle for the default
+> views; the automatic sweep that uses it is opt-in and off by default.
 
 **Compatibility**: **OpenCode 2.x only** (`/api/*` + HTTP Basic auth). The v1 API (OpenCode
 1.18.x) was frozen in 0.7.2 and removed in **1.0.0** — a v1 server now fails with a clear
@@ -38,9 +44,11 @@ dsh subagent provider (`opencode-<serverId>`).
 `auto` probes `/api/info` through `@opencode/client` (`client.server.info()`) and records why a probe failed.
 See [Compatibility & versioning](#compatibility--versioning).
 
-> **Primary role**: register OpenCode as a native dsh subagent backend
-> (`opencode_subagent_<server>`) and expose remote sessions/workspaces as tools
-> (`opencode_prompt`, shell/git/read/find, catalogs). The embedded OpenCode
+> **Primary role**: register each OpenCode server as a native dsh subagent **provider**
+> (`opencode-<serverId>`, `lib/provider.js`) and expose remote sessions/workspaces as tools
+> (`opencode_prompt`, shell/git/read/find, catalogs). The per-server one-shot tool row is named
+> by the profile's `toolName` (the examples below use `opencode_subagent_<server>`), not by the
+> provider itself. The embedded OpenCode
 > Web UI is an optional convenience for full-fidelity work, not a replacement for the OpenCode
 > client.
 
@@ -116,7 +124,7 @@ flowchart LR
         direction TB
         CLIENT["client bundle<br/>board page · settings section"]
         ROUTES["routes<br/>/api/opencode-client/*"]
-        TOOLS["tools<br/>29 × opencode_*"]
+        TOOLS["tools<br/>30 × opencode_*"]
         PROVIDER["provider<br/>opencode-&lt;serverId&gt;"]
         SSE["sse<br/>v2 /api/event"]
     end
@@ -153,7 +161,7 @@ More: [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/ARCHITECTURE.zh.md](docs/ARCHI
 
 ## Features
 
-29 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
+30 model-facing `opencode_*` tools, host routes, one native subagent provider per server — the
 same tool names. **OpenCode 2 is the only supported generation**: v1 was frozen in 0.7.2 and
 removed in **1.0.0**; a v1 server is rejected at the transport with an actionable error ([policy](COMPATIBILITY.md#v1-policy-removed)).
 
@@ -235,12 +243,34 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `/list` is part of the 1.x compatibility promise, so it is kept until 3.0.0.
 - **Board** — tool `opencode_board` (needs-you / running / background / idle partitions plus the
   `health:` line: probe state, current SSE state and last error); the Web board reads the same
-  data from `GET /api/opencode-client/board`. A completed delegation clears OpenCode's own read
-  marker when dsh consumes it, so it does not linger in "finished, not looked at"; failed and
-  aborted runs stay there until you open them.
+  data from `GET /api/opencode-client/board`. The per-server listing is aggregated across cursor
+  pages up to `SESSION_MAX_SESSIONS` 1500 rows (a full 500-row page reaches it in three requests;
+  the walk makes at most 12 requests); a server above that cap is reported as `truncated` on its
+  card and in `opencode_board` instead of silently losing sessions. A short page is not trusted
+  blindly: a short page *with* a non-empty `cursor.next` is followed once, because a 2.4.x
+  build/proxy can clamp `limit=500` to a smaller page size — an empty probe proves the cursor was
+  phantom and the listing complete (cached per server for 10 minutes, after which polls cost one
+  request again), while a probe page with rows means the smaller page size is real and the walk
+  continues to the 1500-row cap. A short page with no cursor, or a short page on a server already
+  known to hand out phantom cursors, still costs exactly one listing request. The default-visible listing passes
+  `archived: false` (on OpenCode 2.4.2 an omitted flag also returns archived sessions), but the
+  filter is **caller-scoped**: `/usage`, insights and skills keep the include-archived listing so
+  their totals still reconcile with the server-side stats. A 2.0–2.3 server or a strict proxy that
+  rejects the flag gets one retry without it, a cached per-server capability, and a labelled
+  fallback (`archivedFilter: 'unsupported'`), so the board never degrades offline over a filter.
+  The same capability bit covers `archived=true` (archive count / state partitions): once the
+  server is known unsupported the plugin stops asking, reports the archived count as unsupported
+  and shows the archive state as `unknown` rather than trusting the unfiltered fallback.
+  A completed delegation clears OpenCode's own read marker when dsh consumes it, so it does not
+  linger in "finished, not looked at"; failed and aborted runs stay there until you open them.
 - **Session listing** — tool `opencode_sessions`; rows include
   the model (with `#variant`), agent, outcome and cost when the server reports them. `archived=true`
-  lists archived sessions, and `cursor`/`nextCursor` page past the first 500-row snapshot.
+  lists archived sessions. Listing is **natural paging**: each call serves one server page of
+  `limit` rows (default 50, cap 200) and `cursor`/`nextCursor` continues right after the last row
+  shown (row 51 of a `limit=50` call), so consecutive pages have no gap and no duplicates. A cursor
+  addresses one server: with several servers pass `server=` first (a single-server profile needs no
+  `server=`). The board keeps its own bounded aggregation (~1500 sessions per server) and reports
+  that cap separately on the board card/page.
 - **Session messages** — tool `opencode_messages` (text, tool
   and file parts; `content[]` text/reasoning/tool parts are normalized). Tool lines include the
   call input summary and the first output line; `type=` filters one message kind (server-side).
@@ -258,6 +288,42 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
 - **Session management** — `opencode_fork`, `opencode_children`, `opencode_summarize` (mutating;
   v2 maps it to `compact`, where the session's own model is used and `model` is optional),
   `opencode_init` (writes AGENTS.md, requires `confirm=true`; runs the built-in `init` command).
+- **Session archive (reversible)** — tool `opencode_session_archive`: `action=list` shows at most 50
+  sessions **this plugin created by delegation** (server/session/title/createdAt/stopReason/archive
+  state; never message bodies; both archive partitions are paged up to ~1500 rows and say
+  `truncated` when capped), and `action=archive|unarchive` hides/restores one through
+  `PATCH /session/{id}` `{archived:true|false}` (OpenCode ≥ 2.4; the installed client forwards the
+  field). A delegation whose run is still in progress (`stopReason` empty) is refused with the
+  reason and **no request is sent**; `force=true` is the explicit override. A *settled* delegation
+  is also refused when the remote is still busy — a fresh board observation row or a
+  `session.get` read with `time.busy > time.idle` (the user continued it) — and only falls back to
+  the ledger check when no live state can be read. A successful archive/unarchive drops both
+  cached listings, so the board swaps the row immediately instead of after its 10 s snapshot. On a
+  pre-2.4 server or a strict proxy that rejects the `archived` list filter, `action=list` reports
+  `archived=unknown` (never `active`) and says why: the stripped fallback cannot tell the
+  partitions apart. A delegation whose owning process died before it settled is loaded as
+  `aborted (stale)` after 24 h, so it converges instead of reading `running` forever and can be
+  archived without `force=true` when its live state is readable/idle (if that liveness read fails,
+  `force=true` is required so a possibly-active session is not hidden; the sweep ignores stale rows
+  entirely: it only touches completed rows). Archived
+  rows are retained in the durable registry past the 2000 live-row cap (up to 5000 tombstones), so a
+  restored session stays recognised for a long time instead of being evicted after ~18 days.
+  Eligibility comes from
+  a small durable registry persisted through the host's `storageDomain` (minimal
+  server/session/timestamps/reason fields, no prompts or credentials; one writer per domain — one
+  profile, one dsh process); a session created by hand is refused with the reason and **no request
+  is sent**, and deleting a session is not supported. Confirmation follows the automatic sweep:
+  `session.get` 404 after the PATCH only records `archiveHandledAt` (never `archivedAt`), and an
+  unconfirmed read records no permanent marker (a retry for the sweep, plus a host log line). A
+  profile without `storage-domain` keeps the registry in memory and the list says so — sessions
+  delegated before the restart stay unknown instead of being guessed. It only covers delegations
+  **this plugin created after this version**: the durable registry does not exist in ≤ 2.2.1, so
+  pre-upgrade sessions are never auto-archived (nothing is guessed). `action=unarchive` clears
+  `archivedAt` but keeps `archiveHandledAt`, so the sweep never re-archives a session you restored;
+  the one migration exception (a session manually unarchived *before* upgrading has no
+  `archiveHandledAt` and may be archived once by the first sweep) is documented in
+  [COMPATIBILITY.md](COMPATIBILITY.md) (scope D upgrade notes). `opencode_search` and
+  `opencode_children` still return archived sessions: archiving only affects the default views.
 - **Session search & diagnostics** — `opencode_search` (session search through the list endpoint's
   `search` filter), `opencode_mcp` (MCP server status).
 - **Delegation ledger** — every delegated run (native `opencode-<id>` provider and
@@ -352,20 +418,14 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   30 days; the footnote states what OpenCode cannot provide (daily cost, token composition,
   duration breakdown). Skill names come from a lazy message scan (`/insights/skills`);
   the activity heatmap is served by `/insights/activity` (30 days, sessions/tokens).
-- **Upgrade hint** — each server card shows `→ vX.Y.Z` when a newer OpenCode is out (checked once at
-  startup and then daily against the official update service; no badge when offline).
-- **Plugin's own version / repository / update check (1.1.0)** — the board header carries a `vX.Y.Z`
-  chip (opens the GitHub repository) that turns into "可更新 vY" when a newer release exists; the
-  settings section ends with an About block: version, repository link, latest / update-available /
-  unavailable check, last-checked time and 重新检查. Version and repository come from this package's
-  `package.json`; the newest published version comes from the **npm registry** `dist-tags.latest`
-  (cached 24 h in the Host, retried after 1 h on failure; the board chip, settings block and detail
-  badge share one load, so a cold start spends one registry request). npm is the install channel, so
-  the check cannot lag behind an unpublished GitHub Release; the tag-driven publish workflow also
-  creates the matching GitHub Release. Offline / rate-limited checks degrade only the check area and
-  keep the last known version. 更新 hands registry installations (an npm install counts as one) to
-  DSH's own update flow; a path-linked checkout opens the release page and shows a copyable
-  `git -C <dir> pull --ff-only`; git installs (plugin market) update through the release page / market.
+- **Plugin identity (name / version / repository) — static About block** — the settings section ends
+  with an About block that only shows the plugin name, the installed version the Host reports for this
+  bundle, and the repository link. It runs **no release check of its own**: the old About update check
+  (latest / update-available / 重新检查) was removed in **2.3.0** because it could disagree with the
+  Host's plugin manager, which already lists versions and runs updates. Version updates therefore live
+  in the plugin manager's version area; the `/about` and `/upgrade` HTTP routes stay for compatibility
+  with external scripts, but the bundled UI no longer calls them. Both are **deprecated** and planned
+  for removal in **3.0.0**.
 - **Fleet health (0.8.0, reworked in 1.2.1)** — the board and settings page show API-version drift
   and probe failure reasons, plus the event stream's *current* state (reconnecting / stopped, with
   the last error). Lifetime reconnect counts are diagnostics only: a stream that recovered once is
@@ -430,7 +490,29 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
       policy: [directory, sticky, least-busy, round-robin]
       sticky: true               # keep one parent agent on the server that accepted its first child
       failover: true             # try the next candidate when a start fails before publication
+    delegate:                    # delegation lifecycle, fleet-wide
+      autoArchiveAfterHours: 0   # 0 = off (default); 72 = archive completed delegated sessions 3 days after they finished
 ```
+
+`delegate.autoArchiveAfterHours` (default `0` = off) enables the automatic sweep: at most once an
+hour the plugin **reversibly archives** delegated sessions whose run *completed* more than N hours
+ago. The value must be a YAML **number** (an unquoted `72`; the string `"72"` falls back to `0`),
+values below one minute also fall back to off, and a first pass runs about 2 minutes after activation
+before the hourly cadence. It only touches sessions the durable delegation registry proves this
+plugin created, skips `error`/`aborted` runs and already-archived sessions, caps one pass at 50
+attempts, re-reads each session first (a completed session continued after its settle time gets an
+independent `activityDeferredAt` skip marker — it does not consume the per-pass quota and is
+re-checked once a day; a vanished one is only retired), pauses a server for an hour when its archive
+endpoint seems unsupported rather than hammering it, and never re-archives a session you restored
+with `opencode_session_archive action=unarchive`. It only covers completed delegations **this plugin
+created after this version** (the durable registry does not exist in ≤ 2.2.1), and it stays
+**experimental**: do not enable it in production on a build that predates the deferred-row fix.
+Archiving is the same reversible
+`PATCH /session/{id} {archived:true}` (no deletion, no message/history changes) and is paused while
+the profile has no `storage-domain` (an in-memory registry cannot identify sessions delegated before
+a restart). The last pass is visible on `GET /api/opencode-client/board` under `autoArchive`
+(always present, `enabled:false` when off; `lastSweepAt`, `lastArchived`, `lastError`, …) and in the
+host log.
 
 `autoSeenDelegations` is a server-level field: editing a server through `servers/update` keeps it, but
 `POST /servers` replaces the whole entry, so **re-adding a server with the same id resets it to the
@@ -509,7 +591,7 @@ multiple servers, `opencode-auto` routes each child (see above).
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — module map, data flows, design decisions
 - [docs/ARCHITECTURE.zh.md](docs/ARCHITECTURE.zh.md) — 中文架构（与 ARCHITECTURE.md 对应）
-- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：29 个 `opencode_*` 工具、参数、只读/可变
+- [docs/TOOLS.zh.md](docs/TOOLS.zh.md) — 中文工具总览：30 个 `opencode_*` 工具、参数、只读/可变
 - [COMPATIBILITY.md](COMPATIBILITY.md) — dsh / OpenCode compatibility matrix and versioning policy
 - [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, tests, commit/PR and release policy
 - [SECURITY.md](SECURITY.md) — supported versions and private vulnerability reporting

@@ -133,7 +133,6 @@ test('every registered surface renders while its data is still loading', () => {
   const names = Object.keys(registered).sort()
   assert.deepEqual(names, [
     'main',
-    'plugins.detail.badge#opencode-client-about',
     'plugins.detail.section#opencode-client',
     'shell.overlay#opencode-attention',
     'sidebar.panellist#opencode-client',
@@ -157,6 +156,35 @@ test('the settings section keeps the remote form when /board and /usage are stil
   assert.match(flat, /保存/)
   // The remote list is still loading here; the editable row itself is asserted
   // statically in scripts/check.mjs (edit buttons live in the loaded list).
+})
+
+test('the settings About block is static identity only, with no upgrade check', () => {
+  const { registered, React, fetches } = loadClient()
+  const detail = { kind: 'bundle', pkg: { name: 'dsh-opencode-client', version: '2.3.0' } }
+  React.reset()
+  const flat = JSON.stringify(renderTree(React, registered['plugins.detail.section#opencode-client']({ subject: detail })))
+  // The static facts the user still needs: plugin name, installed version, repo.
+  assert.match(flat, /关于 dsh-opencode-client/)
+  assert.match(flat, /v2\.3\.0/)
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client/)
+  // Updates are delegated to the Host: the block says where they live.
+  assert.match(flat, /插件管理器的「版本 \/ 更新」入口/)
+  // The plugin's own check is gone (copy, status, recheck button and retry).
+  assert.doesNotMatch(flat, /重新检查/)
+  assert.doesNotMatch(flat, /可更新到|已是最新版本|无法检查更新|检查中…/)
+  // Rendering must not trigger the removed release/upgrade requests either.
+  assert.equal(fetches.filter(function (item) { return /\/about|\/upgrade/.test(item.url) }).length, 0)
+})
+
+test('the settings About block still renders without a reported version', () => {
+  const { registered, React } = loadClient()
+  React.reset()
+  // The Host may omit `version` for an unavailable package; the block must not
+  // throw and must still show the name and repository.
+  const flat = JSON.stringify(renderTree(React, registered['plugins.detail.section#opencode-client']({ subject: SUBJECT })))
+  assert.match(flat, /关于 dsh-opencode-client/)
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client/)
+  assert.doesNotMatch(flat, /"vundefined"|vundefined/)
 })
 
 test('the board page renders its first-frame skeleton before /board lands', () => {
@@ -343,7 +371,6 @@ test('a failed /usage renders a failure state with a working retry on the server
     { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
     null,
     function () {},
-    null,
     'HTTP 500 用量读取失败',
     function () { retries += 1 },
   )
@@ -365,7 +392,6 @@ test('a failed /usage refresh with data present uses the reserved 16px row inste
     { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
     usage,
     function () {},
-    null,
     'HTTP 500 用量读取失败',
     function () { retries += 1 },
   )
@@ -411,6 +437,61 @@ test('failed /insights, /insights/skills and /insights/activity render failure s
   assert.ok(retries.length >= 3)
   for (const click of retries) click()
   assert.ok(calls.length >= 3, 'retry callbacks reach the scheduled loaders')
+})
+
+test('a truncated board listing is called out on the server card and page', () => {
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  exports.__test.boardWatch.publish({
+    value: {
+      at: now,
+      sessionLimit: 1500,
+      servers: [
+        { id: 'n100', label: 'n100', live: true, sessions: 1500, running: 0, background: 0, pending: 0, truncated: true },
+        { id: 'e5', label: 'e5', live: true, sessions: 120, running: 0, background: 0, pending: 0, truncated: true, limitReason: 'pages' },
+      ],
+      needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0,
+    },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /1500 会话（截断）/, 'the server card marks its session count')
+    assert.match(flat, /会话列表已截断/, 'the page says the listing is incomplete')
+    assert.match(flat, /每台最多 1500 行/, 'the cap comes from the payload, not a client literal')
+    // A clamped tiny-page server binds the request cap before the row cap; the
+    // banner must print the rows actually aggregated, not the ceiling.
+    assert.match(flat, /当前显示 n100 1500 行、e5 120 行/, 'the real per-server row counts are shown')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
+test('a server without the archived filter is called out on the board page', () => {
+  // P2-5: the route already sent `archivedFilter:'unsupported'`, but the client
+  // never rendered it, so the default view silently mixed archived sessions in.
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  exports.__test.boardWatch.publish({
+    value: {
+      at: now,
+      sessionLimit: 1500,
+      servers: [{ id: 'n100', label: 'n100', live: true, sessions: 12, running: 0, background: 0, pending: 0, archivedFilter: 'unsupported' }],
+      needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0,
+    },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /归档过滤不受支持：n100/, 'the server is named in the page hint')
+    assert.match(flat, /默认视图可能包含已归档会话/, 'the user is told what the fallback means')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
 })
 
 test('the board dedupe key ignores server clocks but keeps content changes', () => {

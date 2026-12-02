@@ -40,9 +40,12 @@ function makeHarness(options) {
       snapshot: typeof opts.snapshot === 'function'
         ? opts.snapshot
         : function () { return { needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0 } },
+      // A real refresher exposes the per-server listing facts; tests that assert
+      // the truncation line provide them.
+      serverInfo: typeof opts.serverInfo === 'function' ? opts.serverInfo : undefined,
     },
     collectStats: spy('collectStats', { supported: true, sessions: 0, steps: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 }, cost: 0, tools: { succeeded: 0, calls: 0 }, models: [] }),
-    collectSessionRows: spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
+    collectSessionRows: typeof opts.collectSessionRows === 'function' ? opts.collectSessionRows : spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
     readMessages: spy('readMessages', []),
     collectAgents: spy('collectAgents'),
     collectSessionInfo: spy('collectSessionInfo', { session: {}, todos: [], diffs: [] }),
@@ -66,6 +69,13 @@ function makeHarness(options) {
     collectMcpStatus: spy('collectMcpStatus'),
     getSubagents: function () { return undefined },
     delegations: opts.delegations !== undefined ? opts.delegations : { list: function () { return { rows: [], summary: { total: 0, ok: 0, failed: 0, aborted: 0, running: 0, steps: 0, cost: 0, byServer: [] } } } },
+    // The durable delegation registry gates opencode_session_archive; a fake
+    // that answers "not a delegation" keeps the tool registered for the drift gate.
+    delegationRegistry: opts.delegationRegistry !== undefined ? opts.delegationRegistry : {
+      has: function () { return false },
+      list: function () { return { rows: [], total: 0 } },
+      describeStorage: function () { return { mode: 'memory', rows: 0, lastPersistError: null } },
+    },
     toolsService: {
       register: function (definition) {
         definitions.push(definition)
@@ -109,9 +119,9 @@ const REQUIRED = {
   opencode_inbox: ['session'],
 }
 
-test('all 29 tool definitions are registered (count drift gate, runs without dsh-tools too)', function () {
+test('all 30 tool definitions are registered (count drift gate, runs without dsh-tools too)', function () {
   const harness = makeHarness()
-  assert.equal(harness.raws.length, 29, 'all 29 tool definitions must compile')
+  assert.equal(harness.raws.length, 30, 'all 30 tool definitions must compile')
 })
 
 test('every tool definition compiles under the real dsh DSL (required params included)', function (t) {
@@ -119,7 +129,7 @@ test('every tool definition compiles under the real dsh DSL (required params inc
   const harness = makeHarness()
   // In an environment that *does* have dsh-tools, lock that every one of the
   // definitions survives real-DSL compilation (not just the raw authoring objects).
-  assert.equal(harness.compiled.length, 29, 'all 29 definitions must compile under the real dsh DSL')
+  assert.equal(harness.compiled.length, 30, 'all 30 definitions must compile under the real dsh DSL')
   // The authoring annotation must survive compilation: dsh turns
   // `required: true` on a property into the wire-level `parameters.required`.
   for (const name of Object.keys(REQUIRED)) {
@@ -248,6 +258,61 @@ test('opencode_board with server= counts only that server in the header and part
   assert.match(global, /finished, not looked at \(2\)/, 'the unfiltered board still reports both servers')
 })
 
+test('opencode_board reports the session count and a truncated listing explicitly', async function () {
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  observation.observeIdentity('n100', { id: 'ses_a', title: 'a', idleAt: 2000, viewedAt: 2000 })
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'open' } }, { id: 'e5', sse: { state: 'closed' } }],
+    snapshot: function (options) { return observation.board(options) },
+    serverInfo: function (serverId) {
+      return serverId === 'n100' ? { version: '2.4.2', state: 'online', groups: 1, sessions: 1500, truncated: true } : { version: '2.4.2', state: 'online', groups: 1, sessions: 301, truncated: false }
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.match(text, /^sessions: n100 1500 \(truncated, showing first 1500 \(cap 1500\)\) \| e5 301$/m)
+  assert.doesNotMatch(text, /e5 301 \(truncated/)
+})
+
+test('opencode_board prints the real aggregated row count when the request cap bound first', async function () {
+  // A pathological tiny-page server reaches SESSION_MAX_PAGES before the row
+  // cap: "showing first 1500" would be a lie, so the line prints the rows that
+  // were actually aggregated plus the reason the cap bound.
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'open' } }],
+    snapshot: function (options) { return observation.board(options) },
+    serverInfo: function () {
+      return { version: '2.4.2', state: 'online', groups: 1, sessions: 120, truncated: true, limitReason: 'pages' }
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.match(text, /^sessions: n100 120 \(truncated, showing first 120 \(cap 1500, request cap reached\)\)$/m)
+})
+
+test('opencode_sessions reports truncation when a multi-server merge is cut without any cursor', async function () {
+  // 3 servers × one 20-row page (no cursor) merge to 60 rows: the printed page
+  // is cut to 50, and the tool must still say more sessions exist — the
+  // pre-tail bug only looked at cursors/overruns and claimed completeness.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 60,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: [],
+        cursorUnsafe: false,
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({})
+  assert.match(text, /^60 remote session\(s\), showing 1:/m)
+  assert.match(text, /note: more sessions exist; a cursor addresses one server — pass server=<id> to page it, or narrow with query=\/directory=/)
+  assert.doesNotMatch(text, /next cursor:/)
+})
+
 test('opencode_prompt rejects an invalid delivery before touching the remote', async function () {
   const harness = makeHarness()
   const prompt = definitionOf(harness, 'opencode_prompt')
@@ -339,4 +404,91 @@ test('a 404 probe is reported as a failure, never as an old OpenCode version', a
   } finally {
     await fake.close()
   }
+})
+
+test('opencode_board omits the sessions line before the first refresh has facts', async function () {
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'closed' } }],
+    snapshot: function (options) { return observation.board(options) },
+    // Before the first refresh the planner has no listing facts; a `0` would be
+    // a lie, so the line is omitted instead.
+    serverInfo: function () { return undefined },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.doesNotMatch(text, /^sessions:/m)
+})
+
+test('opencode_board flags a server whose archived filter fell back to the 2.2.1 listing', async function () {
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'open' } }],
+    snapshot: function (options) { return observation.board(options) },
+    serverInfo: function () {
+      return { version: '2.2.1', state: 'online', groups: 1, sessions: 12, truncated: false, archivedFilter: 'unsupported' }
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.match(text, /^sessions: n100 12 \(archived filter unsupported, archived sessions included\)$/m)
+})
+
+test('opencode_sessions hands out a natural-paging cursor that continues after the printed rows', async function () {
+  // P2-2 blocker: the tool used to print the board aggregation cursor (row
+  // ~1500) while showing `limit` rows, so "page on" skipped rows. Now the cursor
+  // is the server's own next-page cursor and the note says where it continues.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 50,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100'],
+        nextCursor: 'offset-50',
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({ server: 'n100' })
+  assert.match(text, /note: more sessions exist on n100; the next cursor continues after the last row shown/)
+  assert.match(text, /\(next cursor: offset-50\)/, 'the cursor is printed for the next call')
+  assert.doesNotMatch(text, /truncated at 1500/, 'the model-facing list is not the board aggregation cap')
+})
+
+test('opencode_sessions with several servers says to pass server= instead of inventing a cursor', async function () {
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 100,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100', 'e5'],
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({})
+  assert.match(text, /note: more sessions exist on n100, e5; a cursor addresses one server — pass server=<id> to page it, or narrow with query=\/directory=/)
+  assert.doesNotMatch(text, /next cursor:/)
+})
+
+test('opencode_sessions withholds a cursor when the server overran the requested limit', async function () {
+  // A server that returns more rows than `limit` would make its cursor skip the
+  // unprinted tail; the tool must say so instead of returning a misleading cursor.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 200,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100'],
+        cursorUnsafe: true,
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({ server: 'n100' })
+  assert.match(text, /note: more sessions exist on n100; this server returned more rows than the requested limit, so no cursor is handed out \(it would skip rows\) — raise limit or narrow with query=\/directory=/)
+  assert.doesNotMatch(text, /next cursor:/)
 })

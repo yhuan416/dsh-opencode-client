@@ -6,7 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as entry from '../lib/index.js'
-import { normalizeServers, normalizeApiVersion, parseModel, parsePathMap } from '../lib/config.js'
+import { normalizeServers, normalizeApiVersion, normalizeDelegateOptions, normalizeAutoArchiveHours, parseModel, parsePathMap } from '../lib/config.js'
 import { apiPath, describeApiVersion, jsonResponse, OpenCodeError } from '../lib/http.js'
 import { completionKind, eventTarget, normalizeEvent } from '../lib/events.js'
 import { extractAssistant } from '../lib/delegate.js'
@@ -90,30 +90,28 @@ assert.doesNotMatch(clientSource, /className: "dsh-oc-(?:top|panels)"[^}]*gridTe
 // set on the same tick it enters unseen, so the completion toast never fires.
 assert.match(clientSource, /payload\.needsMe \|\| \[\]\)\.concat\(payload\.unseen/)
 
-// About block: the Host owns version, repository and the GitHub release check.
-// The client must keep the route, the board chip, the settings block and the
-// version badge wired, and must not hardcode the version or repository itself.
-assert.match(clientSource, /fetch\("\/api\/opencode-client\/about" \+ \(force \? "\?refresh=1" : ""\)/)
+// About block: static identity only since 2.3.0 — the plugin name, the version
+// the Host reports for the installed package and the public repository link.
+// Version updates belong to the Host's plugin manager, so the client must not
+// run its own release/upgrade check: no `/about` or `/upgrade` request, no
+// upgrade timer, no 重新检查 / 可更新到 / 已是最新版本 copy. These assertions are
+// the source-level half; test/client-render.test.js renders the block.
 assert.match(clientSource, /function aboutBlock\(/)
-assert.match(clientSource, /function aboutChip\(/)
 assert.match(clientSource, /data-opencode-about/)
-assert.match(clientSource, /plugins\.detail\.badge/)
-assert.doesNotMatch(clientSource, /github\.com\/yhuan416\/dsh-opencode-client/)
-assert.doesNotMatch(clientSource, /"version":\s*"1\.\d+\.\d+"/)
-// One store feeds the chip, the settings block and the badge: per-component
-// fetches re-hit GitHub and leave the other surfaces stale after a recheck.
-assert.match(clientSource, /var aboutStore = \{/)
-assert.match(clientSource, /aboutStore\.listeners/)
-// Load failure must be visible, not indistinguishable from "still loading".
-assert.match(clientSource, /无法读取版本信息/)
-// Warn text needs the light-theme darkening (amber-500 on white is ~2:1); the
-// fill token stays for the dot.
-assert.match(clientSource, /var ABOUT_WARN_INK = "color-mix\(in srgb, var\(--dsw-alias-state-warn-primary/)
-// A path-linked checkout gets a copyable update command instead of a silent button.
-assert.match(clientSource, /"git -C " \+ localPath \+ " pull --ff-only"/)
-// The settings page used to call an undefined setLatestOpenCode in a swallowed
-// /upgrade request; the About work removed that dead fetch.
-assert.doesNotMatch(clientSource, /setLatestOpenCode\(payload\.latest\);[\s\S]{0,400}setInterval\(loadUpgrade, 86400000\)/)
+assert.match(clientSource, /"关于 " \+ OWNER/)
+assert.match(clientSource, /var ABOUT_REPOSITORY = "https:\/\/github\.com\/yhuan416\/dsh-opencode-client"/)
+assert.match(clientSource, /版本更新请使用上方插件管理器的「版本 \/ 更新」入口/)
+assert.doesNotMatch(clientSource, /"version":\s*"\d+\.\d+\.\d+"/)
+assert.doesNotMatch(clientSource, /\/api\/opencode-client\/about/)
+assert.doesNotMatch(clientSource, /\/api\/opencode-client\/upgrade/)
+assert.doesNotMatch(clientSource, /重新检查|可更新到|已是最新版本|无法检查更新|检查中…/)
+assert.doesNotMatch(clientSource, /schedulerEvery\("upgrade"/)
+assert.doesNotMatch(clientSource, /chromeErrors\.upgrade/)
+assert.doesNotMatch(clientSource, /plugins\.detail\.badge/)
+assert.doesNotMatch(clientSource, /function aboutChip\(|function AboutBadge|var aboutStore = \{/)
+// The old update hint printed an OpenCode CLI upgrade arrow in the server card;
+// it died with the /upgrade poll and must not come back as dead code.
+assert.doesNotMatch(clientSource, /可升级：opencode upgrade|function versionIsOlder\(/)
 
 // One polling clock for the board page: the old per-effect intervals drifted and
 // all fired together on tab focus; the page, toasts and settings share the store.
@@ -318,6 +316,24 @@ assert.match(toolsSource, /serverId: wanted/)
 assert.doesNotMatch(toolsSource, /name: 'opencode_subagent'/)
 assert.doesNotMatch(readFileSync(new URL('../lib/routes.js', import.meta.url), 'utf8'), /api\/opencode-client\/delegate'/)
 
+// Tool count drift gate: the number the code registers, the tool-contract test,
+// the README flow diagram and docs/TOOLS must agree. A tool added without the
+// docs (or a doc count left behind) fails here instead of shipping a lie.
+const registeredToolCount = (toolsSource.match(/name: 'opencode_[a-z_]+'/g) || []).length
+  + (toolsSource.match(/catalogTool\('opencode_[a-z_]+'/g) || []).length
+assert.equal(registeredToolCount, 30, 'the registered tool definitions are the source of the documented count')
+const toolCountSources = [
+  ['README.md', readFileSync(new URL('../README.md', import.meta.url), 'utf8'), /tools<br\/>30 × opencode_\*/],
+  ['README.md', readFileSync(new URL('../README.md', import.meta.url), 'utf8'), /30 model-facing `opencode_\*` tools/],
+  ['README.zh.md', readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8'), /tools<br\/>30 × opencode_\*/],
+  ['README.zh.md', readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8'), /30 个面向模型的 `opencode_\*` 工具/],
+  ['docs/TOOLS.zh.md', readFileSync(new URL('../docs/TOOLS.zh.md', import.meta.url), 'utf8'), /本插件的 30 个面向模型的工具/],
+  ['CONTRIBUTING.md', readFileSync(new URL('../CONTRIBUTING.md', import.meta.url), 'utf8'), /the 30 `opencode_\*` model tools/],
+]
+for (const entry of toolCountSources) assert.match(entry[1], entry[2], entry[0] + ' must advertise the current tool count')
+const contractTest = readFileSync(new URL('../test/tool-contract.test.js', import.meta.url), 'utf8')
+assert.match(contractTest, /assert\.equal\(harness\.raws\.length, 30,/, 'test/tool-contract.test.js count must match')
+
 // Observation registry: key shape, precedence, and the board projection.
 assert.equal(observationKey('server-a', 'ses_1'), 'server-a\u0000ses_1')
 assert.deepEqual(OBSERVATION_STATUSES.slice(0, 2), ['waiting-permission', 'waiting-question'])
@@ -382,6 +398,11 @@ assert.equal(servers[0].url, 'http://127.0.0.1:4096')
 assert.equal(servers[0].label, 'server-a')
 assert.deepEqual(normalizeServers([{ id: '', url: 'http://x' }]), [])
 assert.deepEqual(parsePathMap([{ from: '/a/', to: '/b/' }]), [{ from: '/a', to: '/b' }])
+assert.equal(normalizeAutoArchiveHours(72), 72)
+assert.equal(normalizeAutoArchiveHours('72'), 0, 'a non-number means off, never "archive now"')
+assert.equal(normalizeAutoArchiveHours(-1), 0)
+assert.deepEqual(normalizeDelegateOptions(undefined), { autoArchiveAfterHours: 0 })
+assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: 72 }), { autoArchiveAfterHours: 72 })
 assert.equal(normalizeApiVersion(undefined), 'auto')
 assert.equal(normalizeApiVersion('2'), '2')
 assert.equal(normalizeApiVersion('1'), 'auto')

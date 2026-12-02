@@ -3,6 +3,119 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
+**2.3.0 (unreleased)**: **scope A board paging + scope B/C reversible archiving + scope D opt-in
+auto-archive + scope E settings-page upgrade-check removal.**
+New tool `opencode_session_archive` (tool count 29 → 30): `action=list` shows at most 50 sessions
+this plugin created by delegation (server/session/title/createdAt/stopReason/archive state, never
+message bodies), `action=archive|unarchive` hides/restores one through `PATCH /session/{id}`
+`{archived:true|false}` (OpenCode ≥ 2.4; the installed `@opencode/client@2.4.2` forwards the field).
+This is the only new remote write: it is reversible, changes no message/history, and **deleting a
+session is out of scope**. Eligibility is not guessed: it comes from a new minimal durable
+delegation registry persisted through the host's `ctx.storageDomain` (fields: serverId, sessionId,
+createdAt, stopReason, settledAt, archivedAt — no prompts, message bodies or credentials; bounded at
+2000 **live** rows with oldest-first eviction, while archived/handled rows (tombstones, the only
+evidence that lets `unarchive` accept a session again) keep their own bound of 5000 and are evicted
+oldest-first only beyond it; fail-open on storage errors). A row stored with `stopReason:null` whose
+`createdAt` is older than 24 h was written by a process that died before settling: it is loaded as
+`aborted (stale)` (settled at its creation time, flagged `stale`), so it converges instead of
+reading `running` forever — the sweep only touches completed rows, and a manual archive no longer
+needs `force=true` for it when the live state is readable and idle. Because a stale row is exactly
+where the ledger cannot vouch for "not running", a failed liveness read refuses the archive and
+requires the explicit `force=true` (a possibly-active session is never hidden silently). A session the user created by hand is
+refused with the reason and **no request is sent**. A profile that does not mount `storage-domain`
+keeps the registry in memory and the list states that mode (sessions delegated before a restart are
+unknown rather than assumed delegated); `ctx.storageDomain` is assumed to have a **single writer per
+domain** (one profile, one dsh process) — the registry is not a multi-process coordination medium.
+The default listing filter is **caller-scoped**: measured on OpenCode 2.4.2, omitting `archived`
+returns archived sessions too, so only the default-visible readers (`/board`, `opencode_board`,
+`/list`, `opencode_sessions` default view, warm-up) pass `archived: false`, while `/usage`
+(`collectCostByDirectory`), insights and `/insights/skills` keep the 2.2.1 request shape
+(`archived` omitted) so archived sessions still reconcile with the server-side stats. The two
+listings use separate 10 s snapshots/single-flight slots. A 2.0–2.3 server or a strict validating
+proxy that answers 400/422 to the unknown query parameter is retried once **without** the flag and
+the negative capability is cached per server (TTL 10 min); that server's default view then falls
+back to the 2.2.1 listing (archived included) and is labelled `archivedFilter: 'unsupported'` on
+`/board`, `/list`, `opencode_board` (sessions line) and `opencode_sessions`. The same cached
+capability covers the `archived: true` requests (archive count and archive-state partitions):
+after the stripped retry proves the parameter unsupported, those requests fail fast without a new
+400, the count degrades to `supported:false`, and `opencode_session_archive action=list` reports
+`archived=unknown` for sessions without an explicit `time.archived` (never `active` — the
+unfiltered fallback cannot distinguish the partitions) with a note explaining why. A normal 2.4
+server keeps serving both partitions and real active/archived states. No new host route. The paging
+change itself is scope A: the board aggregates up to `SESSION_MAX_SESSIONS` 1500 rows (three requests
+when every page is a full 500 rows, at most 12 requests) and exposes `truncated`/`sessionLimit`;
+a short page carrying a non-empty cursor is probed once because a 2.4.x build/proxy may clamp
+`limit=500`, and a phantom cursor is remembered per server for 10 minutes, while `opencode_sessions`
+is **natural paging** (default `limit` 50, cap 200, the server's own cursor continues right after the
+last printed row); the archive filter above does not change either paging semantic. Archiving is a **visibility** feature for the default views
+only: `opencode_search` and `opencode_children`/`sessionChildren` still return archived sessions (by
+design — the ids stay reachable), and the archive tool's `action=list` shows their state. Manual
+`opencode_session_archive action=archive` now refuses a
+delegation whose `stopReason` is empty (the run is still in progress) and requires the explicit
+`force=true` opt-in — a running session must not be hidden from the board. A settled delegation is
+also refused by default when the live state says the remote is still busy (a fresh board
+observation row, else one `session.get` read where `time.busy > time.idle`); if no live state can
+be read (older server or a transient transport error) the ledger `stopReason` alone decides, as
+documented in the tool description. A confirmed archive/unarchive calls `invalidateSnapshot` and
+`invalidateArchiveCaches`, so both the default-visible and include-archived listings are dropped
+(plus the 300 s archive count and the 60 s truncated-board correction scan) and the board reflects
+the move immediately instead of serving up to 10 s / 300 s of stale membership. OpenCode 2.4.2's
+`session.archived`/`session.unarchived` stream events are recognised the same way, so a move made
+by another client flips this board immediately too. `session.get` 404 after the PATCH
+only writes `archiveHandledAt` (never `archivedAt`), and an unconfirmed read writes no permanent
+marker (retry bookkeeping for the sweep's `markArchiveFailure` policy, host log line).
+**Scope D — opt-in automatic archiving**: `delegate.autoArchiveAfterHours` (number, **default `0` =
+off**; it must be a YAML number — a quoted `"72"` falls back to `0`; `72` = completed delegations are
+archived three days after they finished; sub-minute positive values also fall back to `0`). The timer
+runs a first pass about 2 minutes after activation (so profiles that reload more often than the hourly
+interval still sweep), then at most once an hour; it is unref'd, cleaned up through `ctx.effect`, and
+`dispose` stops an in-flight pass between rows. It touches **only `completed` delegations** proven by
+the durable registry, never `error`/`aborted`/`running` rows, never a session already archived, and
+never re-archives one the user restored manually under scope D (`archiveHandledAt` is a new optional
+registry field, never cleared by unarchive). Before writing it re-reads the session: a vanished
+session is only retired (`archiveHandledAt`, never `archivedAt`), and a session whose
+`time.updated`/`time.idle` is more than a minute later than the recorded `settledAt` (i.e. the user
+continued it after the delegation finished) is deferred — an independent `activityDeferredAt` skip
+marker is written (not `archivedAt`/`archiveHandledAt`), the row is left out of the candidate list so
+it does not consume the 50-per-pass quota, and it is re-checked once a day. `archivedAt` is only
+written after a `session.get` confirms `time.archived`. It is **reversible** (same
+`PATCH /session/{id} {archived:true}` as the tool; nothing is deleted and no message/history is
+modified), capped at 50 attempts per pass, pauses a whole server for a 1h cooldown on server-wide
+failures (missing archive endpoint 401/403/405/501, PATCH 404 while the session exists, PATCH accepted
+but not confirmed) instead of poisoning rows; **every definitive probe answer** (401/403 wrong
+password, a real v1 build, an HTML/SPA page, a non-JSON body, a missing password) arrives as
+status-less `opencode.v1_unsupported` and pauses the server the same way instead of charging every
+row, retries row-level 5xx/network failures with exponential
+backoff (1h→24h), and is paused when the profile has no durable registry (`storage-domain`
+missing/opened in memory) because pre-restart delegations cannot be identified. Last-pass status is
+exposed on `/board` (`autoArchive`, always present with `enabled:false` when off) and logged; no new
+host route or tool. **Production note**: builds from before the `activityDeferredAt` fix (i.e. the
+2.3.0 review branch before this change) let deferred rows occupy the per-pass quota; do not enable
+`autoArchiveAfterHours` in production on such a build. The option stays experimental and off by
+default; automatic archiving only covers **completed delegations this plugin created after this
+version** (the durable registry does not exist in ≤ 2.2.1, so older sessions are never auto-archived
+— nothing is guessed). **Scope E — the UI's own upgrade check is removed**: the settings About
+block is static identity only, and version updates go through the Host's plugin manager; the
+`/about` and `/upgrade` routes are kept with an unchanged request/response shape for external
+scripts but are **deprecated**, with removal planned for `3.0.0`.
+
+**Scope D upgrade/rollback notes**: the new registry fields (`archiveHandledAt`,
+`activityDeferredAt`, `lastArchiveAttemptAt`, `archiveFailures`, `lastArchiveError`, and the
+audit-fix additions `stale`) are *additive and optional*, so a
+domain written by this build stays readable by the scope-B/C build (zod strips unknown fields) and the
+domain version stays `1` — bumping it would make a rollback fall back to a memory registry. The
+per-record write model is "newest writer wins": if a rolled-back build rewrites a row it drops the
+newer fields it does not know (retry bookkeeping / the `stale` flag), but the orphan correction is
+already durable in `stopReason: 'aborted'` + `settledAt`, so the old build reads that row as
+`aborted` (just without the `(stale)` suffix) — never as `running` again. Only a rollback that
+overwrites the row while it is still `stopReason:null` would lose the classification. One
+one-time migration limit: a session the user manually unarchived *before* upgrading has
+`archivedAt: null` and no `archiveHandledAt`, so the sweep cannot tell it apart from a never-archived
+session and may auto-archive it once after the upgrade; the user can unarchive it again, after which
+it is respected. Row-level state written by earlier scope-B/C builds is loaded with the retry fields
+defaulted (`archiveFailures: 0`), and a row that was already archived before scope D counts as
+handled.
+
 **2.2.0 (unreleased)**: **thin, read-only additions.** New tool `opencode_session_context`
 (read-only model-context summary from `/api/session/{id}/context`, **requires OpenCode ≥ 2.4** — a
 probed 2.0–2.3 server gets a "requires OpenCode >= 2.4" hint instead of a bare 404): message counts
@@ -17,7 +130,25 @@ write; tool count 28 → 29 (`@opencode/client` declared errors also keep `openc
 SDK errors, not JS/DOM names — and `status` when available, which is what makes the context tool's
 404 mapping explicit; HTTP status is not repeated in the message).
 
-**Current release: `2.2.1`** (2026-12-02, annotated tag `v2.2.1`): **auto-seen completion hardening.**
+**Current release: `2.3.0`** (2026-12-02, annotated tag `v2.3.0`): **pagination + reversible archiving.**
+Scope A adds a bounded board aggregate (up to three 500-row pages, ~1500 sessions) with
+`truncated`/`sessionLimit`, while `opencode_sessions` uses natural paging (default 50, cap 200, server
+cursor). Short pages followed by a non-empty cursor are probed once so a server that clamps the page
+size is not silently truncated. Scope B adds `opencode_session_archive` (list/archive/unarchive): the
+only new remote write is a reversible `PATCH /session/{id} {archived}` and only for sessions recorded
+in the plugin's own delegation ledger; running/stale rows need `force`, and nothing is deleted. Scope C
+persists that ledger through the host `ctx.storageDomain` (fail-open to memory), keeping completed runs
+(`live` + tombstone capacity) across restarts. Scope D adds opt-in `delegate.autoArchiveAfterHours`
+(default `0` = off; experimental): an hourly sweep archives completed delegated runs past the
+threshold, only when the ledger is durable, with backoff/server cooldown and no re-archive after a
+manual unarchive. Scope E removes the settings-page self upgrade check: updates come from the host
+plugin manager, `/about` and `/upgrade` stay with the same shapes but are deprecated (planned for
+3.0.0). Default views now pass `archived:false` (archived sessions leave the board/list); usage,
+insights and skills keep including archived sessions so their numbers still match OpenCode stats.
+Old servers that reject the query fall back once and are marked `archivedFilter:'unsupported'`.
+`2.2.1` hardened auto-seen completion.
+
+**2.2.1** (2026-12-02, annotated tag `v2.2.1`): **auto-seen completion hardening.**
 The idle watermark used for the remote read marker is now frozen when the wait selects this turn's
 idle (later completion events cannot replace it), the first assistant read is bounded to that turn
 (`notAfter`), and failure events newer than the selected watermark are ignored. A selected wait arms a
@@ -67,8 +198,9 @@ window exposed in `/board`. Also fixed: `schedulerSoon` retries during an in-fli
 dropped. `2.1.0` trimmed the host HTTP surface and moved transport to `@opencode/client`.
 
 **2.1.0** (2026-12-01, annotated tag `v2.1.0`): **HTTP surface trim + SDK-first
-transport.** The plugin's own host HTTP surface is down to **15 routes** (14 used by the bundled UI plus
-`/list`): 28 tool-mirror routes were removed (tool capabilities stay available through the tool layer and
+transport.** The plugin's own host HTTP surface is down to **15 routes** (14 used by the bundled UI at
+the time, plus `/list`; 2.3.0 removed the `/about` and `/upgrade` UI callers, so the bundled UI now
+calls 12): 28 tool-mirror routes were removed (tool capabilities stay available through the tool layer and
 `@opencode/client`; `/list` remains under the 1.x promise until 3.0.0). Transport now goes through the
 official `@opencode/client@2.4.2` wherever it can: version probe uses `server.info()` (with
 `redirect:'manual'`, parse-first and an 8 MiB streaming cap), usage uses
@@ -305,8 +437,36 @@ prefers a known-good client over chasing weekly releases.
 - Transport failures are never degraded into "0 results": 401, HTML/SPA bodies, non-JSON bodies,
   other non-2xx responses and network/timeout errors raise `OpenCodeError`, and per-server
   discovery failures are reported in the tool output.
-- Session listing pages the API: one request asks for the 500 newest sessions per server and the
-  tool output says so when more exist; older sessions stay reachable through `opencode_search`.
+- Session listing pages the API: the default-visible listing aggregates up to
+  `SESSION_MAX_SESSIONS` 1500 rows per server (three requests when every page is a full 500 rows,
+  at most 12 requests in total); a server above the cap is reported as `truncated` on `/board`, on
+  its board card and in the `opencode_board` sessions line instead of silently losing sessions.
+  A short page is not proof of the end: a short page with a non-empty `cursor.next` is followed
+  once, because a 2.4.x build/proxy may clamp `limit=500` to a smaller page. If the probe page is
+  empty the cursor was phantom and the listing is complete (remembered per server for 10 minutes,
+  after which the probe is skipped and a short page costs one request); if it has rows the smaller
+  page size is real and the walk continues to the 1500-row cap. A short page without a cursor still
+  costs exactly one listing request.
+  `opencode_sessions` is **natural paging**, not the board aggregation: each call serves one server
+  page of `limit` rows (default 50, cap 200) and hands back that server's own `cursor.next`, so
+  `cursor`/`nextCursor` continues right after the last printed row (row 51 of a `limit=50` call, not
+  row 1500) with no gap or duplicate. Requests pin `order=desc` (newest-first) so the cursor anchor is
+  well defined; `truncated` means the listing is incomplete (a server handed out a
+  next page, or the merged multi-server page was cut to `limit` even though no server had a
+  cursor); a cursor addresses one server, so with several configured a `server=` must be passed (a
+  single-server profile needs none);
+  the text says so instead of inventing a cursor. If a server/proxy ignores `limit` and returns more
+  rows than requested, the server cursor would start after the unprinted tail, so it is **withheld**
+  (`cursorUnsafe`) and the tool explains how to narrow/raise the limit — paging never skips rows. The board keeps its separate bounded aggregation
+  (~1500 sessions per server, `SESSION_MAX_SESSIONS`) with its own truncation notice, and the
+  archive tool's state join walks up to three pages per partition and says `truncated` when that cap
+  is hit (a clamped page size no longer ends the partition walk at the first short page).
+  `/list` keeps
+  its 1.x response shape (`servers[].projects[]`) but its default view is now the `archived:false`
+  one (plus additive `servers[].archivedFilter` and `servers[].truncated` — older clients ignore
+  both); older sessions stay reachable
+  through `opencode_search`/`sessionChildren`, which still return archived sessions (see the archive
+  note above).
 - Limitations that stay explicit (never silent): `opencode_share` and `opencode_tools` have no
   endpoint. `opencode_shell` runs asynchronously in the session workspace and does not append a
   message to the session history; `opencode_summarize` maps to `compact` (session's own model, so
@@ -382,13 +542,22 @@ Covered by the 1.x compatibility promise:
 
 - `opencode_*` tool names and their documented parameters / return shape.
 - The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`/
-  `autoSeenDelegations`), `permission`, `question`, `pathMap`, `routing`.
+  `autoSeenDelegations`), `permission`, `question`, `pathMap`, `routing`, and `delegate`
+  (`autoArchiveAfterHours` — a **2.3.0 addition** to the public config surface; `0` = off unless
+  explicitly set).
 - The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
   (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
   `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus
   `/delegations`, `/servers/update` and `/sse/retry`, which **2.1.0** explicitly brings under the
-  promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage: removal
-  is a major change, revisited at **`3.0.0`**.
+  promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage and is
+  **revisited at `3.0.0`**; removal is not promised.
+- **`/upgrade` deprecated in 2.3.0 (not removed)**: the bundled UI stopped calling this route when
+  the settings page dropped its own upgrade check (version updates now go through the Host's plugin
+  manager). It stays in the promise with an unchanged request/response shape for external scripts;
+  only the bundled UI no longer uses it, and removal is planned for **`3.0.0`**.
+- **`/about` deprecated in 2.3.0 (not removed)**: same scope E change — the About block is static
+  identity, so the bundled UI no longer calls the route. It stays in the promise with an unchanged
+  shape for external scripts, and removal is planned for **`3.0.0`** together with `/upgrade`.
 - **`/seen` server resolution (tightened in 2.1.1, not a removal)**: the route follows the tool-side
   contract — an omitted `server` is accepted only when one remote is configured, and an unknown id
   answers 400 instead of silently writing the read marker to the first configured server. The
@@ -436,8 +605,9 @@ Breaking changes bump **major**, additive changes **minor**, fixes **patch**. Re
 from an annotated `v<version>` tag: `.github/workflows/publish.yml` runs the gates, publishes with
 npm trusted publishing (OIDC) so every tarball carries a provenance attestation naming the tag and
 commit it was built from, and creates the matching GitHub Release from the CHANGELOG section. The
-plugin's update check reads npm `dist-tags.latest` (not GitHub Releases), so a release cannot be
-missed by the in-app hint even before the Release page exists.
+Host's plugin manager performs the version check against npm `dist-tags.latest` (not GitHub
+Releases), so a release cannot be missed even before the Release page exists; since **2.3.0** the
+plugin's own UI no longer runs that check (its settings About block is static).
 
 ## 2.0.0 breaking changes
 
