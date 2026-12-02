@@ -559,9 +559,17 @@ Covered by the 1.x compatibility promise:
 
 - `opencode_*` tool names and their documented parameters / return shape.
 - The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`/
-  `autoSeenDelegations`), `permission`, `question`, `pathMap`, `routing`, and `delegate`
-  (`autoArchiveAfterHours` — a **2.3.0 addition** to the public config surface; `0` = off unless
-  explicitly set).
+  `autoSeenDelegations`/`allowedModels`), `permission`, `question`, `pathMap`, `routing`, and
+  `delegate` (`autoArchiveAfterHours` — a **2.3.0 addition** to the public config surface; `0` = off
+  unless explicitly set; `waitMs` — 2.3.1; `allowedModels` — a **2.4.0 addition**, optional and
+  absent = unrestricted).
+- **Delegation model allowlist (2.4.0, client-side)**: with `delegate.allowedModels` /
+  `servers[].allowedModels` set, `opencode_delegate` / `opencode_prompt` refuse a model ref outside
+  the list **before** any remote write (`session.create`, `POST /session/{id}/model`), and the tool
+  `model` parameter advertises the allowed refs as an `enum`. No OpenCode version support is
+  involved, and without the option 2.4.0 behaves exactly like 2.3.x. It is admission control over
+  this plugin's writes, not an ACL: a human can still switch models in OpenCode's UI, and
+  `opencode_summarize` / `opencode_command` / `opencode_init` run on the session's current model.
 - The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
   (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
   `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus

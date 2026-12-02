@@ -481,6 +481,7 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
         # directory: /home/user/workspace   # default remote dir when the caller does not give one
         # agent: plan            # default OpenCode agent for delegation
         # model: deepseek/deepseek-chat      # default model "provider/model"; v2 also "provider/model#variant"
+        # allowedModels: ["token-plan/deepseek-v4.1-flash#high"]   # optional: models delegation may use here (replaces the fleet list)
         # autoSeenDelegations: true          # mark a completed run/turn read once dsh consumes it (default on)
     permission: ask              # ask (default, dsh approval card) | allow | reject
     question: ignore             # ignore (default: keep pending on the board + notify) | reject (dismiss, unattended)
@@ -495,6 +496,9 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
     delegate:                    # delegation lifecycle, fleet-wide
       autoArchiveAfterHours: 0   # 0 = off (default); 72 = archive completed delegated sessions 3 days after they finished
       waitMs: 900000             # how long one awaited turn may take (ms, default 15 min); 0 = no deadline
+      # allowedModels:           # optional allowlist for delegation; commented out = unrestricted
+      #   - token-plan/deepseek-v4.1-flash#high
+      #   - xai/grok-4.7#*
 ```
 
 `delegate.waitMs` (default `900000`, i.e. 15 minutes; a YAML **number** — the quoted string `"0"` falls
@@ -530,6 +534,25 @@ the profile has no `storage-domain` (an in-memory registry cannot identify sessi
 a restart). The last pass is visible on `GET /api/opencode-client/board` under `autoArchive`
 (always present, `enabled:false` when off; `lastSweepAt`, `lastArchived`, `lastError`, …) and in the
 host log.
+
+`delegate.allowedModels` (fleet-wide, optional) and `servers[].allowedModels` (per-server override)
+restrict which model refs the plugin may write to a remote session. An entry is an exact ref:
+`provider/model` allows only the default reasoning variant, `provider/model#variant` allows that one
+(e.g. `#high`), `provider/model#*` allows every variant, and `#default` equals "no variant". Matching
+is exact and case-sensitive; a server-level list **replaces** the fleet list. With a list in force,
+`opencode_delegate` must name `model=` (or the server must carry an allowlisted `servers[].model`
+default), a `model=` switch in `opencode_prompt` is checked, and `opencode_prompt` without `model=`
+reads the session once and refuses a session someone re-pinned outside the list. Every refusal happens
+**before** any remote write, so a rejected model never creates a session or switches an agent; the
+error names the ref, the list and — when only the reasoning variant differs — the exact allowed
+spelling (`did you mean …#high?`). The `model` parameter also advertises the list as an `enum`, and
+`opencode_models` annotates the restriction instead of hiding models. An unparseable entry is dropped
+(a typo narrows the list, never widens it) and an empty list means "unrestricted". Scope: this is
+admission control over the plugin's own writes, not an ACL — a human can still switch models in
+OpenCode's UI, an OpenCode agent may carry its own model config, and `opencode_summarize` /
+`opencode_command` / `opencode_init` run on the session's current model (on OpenCode 2 `model=` is
+ignored there, so nothing is written to check).
+`servers[].allowedModels` is a server-level field like `autoSeenDelegations`: `servers/update` keeps it, but `POST /servers` replaces the whole entry, so re-adding a server with the same id drops it.
 
 `autoSeenDelegations` is a server-level field: editing a server through `servers/update` keeps it, but
 `POST /servers` replaces the whole entry, so **re-adding a server with the same id resets it to the

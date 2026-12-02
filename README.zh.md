@@ -431,6 +431,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
         # directory: /home/user/workspace   # 调用方未给目录时的默认远端目录
         # agent: plan            # 委派默认 agent
         # model: deepseek/deepseek-chat      # 默认模型 "provider/model"
+        # allowedModels: ["token-plan/deepseek-v4.1-flash#high"]   # 可选：本机委派可用的模型（替换整机列表）
         # autoSeenDelegations: true          # 委派/等待完成被 dsh 消费后自动标记已读（默认开）
     permission: ask              # ask（默认，审批卡）| allow | reject
     question: ignore             # ignore（默认：挂起 + 看板「需要你」+ 通知）| reject（无人值守时直接 dismiss）
@@ -445,6 +446,9 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
     delegate:                    # 委派生命周期（整机生效）
       autoArchiveAfterHours: 0   # 0 = 关闭（默认）；72 = completed 的委派会话完成 3 天后自动归档
       waitMs: 900000             # 一轮 turn 的等待上限（毫秒，默认 15 分钟）；0 = 不设上限
+      # allowedModels:           # 可选：委派模型白名单；注释掉 = 不限制
+      #   - token-plan/deepseek-v4.1-flash#high
+      #   - xai/grok-4.7#*
 ```
 
 `delegate.autoArchiveAfterHours`（默认 `0` = 关闭）开启自动 sweep：每小时最多一次，把「运行
@@ -473,6 +477,19 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 那个 turn 会在**无人值守**下继续跑（权限/提问不再路由），请尽快续看或中止。续看时用
 `opencode_prompt(session=...)` 的默认 `wait=false` + `opencode_progress` 轮询；远端还在跑时不要再用
 `wait=true` 追这一轮——它追踪的是该 session 的**下一次完成**，可能就是那个还在跑的 turn。
+
+`delegate.allowedModels`（整机，可选）与 `servers[].allowedModels`（per-server 覆盖）限制插件能写进远端
+会话的模型 ref。条目是精确 ref：`provider/model` 只允许该模型的默认推理档，`provider/model#variant` 只允许
+那一档（如 `#high`），`provider/model#*` 允许它的所有档位，`#default` 等同「不写 variant」。匹配精确、大小写
+敏感；server 级列表**替换**整机列表。白名单生效时：`opencode_delegate` 必须显式给 `model=`（或该 server 配了
+在白名单内的 `servers[].model` 默认值）；`opencode_prompt` 带 `model=` 的切换要校验；`opencode_prompt` 不带
+`model=` 会先读一次会话，若会话被人改成名单外的模型则拒绝。所有拒绝都发生在**任何远端写入之前**，被拒的模型
+不会创建会话、也不会切 agent；报错带被拒 ref、白名单，以及只差推理档时的精确写法（`did you mean …#high?`）。
+`model` 参数同时以 `enum` 广告允许值，`opencode_models` 会标注限制而不是隐藏模型。无法解析的条目直接丢弃
+（笔误只会收窄名单，不会放宽），空列表 = 不限制。边界：这是对**插件自己写入**的准入控制，不是 ACL——人在
+OpenCode UI 里改模型、OpenCode agent 自带 model 配置，以及 `opencode_summarize` / `opencode_command` /
+`opencode_init` 用会话当前模型跑（OpenCode 2 下这里的 `model=` 被忽略，没有写入可校验）都在范围外。
+`servers[].allowedModels` 和 `autoSeenDelegations` 一样是 server 级字段：`servers/update` 会保留，但 `POST /servers` 是整条替换，重新添加同 id 的 server 会把它丢掉。
 
 `autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
 替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填

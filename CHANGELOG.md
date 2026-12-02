@@ -1,3 +1,19 @@
+## 2.4.0 (unreleased) — [delegate] 委派模型白名单
+
+- 新增 `delegate.allowedModels`（整机默认）与 `servers[].allowedModels`（per-server 覆盖，**替换**整机
+  列表）：精确匹配 `provider/model[#variant]`；`#default` 等同不写 variant，`#*` 放开该模型全部推理档；
+  空列表 = 不限制，无法解析的条目直接丢弃（笔误只会收窄名单，不会放宽）。
+- 白名单生效时，`opencode_delegate` 必须显式给 `model=`（除非该 server 的 `servers[].model` 默认值在
+  名单内）；`opencode_prompt` 的显式切换、以及「不带 `model=` 的续聊」（先读一次会话当前模型）都会
+  校验。所有拒绝都发生在**任何远端写入之前**：不建会话、也不切 agent；报错带被拒 ref、来源、白名单，
+  只差推理档时给出 `did you mean …#high?`。
+- 工具 `model` 参数在白名单生效时以 `enum` 广告允许值（多 server 取并集，含 `#*` 时不广告，避免 schema
+  拒绝合法通配）；`opencode_models` 增加一行 `restricts delegation to: …`（模型仍全部列出，不隐藏）；
+  `servers[].model` 不在名单内时启动日志告警，并在建会话/切模型时按同一规则拒绝。
+- 单测：新增 `test/model-policy.test.js`（匹配表 / 消息 / enum）与 `test/model-allowlist.test.js`
+  （两个写入口零远端请求、enum、续聊校验）；`test/config.test.js`、`test/activation.test.js` 与
+  `scripts/check.mjs` 补解析/预检断言；`npm run check` 657 pass / 0 fail。
+
 ## 2.3.2 (2026-12-02) — [repo] 反馈通道：GitHub Discussions + 一键诊断
 
 - 设置页「关于」块区分「报告 bug → GitHub Issues」与「建议 / 使用交流 → GitHub Discussions」，
