@@ -334,6 +334,7 @@ test('the default view pages a single server naturally: limit=50 → cursor cont
     assert.equal(fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 }).length, 1)
     const firstRequest = fake.urls.find(function (url) { return url.indexOf('/api/session') === 0 })
     assert.match(firstRequest, /limit=50/, 'the page size comes from the caller limit')
+    assert.match(firstRequest, /order=desc/, 'newest-first is pinned so the cursor anchor is well defined')
     assert.match(firstRequest, /archived=false/, 'the default view still excludes archived sessions')
 
     // Page on: row 51 (ses_50) first, no gap, no duplicate.
@@ -396,5 +397,33 @@ test('several servers without server= cannot page a cursor; the tool says to pas
   } finally {
     await fakeA.close()
     await fakeB.close()
+  }
+})
+
+test('a server that ignores limit does not get its cursor handed out (would skip unprinted rows)', async function () {
+  // Defensive against a non-conforming server/proxy: it returns 200 rows for
+  // `limit=50`. Printing the newest 50 and handing out the server cursor would
+  // make the next page start after row 200, silently skipping rows 51–200.
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session': function () {
+      // Deliberately ignores `limit` and always serves one 200-row page.
+      const data = []
+      for (let index = 0; index < 200; index += 1) {
+        data.push({ id: 'ses_' + index, title: 'session ' + index, directory: '/tmp', time: { updated: NOW - index * 1000 } })
+      }
+      return { data: data, cursor: { next: 'server-cursor-after-200' } }
+    },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const result = await collectSessionRows(servers, 'server-a', undefined, undefined, 50)
+    assert.equal(result.shown, 50, 'only the requested 50 rows are printed')
+    assert.equal(printedIds(result).length, 50)
+    assert.equal(result.nextCursor, undefined, 'the overrunning server cursor is withheld, not handed out')
+    assert.equal(result.cursorUnsafe, true, 'the tool can explain why there is no cursor')
+    assert.equal(result.truncated, true, 'the listing is still visibly incomplete')
+  } finally {
+    await fake.close()
   }
 })

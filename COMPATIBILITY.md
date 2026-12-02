@@ -417,9 +417,12 @@ prefers a known-good client over chasing weekly releases.
   `opencode_sessions` is **natural paging**, not the board aggregation: each call serves one server
   page of `limit` rows (default 50, cap 200) and hands back that server's own `cursor.next`, so
   `cursor`/`nextCursor` continues right after the last printed row (row 51 of a `limit=50` call, not
-  row 1500) with no gap or duplicate. `truncated` means "a next page exists"; a cursor addresses one
+  row 1500) with no gap or duplicate. Requests pin `order=desc` (newest-first) so the cursor anchor is
+  well defined; `truncated` means "a next page exists"; a cursor addresses one
   server, so with several configured a `server=` must be passed (a single-server profile needs none);
-  the text says so instead of inventing a cursor. The board keeps its separate bounded aggregation
+  the text says so instead of inventing a cursor. If a server/proxy ignores `limit` and returns more
+  rows than requested, the server cursor would start after the unprinted tail, so it is **withheld**
+  (`cursorUnsafe`) and the tool explains how to narrow/raise the limit — paging never skips rows. The board keeps its separate bounded aggregation
   (~1500 sessions per server, `SESSION_MAX_SESSIONS`) with its own truncation notice, and the
   archive tool's state join walks up to three pages per partition and says `truncated` when that cap
   is hit. `/list` keeps

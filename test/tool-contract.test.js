@@ -433,3 +433,23 @@ test('opencode_sessions with several servers says to pass server= instead of inv
   assert.match(text, /note: more sessions exist on n100, e5; a cursor addresses one server — pass server=<id> to page it, or narrow with query=\/directory=/)
   assert.doesNotMatch(text, /next cursor:/)
 })
+
+test('opencode_sessions withholds a cursor when the server overran the requested limit', async function () {
+  // A server that returns more rows than `limit` would make its cursor skip the
+  // unprinted tail; the tool must say so instead of returning a misleading cursor.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 200,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100'],
+        cursorUnsafe: true,
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({ server: 'n100' })
+  assert.match(text, /note: more sessions exist on n100; this server returned more rows than the requested limit, so no cursor is handed out \(it would skip rows\) — raise limit or narrow with query=\/directory=/)
+  assert.doesNotMatch(text, /next cursor:/)
+})
