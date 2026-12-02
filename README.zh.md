@@ -442,6 +442,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       failover: true             # start 发布前失败时换下一台
     delegate:                    # 委派生命周期（整机生效）
       autoArchiveAfterHours: 0   # 0 = 关闭（默认）；72 = completed 的委派会话完成 3 天后自动归档
+      waitMs: 900000             # 一轮 turn 的等待上限（毫秒，默认 15 分钟）；0 = 不设上限
 ```
 
 `delegate.autoArchiveAfterHours`（默认 `0` = 关闭）开启自动 sweep：每小时最多一次，把「运行
@@ -459,6 +460,13 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 （内存账本）时 sweep 暂停——内存账本无法跨重启识别委派来源。最近一次 sweep 可在
 `GET /api/opencode-client/board` 的 `autoArchive`（默认关闭时也在，`enabled:false`；
 `lastSweepAt`、`lastArchived`、`lastError` …）与 host 日志里查看。
+
+`delegate.waitMs`（默认 `900000` = 15 分钟；必须是 YAML **数字**）是一轮 turn 的等待上限，作用于
+`opencode_delegate`、`opencode_prompt(wait=true)`、`opencode_command` 与 `opencode_init`；`0` 表示
+不设上限（等 CI / pipeline 这类长任务）。到点只是**停止等待**并返回 `opencode: timeout`：插件不再
+中止远端会话（dsh 在 activation 结算后会 dispose；dispose 现在只在「尚未结算」即真正取消时
+`POST /interrupt`），该轮继续在远端跑，可用 `opencode_progress`、`opencode_prompt(session=)` 或
+看板接着看。要主动停掉远端运行请用 `opencode_abort`（或取消父 agent）。
 
 `autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
 替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填

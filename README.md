@@ -492,7 +492,16 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
       failover: true             # try the next candidate when a start fails before publication
     delegate:                    # delegation lifecycle, fleet-wide
       autoArchiveAfterHours: 0   # 0 = off (default); 72 = archive completed delegated sessions 3 days after they finished
+      waitMs: 900000             # how long one awaited turn may take (ms, default 15 min); 0 = no deadline
 ```
+
+`delegate.waitMs` (default `900000`, i.e. 15 minutes; a YAML **number**) is the budget for one awaited
+turn: `opencode_delegate`, `opencode_prompt(wait=true)`, `opencode_command` and `opencode_init`. `0`
+means no deadline, for runs that legitimately outlive it (CI, pipelines). Expiry only **stops
+waiting** and returns `opencode: timeout`: the plugin no longer interrupts the remote turn (dsh
+disposes every settled activation; `dispose()` now calls `POST /interrupt` only while the run is
+still unsettled, i.e. on a real cancel). The turn keeps running remotely — read it with
+`opencode_progress`, continue with `opencode_prompt(session=)`, or use `opencode_abort` to stop it.
 
 `delegate.autoArchiveAfterHours` (default `0` = off) enables the automatic sweep: at most once an
 hour the plugin **reversibly archives** delegated sessions whose run *completed* more than N hours
