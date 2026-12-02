@@ -110,6 +110,16 @@
   绝不解释成「立刻全归档」），极大值上限 10 年以防阈值算术溢出；小数小时（如 `0.5`）保留，便于
   真机用短阈值验证。
 
+- **归档能力位覆盖 `archived=true`（`lib/sessions.js`）**：一次去参重试 + TTL 能力位不再只服务
+  `archived=false`。归档计数（`collectArchivedCount`）与归档状态分区
+  （`listSessionPartition(server, true)`）同样经 `listSessionPage` 探测：严格校验代理/2.0–2.3
+  上只付一次 400（去参重试成功后缓存能力位），之后归档计数直接报 `supported:false`、归档分区
+  快速失败而不再每轮重试。`opencode_session_archive action=list` 在该 server 上把没有显式
+  `time.archived` 的会话标为 `archived=unknown`（附 note 说明「去参回退无法区分分区，不能当
+  active」），不再把去参结果里的归档会话误标成 active；正常 2.4.2 server 的 active/archived
+  状态不变。`readSessionState` 额外返回 `busyAt`（`time.busy`）供手工归档判活。
+
+
 ### Tests
 
 - 新增 `test/delegation-registry.test.js`（16 项）：键编码/最小 schema/容量淘汰/重复 start/
@@ -166,7 +176,13 @@
   增 2 项：首次刷新前省略 `sessions:` 行、`archivedFilter:'unsupported'` 的标注；
   `test/delegation-registry.test.js` 增 2 项：`markActivityDeferred` 独立标记语义、
   `close()` 幂等（domain 只关一次）。
-- 全量 `npm run check`：**571 项测试全绿**。
+- 归档终审 non-blocking 收尾新增 12 项：`test/archived-filter.test.js` +5（`archived=true` 能力位与
+  归档计数降级/快速失败、严格代理下归档状态 unknown 而非 active、正常 2.4.2 状态不变、去参重试
+  失败保留原始 400 cause 且不缓存能力位、`servers/remove` 清理能力位）；`test/session-archive.test.js`
+  +6（严格代理下 list 输出 `archived=unknown` + note、已 settle 但远端 busy 的拒绝/force、看板
+  observation 行零请求判活、实时状态不可读时保持账本回退、归档/恢复推进 epoch 并清两槽、归档
+  分区扫描 abort 后停止翻页/已 abort 零请求）；`test/board.test.js` +1（截断归档校正扫描失败后
+  回滚节流、下一轮立即重试并清掉幽灵行）。全量 `npm run check`：**583 项测试全绿**。
 
 ### Fixed
 
@@ -190,6 +206,28 @@
   「还没刷新」伪装成 0；`/board` 与工具复用同一 `serverInfo`。
 - **`delegation-registry.close()` 幂等**：增加 closed 标志，teardown 与显式 close 重复调用不会
   二次关闭 domain。
+
+- **去参重试失败时原始 400 被遮蔽（`lib/sessions.js`）**：`archived` 去参重试也失败时，原实现
+  直接抛重试错误，首个 400 的「unknown parameter」上下文丢失。现在把原始失败挂到 `cause` 并在
+  message 末尾保留其文本，重试错误自身的 `code`/`status`/`reason` 分类不变；由于重试没有成功，
+  能力位不会写入（下一次仍会探测），避免把「主请求 400 + 底层真的挂了」误记为「不支持参数」。
+- **能力位 Map 不随 server 移除清理（`lib/routes.js`）**：`POST /api/opencode-client/servers/remove`
+  成功后按被移除 server 的 `id+url` 删除 `archived` 能力位条目；否则移除后重新添加同一远端（或
+  服务端已升级）仍会命中旧的「不支持归档过滤」回退，直到 TTL 过期。能力位 key 含 `url`，不清理
+  只影响同 id+url 的重新添加。
+- **截断看板的归档校正扫描忽略 `signal`（`lib/board.js` / `lib/session-archive.js`）**：
+  `collectArchivedSessionIds` → `listSessionPartition` → `listSessionPage` 现在逐层透传调用方
+  abort signal，翻页之间也检查中止，页面导航后不再白跑第二页；扫描失败/中止时回滚
+  `archivedScanAt`，下一轮截断周期立即重试，不会因为一次瞬时失败在 60s 内完全不做归档校正。
+  已知不支持归档过滤的 server 直接跳过该扫描（`archived=true` 只会再次被拒）。
+- **手工归档只看账本、不判远端实时 busy（`lib/tools.js` / `lib/session-archive.js`）**：账本
+  `stopReason` 非空（已 settle）但会话被续聊、远端仍在跑时，`action=archive` 现在默认拒绝并
+  提示（零 PATCH，`force=true` 才强制）。实时状态优先取看板 observation 行（零额外请求），
+  没有该行时用一次 `session.get` 的 `time.busy > time.idle` 判断；读不到实时状态（老 server /
+  传输失败）时保持原「只判账本」行为，工具描述已写明该回退。
+- **归档/取消归档成功后未失效列表快照（`lib/session-archive.js`）**：PATCH 成功后
+  `invalidateSnapshot` 同时清 `snapshot`/`visibleSnapshot` 两槽并推进 `snapshotEpoch`，看板与
+  `/list` 立即换边，不再最多陈旧 10s；自动 sweep 走同一 `setSessionArchived`，同样受益。
 
 ## 2.2.1 (2026-12-02) — [fix] `Session.view` 自动已读收尾
 

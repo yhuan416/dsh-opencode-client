@@ -26,16 +26,28 @@ listings use separate 10 s snapshots/single-flight slots. A 2.0–2.3 server or 
 proxy that answers 400/422 to the unknown query parameter is retried once **without** the flag and
 the negative capability is cached per server (TTL 10 min); that server's default view then falls
 back to the 2.2.1 listing (archived included) and is labelled `archivedFilter: 'unsupported'` on
-`/board`, `/list`, `opencode_board` (sessions line) and `opencode_sessions`. The archived count
-keeps using `archived: true`. No new host route; scope A's pagination/`truncated` behavior is
+`/board`, `/list`, `opencode_board` (sessions line) and `opencode_sessions`. The same cached
+capability covers the `archived: true` requests (archive count and archive-state partitions):
+after the stripped retry proves the parameter unsupported, those requests fail fast without a new
+400, the count degrades to `supported:false`, and `opencode_session_archive action=list` reports
+`archived=unknown` for sessions without an explicit `time.archived` (never `active` — the
+unfiltered fallback cannot distinguish the partitions) with a note explaining why. A normal 2.4
+server keeps serving both partitions and real active/archived states. No new host route; scope A's
+pagination/`truncated` behavior is
 unchanged apart from that filter. Archiving is a **visibility** feature for the default views
 only: `opencode_search` and `opencode_children`/`sessionChildren` still return archived sessions (by
 design — the ids stay reachable), and the archive tool's `action=list` shows their state. Manual
 `opencode_session_archive action=archive` now refuses a
 delegation whose `stopReason` is empty (the run is still in progress) and requires the explicit
-`force=true` opt-in — a running session must not be hidden from the board; `session.get` 404 after
-the PATCH only writes `archiveHandledAt` (never `archivedAt`), and an unconfirmed read writes no
-permanent marker (retry bookkeeping for the sweep's `markArchiveFailure` policy, host log line).
+`force=true` opt-in — a running session must not be hidden from the board. A settled delegation is
+also refused by default when the live state says the remote is still busy (a fresh board
+observation row, else one `session.get` read where `time.busy > time.idle`); if no live state can
+be read (older server or a transient transport error) the ledger `stopReason` alone decides, as
+documented in the tool description. A confirmed archive/unarchive calls `invalidateSnapshot`, so
+both the default-visible and include-archived listings are dropped and the board reflects the move
+immediately instead of serving up to 10 s of stale membership. `session.get` 404 after the PATCH
+only writes `archiveHandledAt` (never `archivedAt`), and an unconfirmed read writes no permanent
+marker (retry bookkeeping for the sweep's `markArchiveFailure` policy, host log line).
 **Scope D — opt-in automatic archiving**: `delegate.autoArchiveAfterHours` (number, **default `0` =
 off**; it must be a YAML number — a quoted `"72"` falls back to `0`; `72` = completed delegations are
 archived three days after they finished; sub-minute positive values also fall back to `0`). The timer
