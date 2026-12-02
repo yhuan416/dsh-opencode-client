@@ -328,3 +328,36 @@ test('removing a server clears its cached negative capability (id+url), so a re-
     await fake.close()
   }
 })
+
+test('updating a server clears its cached negative capability (id+url), so a re-pointed remote probes again', async function () {
+  // The key includes the url; `/servers/update` can rename or re-point a remote,
+  // so a fact learned for the old url must not keep the new one on the fallback
+  // path until the TTL expires. `/servers/remove` already forgot both caches.
+  resetArchivedFilterCapability()
+  const fake = await startServer({ strict: true })
+  try {
+    const server = serverFor(fake.url)
+    await collectServer(server, { archived: false })
+    assert.equal(fake.rejects(), 1, 'the first visible listing learns the capability')
+    const { createRoutes } = await import('../lib/routes.js')
+    const { createObservation } = await import('../lib/observation.js')
+    const routes = createRoutes({
+      servers: [server],
+      delegate: {},
+      observation: createObservation(),
+      board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function () { return { needsMe: [], running: [], idle: [], idleCount: 0, unknown: [] } }, serverInfo: function () { return undefined } },
+      config: { update: function () { return Promise.resolve({ ok: true }) } },
+      normalizeServers: normalizeServers,
+    })
+    const update = routes.find(function (route) { return route.path === '/api/opencode-client/servers/update' })
+    assert.ok(update, 'servers/update route is registered')
+    const response = await update.fetch({ url: '/api/opencode-client/servers/update', json: function () { return Promise.resolve({ id: 'server-a', patch: { url: 'http://server-a-new:4096/' } }) } })
+    assert.equal((await response.json()).ok, true)
+    // Capability forgotten: the next visible listing probes archived=false again.
+    server.visibleSnapshot = undefined
+    await collectServer(server, { archived: false })
+    assert.equal(fake.rejects(), 2, 'the updated server no longer has a cached capability')
+  } finally {
+    await fake.close()
+  }
+})

@@ -143,7 +143,7 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 - **发布**：bump `package.json` + `package-lock.json` → CHANGELOG 定稿（release 节带日期）→ PR 合并 →
   打 `v<version>` tag 并推 → `publish.yml` 走 OIDC 发布（带 provenance）。tag 与版本不一致会被门禁拦下。
 - **门禁**：`npm run check`（`node --check` → 客户端/观测断言 → 清单门禁 → 离线测试套件；
-  以实际输出为准，2.3.0 为 606 项）；CI 跑同一条。
+  以实际输出为准，2.3.0 为 623 项）；CI 跑同一条。
 - **文档同步**：README 两版 / `COMPATIBILITY.md` / `ARCHITECTURE.zh.md` / `docs/TOOLS.zh.md` / CHANGELOG
   / 本文件（做完的移出）。
 - **真机验证**（仅 OpenCode 2.x）：board 与 insights 数据对得上 stats；委派 + `git_diff` 闭环；
@@ -252,7 +252,16 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   （整页 500 时 3 个请求；遍历请求总数硬上限 `SESSION_MAX_PAGES` 12）；跨页按 id 去重，中途页
   失败整次报错不缓存；`truncated` 只在达到行/请求上限仍有下一页时为 true。`truncated` 暴露到
   `/board`（顶层 `sessionLimit`/每台 `truncated`）、`opencode_board`
-  （`sessions: … (truncated, showing first 1500)`）与看板卡片/页面提示。
+  （`sessions: … (truncated, showing first <n> (cap 1500))`，页帽/重复 cursor 会带原因）与看板卡片/页面提示。
+- 2.3.0（范围 A 发版前尾巴修复，`fix/2.3.0-tails`，PR #143）：归档分区复用「短页 + 非空 cursor」探针与
+  幻影 cursor 能力位（`listSessionPartition`，200 钳位不再漏第 201+ 条归档会话，
+  `collectSessionArchiveStates()` 与截断看板 `collectArchivedSessionIds()` 校正同步受益）；
+  多 server `opencode_sessions` 的 `truncated` 计入「合并行数 > limit」（slice 前测量，3 台各 20
+  行 / limit=50 → count 60 / shown 50 / truncated=true）；`/list` 加 `servers[].truncated` 加法
+  字段；截断文案打印真实聚合行数 + `cap 1500`（`collectServer.limitReason` = rows/pages/loop），
+  页帽先绑定或重复 cursor 时不再冒充「first 1500」；重复 cursor 报 `truncated=true`；
+  `/servers/update` 成功后同时清归档过滤与幻影 cursor 能力位；文档测试数对齐（基线 606 → 613
+  → 623）。见 CHANGELOG `2.3.0`「Fixed/Changed/Tests」。
 - 2.3.0（范围 A 发版前 P1 修复，条件性）：**短页 + 非空 cursor 探针 / 幻影 cursor 能力位** ——
   短页不再直接当成列表结束：短页且 `cursor.next` 非空时追一页探针。探针页为空 → 列表确实结束、
   `truncated=false`，并按 server 缓存「幻影 cursor」能力位（TTL 10 分钟），之后同型短页不再探；
@@ -281,7 +290,7 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 - 2.3.0（范围 E，PR #140）：设置页移除重复的升级检查，版本更新交给宿主插件管理器——「关于」块
   只留静态身份（插件名 / 宿主报告的已安装版本 / 仓库链接），删除版本 chip、详情页 badge、
   server 卡升级箭头与 `aboutStore`/`upgrade` 定时器；`/about`、`/upgrade` 路由保留但标
-  deprecated，计划 3.0.0 移除。测试总数 606（`test()` 605 + helper 1）。见 CHANGELOG `2.3.0`
+  deprecated，计划 3.0.0 移除。测试总数 623（`test()` 622 + helper 1；P1 修复后为 613）。见 CHANGELOG `2.3.0`
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地
@@ -329,9 +338,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
       `UnexpectedStatus: <4xx|5xx>` / `HTTP|status <4xx|5xx>` 兜底，正常 `_tag` 路径不变）；
       ⑨ 文档/测试漂移（paging 项数修正为 13、README/README.zh 500→自然分页、COMPATIBILITY
       回滚丢新字段说明、`scripts/e2e-live.mjs` 新增可重复归档回归步骤）。逐条改法与用例见
-      CHANGELOG `## 2.3.0`「P2 审计修复」；`npm run check` 实际汇总 **606 项全绿**（`test()` 605
-      个 + `test/helpers/tool-harness.js` 文件级 1；基线 604 = 603 + 1，其中 #140 新增 2 条 About
-      渲染用例）；真机 e5/n100（2.4.2）
+      CHANGELOG `## 2.3.0`「P2 审计修复」；`npm run check` 实际汇总 **623 项全绿**（`test()` 622
+      个 + `test/helpers/tool-harness.js` 文件级 1；基线 613 = 612 + 1，其中 #140 新增 2 条 About
+      渲染用例、#142 P1 修复新增 7 条 paging、`fix/2.3.0-tails` 新增 10 条尾巴修复用例）；真机 e5/n100（2.4.2）
       归档/恢复 + 缓存立即刷新 + e2e 归档步骤已验。无 defer 项。
 - [x] **（2.3.0 终审 non-blocking，2.3.0 已修复）归档能力位/一致性收尾**：① `archived=true` 没有能力位，老服务端每轮仍 400；严格校验代理挡在 2.4 前时，去参回退可能把已归档会话当成 active（应将归档状态标 `unknown`）；
       ② 手工 archive 只看账本 `stopReason`，不判远端实时 busy（已 settle 但被续聊的会话仍可被手工藏掉）；

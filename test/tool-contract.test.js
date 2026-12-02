@@ -270,8 +270,47 @@ test('opencode_board reports the session count and a truncated listing explicitl
     },
   })
   const text = await definitionOf(harness, 'opencode_board').execute({})
-  assert.match(text, /^sessions: n100 1500 \(truncated, showing first 1500\) \| e5 301$/m)
+  assert.match(text, /^sessions: n100 1500 \(truncated, showing first 1500 \(cap 1500\)\) \| e5 301$/m)
   assert.doesNotMatch(text, /e5 301 \(truncated/)
+})
+
+test('opencode_board prints the real aggregated row count when the request cap bound first', async function () {
+  // A pathological tiny-page server reaches SESSION_MAX_PAGES before the row
+  // cap: "showing first 1500" would be a lie, so the line prints the rows that
+  // were actually aggregated plus the reason the cap bound.
+  const { createObservation } = await import('../lib/observation.js')
+  const observation = createObservation()
+  const harness = makeHarness({
+    servers: [{ id: 'n100', sse: { state: 'open' } }],
+    snapshot: function (options) { return observation.board(options) },
+    serverInfo: function () {
+      return { version: '2.4.2', state: 'online', groups: 1, sessions: 120, truncated: true, limitReason: 'pages' }
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_board').execute({})
+  assert.match(text, /^sessions: n100 120 \(truncated, showing first 120 \(cap 1500, request cap reached\)\)$/m)
+})
+
+test('opencode_sessions reports truncation when a multi-server merge is cut without any cursor', async function () {
+  // 3 servers × one 20-row page (no cursor) merge to 60 rows: the printed page
+  // is cut to 50, and the tool must still say more sessions exist — the
+  // pre-tail bug only looked at cursors/overruns and claimed completeness.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 60,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: [],
+        cursorUnsafe: false,
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({})
+  assert.match(text, /^60 remote session\(s\), showing 1:/m)
+  assert.match(text, /note: more sessions exist; a cursor addresses one server — pass server=<id> to page it, or narrow with query=\/directory=/)
+  assert.doesNotMatch(text, /next cursor:/)
 })
 
 test('opencode_prompt rejects an invalid delivery before touching the remote', async function () {

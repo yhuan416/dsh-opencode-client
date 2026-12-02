@@ -21,6 +21,12 @@
 `archivedFilter:'unsupported'`、`delegation-registry.close()` 并发不完整、归档后归档分区缓存
 未清且 SSE 不识别 `session.archived/unarchived`、裸 404/非 JSON 401 分类退化、文档/测试漂移。
 
+发版前又做了一轮 minor 尾巴清理（`fix/2.3.0-tails`，PR #143）：归档分区补上同类的「短页 + 非空
+cursor」探针（200 钳位不再漏第 201+ 条归档会话），多 server `opencode_sessions` 的合并截断不再
+漏报，重复 cursor 不再冒充完整列表，`/list` 补加法字段 `truncated`，页帽先绑定/病态小页时的
+截断文案改为打印真实聚合行数，`/servers/update` 成功后同步清能力位，并把文档里陈旧的 606 测试
+数对齐到当前值（基线 606 → 613 → 623）。
+
 ### Added
 
 - **会话列表分页聚合（`lib/sessions.js`）**：按 cursor 聚合到 `SESSION_MAX_SESSIONS` 1500 行
@@ -37,7 +43,7 @@
   探针可信时记录（短首屏的直接探针，或本次遍历见过整页），防止被「钳小页大小 + 深层空页」反向
   污染后把短首屏误判为完整；server 移除时同步清理（`/servers/remove`）。
 - **截断可见**：`/board` 每台 server 新增 `truncated`，响应顶层带 `sessionLimit`（客户端不再
-  硬编码上限）；`opencode_board` 增加一行 `sessions: <id> <n> (truncated, showing first 1500)`；
+  硬编码上限）；`opencode_board` 增加一行 `sessions: <id> <n> (truncated, showing first <n> (cap 1500))`（页帽先绑定或重复 cursor 时附原因）；
   看板卡片会话数追加"（截断）"并给出一条页面级提示，说明哪些 server 的列表不完整。
 - **持久化委派账本（`lib/delegation-registry.js`，范围 C）**：重启后仍能回答「哪些远端会话是本插件
   委派创建的」。经宿主 `ctx.storageDomain` 声明并打开自有 domain `opencode_client_delegations`
@@ -103,6 +109,9 @@
   相关定时器。`/upgrade` 宿主路由**保留**（2.1.0 起的 HTTP 相容承诺、响应形状不变，仅供
   外部脚本），标记 deprecated，计划 3.0.0 移除；`/about` 路由同样保留给外部脚本（UI 不再
   调用），同样标记 deprecated、计划 3.0.0 移除。其它区块的调度与远端请求不变。
+- **`/list` 新增加法字段 `servers[].truncated`**：默认视图现在按 cursor 聚合（1500 行上限），
+  该字段让 1.x 客户端能区分完整项目树与被聚合上限截断的视图；旧客户端忽略该字段，响应形状
+  （`servers[].projects[]`）不变。COMPATIBILITY 的 `/list` 句同步。
 - **归档过滤下沉到调用方（`lib/sessions.js`）**：实测 OpenCode 2.4.2 在**省略** `archived`
   参数时把归档会话也一起返回（`archived=false` 才排除、`archived=true` 只列归档）。但 2.3.0
   早期实现把 `archived=false` 钉在共享 `collectServer` 里，连带 `/usage`（`collectCostByDirectory`）、
@@ -245,7 +254,18 @@
   「钳小页 + 幻影 cursor」的深层空页不会反向污染能力位（两次调用都 4 请求、474 行）；整页后
   的短页 + 幻影 cursor 首次探针（3 请求），TTL 内第二次在短页结束（2 请求）；病态 10 行/页的
   server 被 `SESSION_MAX_PAGES` 12 请求截断并报 `truncated=true`。全量 `npm run check`：
-  **613 项测试全绿**（基线 606）。
+  **613 项测试全绿**（基线 606 → 613）。
+- 发版前尾巴修复（`fix/2.3.0-tails`，PR #143）新增 10 条、改 3 处断言：`test/session-archive.test.js` +4
+  （归档分区被 200 钳位时 450 行全聚合、3 请求、每页仍带 `limit=500`；钳位分区超过页帽报
+  `truncated` 且聚合到 400 行而非 200；n100 型「479 行 + 非空 cursor」首次 2 请求、能力位缓存后
+  1 请求；探针 5xx 整次 reject 且不记能力位）；`test/paging.test.js` +2、改 1（3 台各 20 行无
+  cursor / limit=50 → count 60、shown 50、`truncated=true`；`/servers/update` 清幻影 cursor
+  能力位后重新探针；重复 cursor 用例改为断言 `truncated=true` + `limitReason='loop'`）；
+  `test/list-route.test.js` +1（200 钳位 2000 行 → 1500 行、8 请求、`servers[].truncated=true`）；
+  `test/archived-filter.test.js` +1（`/servers/update` 清归档过滤能力位后重新探测）；
+  `test/tool-contract.test.js` +2（页帽先绑定打印真实行数、多 server 合并截断 note）；
+  `test/client-render.test.js` 改断言（看板提示显示每台真实行数）。全量 `npm run check`：
+  **623 项测试全绿**（`test()` 622 + helper 1；基线 613）。
 
 ### Fixed
 
@@ -256,6 +276,26 @@
   钳小了页大小（继续聚合到 1500 行上限，`truncated` 如实反映）。短页 + 无 cursor 的快路径、
   `/board` 的 `truncated`/`sessionLimit` 输出与 10s 快照/single-flight/abort 语义不变。
 - 看板在 >500 会话的 server 上不再静默缺会话；达到聚合上限时有明确提示而不是无声截断。
+- **归档分区的短页静默截断（发版前 P1 之二）**：`lib/session-archive.js` 的
+  `listSessionPartition` 原先把 `data.length < limit` 当成分区结束；服务端/代理把 `limit=500`
+  钳到 200 时只读到前 200 条归档会话，`collectSessionArchiveStates()` 与截断看板的
+  `collectArchivedSessionIds()` 校正都漏行（observation 幽灵行残留）。现在与看板聚合对齐：
+  短页 + 非空 cursor 追一页探针，空页结束并缓存幻影 cursor 能力位（可信探针规则一致），
+  非空则按 `limit * maxPages` 行 / `maxPages` 请求上限继续聚合；探针失败整次 reject、不记能力位。
+  200 钳位 + 450 行的 fake 测试：3 个请求全聚合、`truncated=false`。
+- **多 server `opencode_sessions` 合并截断漏报**：`truncated` 现在包含「合并行数 > limit」（在
+  `slice` 前测量原始总数）。3 台各返回一页 20 行且都无 cursor、`limit=50` 时，以前 count 60 /
+  shown 50 / `truncated=false`（尾部 10 行静默丢失）；现在 `truncated=true`，工具文本给
+  「more sessions exist」并提示用 `server=` 续页或收窄过滤。
+- **页帽先绑定时截断文案不准确**：`opencode_board` 的 sessions 行改为打印真实聚合行数
+  （`truncated, showing first <n> (cap 1500)`，页帽时附 `request cap reached`、重复 cursor 附
+  `cursor repeated`），看板页面提示同样显示每台真实行数；`collectServer` 新增 `limitReason`
+  （`rows` / `pages` / `loop`），病态 10 行/页的 server 不再被说成「显示了前 1500」。
+- **重复 cursor 被当成完整列表**：cursor 原地重复不能证明列表结束；现在停止遍历并报
+  `truncated=true`（`limitReason:'loop'`），不再静默当作完整快照缓存。
+- **`/servers/update` 未清能力位**：修改成功后同时
+  `forgetArchivedFilterCapability` / `forgetPhantomCursorCapability`（旧 id+url 键与新 url 键），
+  改 URL 或换回旧 URL 不再继承旧进程学到的能力位（`/servers/remove` 原本已清）。
 - **`archived=false` 语义越界（终审阻塞 1）**：共享 `collectServer` 不再无条件带归档过滤，
   `/usage`、insights、skills 恢复「含归档」的历史聚合口径（与 stats 一致）；默认可见列表仍
   排除归档。老服务端/严格代理的 400 走一次去参重试，失败能力位按 server 缓存（TTL），该

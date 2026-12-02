@@ -15,7 +15,8 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { createDelegationRegistry } from '../lib/delegation-registry.js'
-import { archiveFailureInfo, collectArchivedSessionIds, collectSessionArchiveStates, LIST_MAX_PAGES, setSessionArchived } from '../lib/session-archive.js'
+import { resetPhantomCursorCapability, serverPhantomCursor } from '../lib/sessions.js'
+import { archiveFailureInfo, collectArchivedSessionIds, collectSessionArchiveStates, listSessionPartition, LIST_MAX_PAGES, setSessionArchived } from '../lib/session-archive.js'
 import { makeToolHarness } from './helpers/tool-harness.js'
 
 function startServer(handler) {
@@ -553,6 +554,144 @@ test('a capped partition reports truncation instead of silently mislabelling old
     assert.equal(result.notes.filter(function (note) { return /session list truncated after 1500 rows/.test(note) }).length, 2,
       'both partitions report the truncation: ' + JSON.stringify(result.notes))
     assert.equal(result.states.get('ses_unlisted').found, false, 'an id the lists did not return still falls back to session.get (404 here)')
+  } finally {
+    await fake.close()
+  }
+})
+
+/**
+ * One clamped, offset-paged `/api/session` reply.
+ *
+ * `cursorValue` is the request's `cursor` query (null/undefined for page 1).
+ */
+function clampedReply(response, cursorValue, total, pageSize, options) {
+  const opts = options === undefined || options === null ? {} : options
+  const prefix = typeof opts.prefix === 'string' ? opts.prefix : 'ses_'
+  const start = typeof cursorValue === 'string' && cursorValue !== '' ? Number(cursorValue.slice('offset-'.length)) : 0
+  const count = Math.max(0, Math.min(total, start + pageSize) - start)
+  const data = []
+  for (let index = 0; index < count; index += 1) data.push(sessionBody(prefix + (start + index), 'session ' + (start + index)))
+  const end = start + data.length
+  const next = end < total ? 'offset-' + end : (opts.phantom === true ? 'offset-' + end : null)
+  return reply(response, 200, { data: data, cursor: { next: next } })
+}
+
+test('a server that clamps limit=500 to 200 is walked per archive partition instead of silently ending at 200', async function () {
+  // The pre-tail P1, archive-partition half: `data.length < limit` was treated
+  // as "the partition ended", so a 200-row clamp on a busy server silently hid
+  // every archived delegation older than row 200 (and the truncated-board
+  // correction scan stayed short).
+  resetPhantomCursorCapability()
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') !== 'true') return reply(response, 200, { data: [], cursor: {} })
+      return clampedReply(response, url.searchParams.get('cursor'), 450, 200)
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const server = makeServer(fake.url)
+    const partition = await listSessionPartition(server, true)
+    assert.equal(partition.rows.length, 450, 'every archived row behind the clamped short page is aggregated')
+    assert.equal(partition.truncated, false, 'a partition walked to its end is complete')
+    assert.equal(partition.pages, 3, '200-row pages: 3 requests reach the real end')
+    const ids = partition.rows.map(function (row) { return row.id })
+    assert.equal(ids[0], 'ses_0')
+    assert.equal(ids[449], 'ses_449', 'row 201+ is no longer lost')
+    assert.equal(new Set(ids).size, 450, 'no duplicates across the clamped pages')
+    const archivedUrls = fake.requests.filter(function (entry) {
+      return entry.url.startsWith('/api/session?') && entry.url.indexOf('archived=true') >= 0
+    }).map(function (entry) { return entry.url })
+    assert.equal(archivedUrls.length, 3, 'the walk follows the short page with a cursor: ' + JSON.stringify(archivedUrls))
+    for (const url of archivedUrls) assert.match(url, /limit=500/, 'the probe repeats the requested page size: ' + url)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a clamped archive partition beyond the page cap reports truncated instead of hiding the tail', async function () {
+  resetPhantomCursorCapability()
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') !== 'true') return reply(response, 200, { data: [], cursor: {} })
+      return clampedReply(response, url.searchParams.get('cursor'), 5000, 200)
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const result = await collectArchivedSessionIds(makeServer(fake.url), { maxPages: 2 })
+    assert.equal(result.ids.length, 400, 'two clamped pages are aggregated, not just the first 200')
+    assert.equal(result.truncated, true, 'a cap reached with a cursor left is reported')
+    assert.equal(result.pages, 2)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a phantom short-page cursor is probed once for the archive partition too, then cached', async function () {
+  // n100 shape, archived partition: 479 rows + a non-empty cursor on an
+  // exhausted listing. The board already probes/caches this; the archive walk
+  // must share the capability, not pay a probe on every list.
+  resetPhantomCursorCapability()
+  let requests = 0
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      requests += 1
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') !== 'true') return reply(response, 200, { data: [], cursor: {} })
+      return clampedReply(response, url.searchParams.get('cursor'), 479, 479, { phantom: true })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const server = makeServer(fake.url)
+    const first = await collectArchivedSessionIds(server)
+    assert.equal(first.ids.length, 479)
+    assert.equal(first.truncated, false, 'the empty probe page confirms the partition ended')
+    assert.equal(first.pages, 2, 'first call: page 1 + the probe')
+    assert.equal(serverPhantomCursor(server), true, 'the conclusive probe remembered the phantom cursor')
+
+    // A fresh server object shares the id+url capability key but not a snapshot.
+    const second = await collectArchivedSessionIds(makeServer(fake.url))
+    assert.equal(second.ids.length, 479)
+    assert.equal(second.truncated, false)
+    assert.equal(second.pages, 1, 'cached phantom cursor: one request, no probe')
+    assert.equal(requests, 3, 'the probe is paid only once inside the TTL')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a failed archive probe page rejects the walk and records no phantom capability', async function () {
+  resetPhantomCursorCapability()
+  let failProbe = true
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') !== 'true') return reply(response, 200, { data: [], cursor: {} })
+      if (url.searchParams.get('cursor') !== null) {
+        if (failProbe === true) return reply(response, 500, { error: 'probe failed' })
+        return reply(response, 200, { data: [], cursor: { next: null } })
+      }
+      return reply(response, 200, { data: [sessionBody('ses_arch_a', 'archived a')], cursor: { next: 'archived-2' } })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const server = makeServer(fake.url)
+    await assert.rejects(collectArchivedSessionIds(server), 'a failed probe must reject the whole walk')
+    assert.equal(serverPhantomCursor(server), false, 'no capability is recorded from a failed probe')
+
+    failProbe = false
+    const recovered = await collectArchivedSessionIds(server)
+    assert.equal(recovered.ids.length, 1)
+    assert.equal(recovered.pages, 2, 'the next walk probes again instead of trusting a partial page')
   } finally {
     await fake.close()
   }
