@@ -48,12 +48,18 @@ function startFake(options) {
         // A session a human re-pinned to a model outside the allowlist.
         if (path === '/api/session/ses_pin') return reply(200, { data: { id: 'ses_pin', model: { id: 'gpt-5', providerID: 'openai' } } })
         if (path === '/api/session/ses_ok') return reply(200, { data: { id: 'ses_ok', model: { id: 'flash', providerID: 'token-plan', variant: 'high' } } })
+        // Read failure: the continuation check must fail open, not block the turn.
+        if (path === '/api/session/ses_broken') return reply(500, {})
+        // A session that reports no model at all: nothing to compare, so allow.
+        if (path === '/api/session/ses_nomodel') return reply(200, { data: { id: 'ses_nomodel' } })
         if (path === '/api/session/ses_switch/model') {
           response.writeHead(204)
           response.end()
           return
         }
         if (path === '/api/session/ses_ok/prompt' && request.method === 'POST') return reply(200, { data: { id: 'inbox_1' } })
+        if (path === '/api/session/ses_broken/prompt' && request.method === 'POST') return reply(200, { data: { id: 'inbox_broken' } })
+        if (path === '/api/session/ses_nomodel/prompt' && request.method === 'POST') return reply(200, { data: { id: 'inbox_nomodel' } })
         return reply(404, {})
       })
     })
@@ -354,6 +360,56 @@ test('an all-invalid per-server list is not an opt-out: the fleet list still app
     assert.deepEqual(servers[0].allowedModels, normalizeAllowedModels(['token-plan/flash#high']))
     assert.deepEqual(servers[0].allowedModelsInvalid, ['nonsense'])
     await assert.rejects(ensureSession(servers[0], { title: 'x', model: { providerID: 'openai', modelID: 'gpt-5' } }), /not allowed/)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a continuation with no options at all still gets the pinned-model check', async function () {
+  const fake = await startFake()
+  try {
+    const server = policyServer(fake, ['token-plan/flash#high'])
+    await assert.rejects(sendSessionMessage(server, 'ses_pin', { text: 'go' }), /pinned to a model outside the allowlist/)
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/api/session/ses_pin/prompt' }).length, 0)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the continuation check fails open when the session cannot be read', async function () {
+  const fake = await startFake()
+  try {
+    const server = policyServer(fake, ['token-plan/flash#high'])
+    const result = await sendSessionMessage(server, 'ses_broken', { text: 'go' }, {})
+    assert.equal(result.accepted, true, 'an unreadable session is not evidence of a violation')
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/api/session/ses_broken/prompt' }).length, 1)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the continuation check fails open when the session reports no model', async function () {
+  const fake = await startFake()
+  try {
+    const server = policyServer(fake, ['token-plan/flash#high'])
+    const result = await sendSessionMessage(server, 'ses_nomodel', { text: 'go' }, {})
+    assert.equal(result.accepted, true)
+    assert.equal(fake.requests.filter(function (entry) { return entry.url === '/api/session/ses_nomodel/prompt' }).length, 1)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('opencode_models(server=…) annotates only the server it queried', async function () {
+  const fake = await startFake()
+  try {
+    const servers = normalizeServers([
+      { id: 'a', url: fake.url, password: 'secret', allowedModels: ['token-plan/flash#high'] },
+      { id: 'b', url: fake.url, password: 'secret', allowedModels: ['xai/grok-4.7#high'] },
+    ])
+    const result = await collectModels(servers, 'a')
+    assert.match(result.text, /- \[a\] servers\[\]\.allowedModels restricts delegation to: token-plan\/flash#high/)
+    assert.equal(/\[b\]/.test(result.text), false, 'a filtered call must not describe an unqueried server')
   } finally {
     await fake.close()
   }

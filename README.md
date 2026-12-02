@@ -547,8 +547,9 @@ With a list in force, `opencode_delegate` must name `model=` (or the server must
 `model=` reads the session once and refuses a session someone re-pinned outside the list, and
 `opencode_fork` refuses to copy a session pinned outside it. Every refusal happens **before** any
 remote write, so a rejected model never creates a session or switches an agent; the message names the
-ref, where it came from (argument, `servers[].model`, or the session pin), the list, and — when only
-the reasoning variant differs — the exact allowed spelling (`did you mean …#high?`).
+ref (marking it as the `servers[].model` default or the session pin when the caller did not pass it),
+the list, and — when only the reasoning variant differs — the exact allowed spelling
+(`did you mean …#high?`).
 
 `#*` is a **list marker, not a value**: passing `model="…/…,#*"` is refused, because it would be
 forwarded as a literal `*` variant. Write `provider/model` when you mean the default variant.

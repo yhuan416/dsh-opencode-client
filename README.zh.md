@@ -486,8 +486,8 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 白名单生效时：`opencode_delegate` 必须显式给 `model=`（或该 server 配了在白名单内的 `servers[].model` 默认值）；
 `opencode_prompt` 带 `model=` 的切换要校验；不带 `model=` 的续聊会读一次会话、拒绝被人改到名单外的会话；
 `opencode_fork` 也不会复制一个钉在名单外的会话。所有拒绝都发生在**任何远端写入之前**，被拒的模型不会创建
-会话、也不会切 agent；报错会说明被拒 ref、它的来源（参数 / `servers[].model` / 会话当前模型）、白名单，
-只差推理档时给出 `did you mean …#high?`。
+会话、也不会切 agent；报错会说明被拒 ref（不是调用方传的，会标出来源：`servers[].model` 默认值 / 会话
+当前模型）、白名单，只差推理档时给出 `did you mean …#high?`。
 
 `#*` 是**列表标记，不是可传的值**：`model="…/…#*"` 会被拒绝（否则会把字面量 `*` 当 variant 发给远端）。要
 「默认档」就写 `provider/model`。
