@@ -6,6 +6,8 @@ channel, while a local checkout or an explicit git spec stays supported as the d
 The upstream base a release is written against is declared in `package.json`
 (`opencode.client` / `opencode.server`) instead of the version number, and the release gate keeps
 `opencode.client` equal to the pinned `@opencode/client` dependency.
+**2.3.2 (2026-12-02)**: feedback channels (GitHub Discussions, an in-app copy-diagnostics block,
+per-server report links) and npm `bugs` / `homepage`.
 **2.3.1 (2026-12-02)**: configurable awaited-turn budget (`delegate.waitMs`; `0` = no deadline) and
 a timed-out wait no longer interrupts the remote turn; `package.json` declares `opencode.client` /
 `opencode.server` for the upstream build each release targets.

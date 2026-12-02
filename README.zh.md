@@ -584,6 +584,18 @@ git spec 仍可用，作为开发通道）。**当前版本 `1.2.0`**（annotate
 SemVer 覆盖范围、版本矩阵与锁定策略见 [COMPATIBILITY.md](COMPATIBILITY.md)；历史
 v1→v2 迁移记录保留在 [docs/opencode-v2-migration.zh.md](docs/opencode-v2-migration.zh.md)。
 
+## 反馈与支持
+
+- **Bug**：GitHub Issues（bug 模板要求插件版本、dsh 版本、OpenCode `/api/info` 版本、发生位置与日志）：
+  <https://github.com/yhuan416/dsh-opencode-client/issues/new/choose>
+- **建议 / 使用交流**：GitHub Discussions（Ideas / Q&A / Show and tell；置顶帖「说一句你的场景」）：
+  <https://github.com/yhuan416/dsh-opencode-client/discussions>
+- **安全类问题**：不要开公开 issue，按 [SECURITY.md](SECURITY.md) 私密报告。
+- 插件设置页的「关于」块有同一组入口和「复制诊断信息」按钮（插件版本、各 server 的 OpenCode/API
+  版本、探测与事件流状态；不含 URL 与密码），点一下粘进 issue 即可；插件详情页展示的就是本 README。
+- dsh 自带的 `/feedback` 记录的是**会话反馈**（写入本地会话事件），插件作者收不到；本插件没有
+  邮件渠道——需要私密沟通时用 SECURITY.md 里的方式。
+
 ## 说明与限制
 
 - 远端 OpenCode 需从 dsh 宿主可达；`opencode serve` 默认绑 `127.0.0.1`，网络访问需绑
