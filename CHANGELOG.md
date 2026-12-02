@@ -1,4 +1,4 @@
-## 2.4.0 (unreleased) — [delegate] 可配置的一轮等待上限 + 超时不再中止远端
+## 2.3.1 (unreleased) — [delegate] 可配置的一轮等待上限 + 超时不再中止远端
 
 - 新增 `delegate.waitMs`（默认 `900000` = 15 分钟；必须是 YAML 数字；`0` = 不设上限），作用于
   `opencode_delegate`、`opencode_prompt(wait=true)`、`opencode_command` 与 `opencode_init`。
