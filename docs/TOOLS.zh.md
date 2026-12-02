@@ -2,12 +2,12 @@
 
 本插件的 30 个面向模型的工具全部由 `lib/tools.js` 的 `registerTools()` 通过
 `ctx.tools.register(defineTool(...))` 注册，工具名统一以 `opencode_*` 开头。本文按主题列出每个
-工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；以源码为准，不包含未实现的工具。
-可用性与行为差异；以源码为准，不包含未实现的工具。
+工具的用途、关键参数、只读/可变属性，以及对应的 OpenCode 2 HTTP API；可用性与行为差异以源码为准，
+不包含未实现的工具。
 
 > **OpenCode 2 是唯一支持代际。** v1（1.18.x）已在 `master`（1.0.0）移除；
-> 下表只列 OpenCode 2 端点，v1 专属行为不再保留。
-> 验证；支持目标是 v2。新能力（如 `opencode_usage`、未读分区）只在 v2 上提供。
+> 下表只列 OpenCode 2 端点，v1 专属行为不再保留。验证与支持目标都是 v2；
+> 新能力（如 `opencode_usage`、未读分区）只在 v2 上提供。
 
 ## 通用约定
 
@@ -73,7 +73,7 @@
 | `opencode_children` | 列出某会话派生的子会话（例如远端 subagent 创建的） | `server`、`session`（必填） | 只读 | `GET /session?parentID=&limit=200` | 无 `/children`，改用列表过滤。  |
 | `opencode_summarize` | 压缩/总结会话历史（更新会话 summary） | `session`（必填）、`model`（可选，`provider/model`）、`server` | 可变 | `POST /session/{id}/compact`（无 body） | 映射为 `compact`，使用会话自身的 agent/model，`model` 可省略。  |
 | `opencode_init` | 运行远端 `/init` 流程（写/更新 AGENTS.md） | `session`（必填）、`model`（可选）、`confirm=true`（必填）、`server` | 可变（写文件） | `POST /session/{id}/command {name:"init",text:""}` 并等待本轮 | 通过内置 `init` 命令异步执行并等待该轮结束；`confirm=true` 强制。  |
-| `opencode_session_archive` | **可逆归档**：`action=list` 列出本插件委派创建的会话（最多 50 行：server/session/标题/创建时间/stopReason/归档状态）；`action=archive|unarchive` 归档/恢复（唯一允许的远端写是 `PATCH /session/{id} {archived}`，**不删除**） | `server`、`action`（`list` 默认 / `archive` / `unarchive`）、`session`（archive/unarchive 必填；list 可选过滤）、`force`（运行中/远端仍 busy 的委派默认拒绝归档，`true` 才强制） | 只读（list）／可变（archive/unarchive） | `GET /session`（两分区各按 cursor 最多 3 页 ≈1500）+ `GET /session?archived=true`（列状态）；`GET /session/{id}`（归档前判 busy + 归档后校验）；`PATCH /session/{id}` `{archived:true|false}`（需 OpenCode ≥ 2.4） | 资格来自**持久化委派账本**（`ctx.storageDomain`，最小字段 server/session/时间/reason，不含消息正文/凭据；一个 profile/进程一个写者；live 行上限 2000、归档 tombstone 单独上限 5000——恢复窗口不被 live 淘汰吞掉）：只允许账本里登记过的会话，非委派会话明确拒绝且**不发任何请求**；**运行中（`stopReason` 为空）默认拒绝归档且零 PATCH**，`force=true` 才强制；但「进程在 settle 前被杀」留下的孤儿行在 24h 后按 `aborted (stale)` 载入（settledAt=createdAt），列表显示 `aborted (stale)`；实时状态可读且空闲时手工归档免 `force`，若实时判活读取失败则仍要求 `force=true`（不静默隐藏可能仍活跃的会话）；自动 sweep 只碰 completed，不会碰它。账本已 settle 但远端仍在跑（续聊过）也默认拒绝：先用看板 observation 行（零请求），否则用 `session.get` 的 `time.busy > time.idle` 判断；实时状态读不到时退回只判账本（工具描述已写明）。归档/恢复成功后 `invalidateSnapshot` 同时清 visible/all 两槽、`invalidateArchiveCaches` 清归档计数（300s）与截断看板校正扫描（60s），看板立即刷新；SSE 的 `session.archived`/`session.unarchived` 事件做同样的失效（别的客户端归档/恢复也会即时换边）。server 拒绝 `archived` 查询参数（2.0–2.3 或严格代理）时，list 的归档状态显示 `archived=unknown`（绝不 active）并附 note 说明。归档后 `session.get` 的 `time.archived` 出现、默认会话列表不再返回，unarchive 恢复。确认语义与自动 sweep 一致：PATCH 后 `session.get` 404 只写 `archiveHandledAt`（不写 `archivedAt`）；GET 失败/未确认不写永久标记（archive 记 sweep 重试，unarchive 保持账本原状），并写 host 日志。账本未挂载 storage-domain 时退化为内存并提示（重启前的委派不可识别）。404 同时提示"会话不存在或该 OpenCode 版本无归档端点"；401 提示凭据。`opencode_search` / `opencode_children` 仍能看到归档会话（归档只影响默认视图）。开启 `delegate.autoArchiveAfterHours` 时 list 末尾额外一行 `auto-archive: …`（上次自动 sweep 的时间/归档数/最近错误）。  |
+| `opencode_session_archive` | **可逆归档**：`action=list` 列出本插件委派创建的会话（最多 50 行：server/session/标题/创建时间/stopReason/归档状态）；`action=archive|unarchive` 归档/恢复（唯一允许的远端写是 `PATCH /session/{id} {archived}`，**不删除**） | `server`、`action`（`list` 默认 / `archive` / `unarchive`）、`session`（archive/unarchive 必填；list 可选过滤）、`force`（运行中/远端仍 busy 的委派默认拒绝归档，`true` 才强制） | 只读（list）／可变（archive/unarchive） | `GET /session?limit=50（默认，上限 200）&order=desc` + `GET /session?archived=true`（两分区各按 cursor 最多 3 页 ≈1500，列归档状态）；`GET /session/{id}`（归档前判 busy + 归档后校验）；`PATCH /session/{id}` `{archived:true|false}`（需 OpenCode ≥ 2.4） | 资格来自**持久化委派账本**（`ctx.storageDomain`，最小字段 server/session/时间/reason，不含消息正文/凭据；一个 profile/进程一个写者；live 行上限 2000、归档 tombstone 单独上限 5000——恢复窗口不被 live 淘汰吞掉）：**账本只含本版（2.3.0）之后、本插件委派创建的会话，≤2.2.1 的升级前存量不在内**，只允许账本里登记过的会话，非委派会话明确拒绝且**不发任何请求**；**运行中（`stopReason` 为空）默认拒绝归档且零 PATCH**，`force=true` 才强制；但「进程在 settle 前被杀」留下的孤儿行在 24h 后按 `aborted (stale)` 载入（settledAt=createdAt），列表显示 `aborted (stale)`；实时状态可读且空闲时手工归档免 `force`，若实时判活读取失败则仍要求 `force=true`（不静默隐藏可能仍活跃的会话）；自动 sweep 只碰 completed，不会碰它。账本已 settle 但远端仍在跑（续聊过）也默认拒绝：先用看板 observation 行（零请求），否则用 `session.get` 的 `time.busy > time.idle` 判断；实时状态读不到时退回只判账本（工具描述已写明）。归档/恢复成功后 `invalidateSnapshot` 同时清 visible/all 两槽、`invalidateArchiveCaches` 清归档计数（300s）与截断看板校正扫描（60s），看板立即刷新；SSE 的 `session.archived`/`session.unarchived` 事件做同样的失效（别的客户端归档/恢复也会即时换边）。server 拒绝 `archived` 查询参数（2.0–2.3 或严格代理）时，list 的归档状态显示 `archived=unknown`（绝不 active）并附 note 说明。归档后 `session.get` 的 `time.archived` 出现、默认会话列表不再返回，unarchive 恢复。确认语义与自动 sweep 一致：**只有 archive 的 `session.get` 404 才写 `archiveHandledAt`**（不写 `archivedAt`）；**unarchive 的 404 不改账本**（保持原状）；GET 失败/未确认不写永久标记（archive 记 sweep 重试，unarchive 保持账本原状），并写 host 日志。账本未挂载 storage-domain 时退化为内存并提示（重启前的委派不可识别）。404 同时提示"会话不存在或该 OpenCode 版本无归档端点"；401 提示凭据。`opencode_search` / `opencode_children` 仍能看到归档会话（归档只影响默认视图）。开启 `delegate.autoArchiveAfterHours` 时 list 末尾额外一行 `auto-archive: …`（上次自动 sweep 的时间/归档数/最近错误）。  |
 
 ## 4. 目录与工具发现
 

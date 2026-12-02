@@ -81,7 +81,7 @@
 
 ### Changed
 
-- **设置页移除重复的升级检查，更新交给宿主插件管理器**：2.2.1 及更早版本里，插件设置区底部的
+- **设置页移除重复的升级检查，更新交给宿主插件管理器（范围 E）**：2.2.1 及更早版本里，插件设置区底部的
   「关于」块会自己查 npm registry 并显示「已是最新版本 / 可更新到 vY / 重新检查」，与 dsh
   插件管理器「版本」区的检查重复且可能结论不一致（宿主说可更新、插件说已最新）。
   2.3.0 起「关于」块只保留**静态信息**——插件名、宿主报告的已安装版本、仓库链接——并提示
@@ -92,7 +92,7 @@
   单例和 `chromeErrors.upgrade` 状态；客户端不再发 `/about`、`/upgrade` 请求，也不再产生
   相关定时器。`/upgrade` 宿主路由**保留**（2.1.0 起的 HTTP 相容承诺、响应形状不变，仅供
   外部脚本），标记 deprecated，计划 3.0.0 移除；`/about` 路由同样保留给外部脚本（UI 不再
-  调用）。其它区块的调度与远端请求不变。
+  调用），同样标记 deprecated、计划 3.0.0 移除。其它区块的调度与远端请求不变。
 - **归档过滤下沉到调用方（`lib/sessions.js`）**：实测 OpenCode 2.4.2 在**省略** `archived`
   参数时把归档会话也一起返回（`archived=false` 才排除、`archived=true` 只列归档）。但 2.3.0
   早期实现把 `archived=false` 钉在共享 `collectServer` 里，连带 `/usage`（`collectCostByDirectory`）、
@@ -188,11 +188,9 @@
   initialDelayMs/maxPerSweep` 确实由配置传入（不是只把 effect 打开）。增 1 项：`apply()` 用 fake `storageDomain` 打开
   `opencode_client_delegations` domain、注册 `opencode_session_archive`、dispose 时关闭 domain
   （覆盖只在宿主启动时执行的接线）。
-- 新增 `test/paging.test.js`：500+100 两页聚合（顺序/去重/2 次请求）、4 页→前 3 页 + `truncated`
-  + prune floor、短首屏仅 1 次请求、空页结束、重复 cursor 防环、跨页重复会话只算一次、中途页
-  失败 reject 且不缓存（下次重试成功）。`test/board.test.js` 三个截断用例改为分页 fake（1500 行
-  的 prune/floor/无 floor 语义）；`test/tool-contract.test.js` 断言 `opencode_board` 的
-  sessions/truncated 行；`test/client-render.test.js` 断言卡片与页面提示。
+- 测试同步：`test/board.test.js` 三个截断用例改为分页 fake（1500 行的 prune/floor/无 floor
+  语义）；`test/tool-contract.test.js` 断言 `opencode_board` 的 sessions/truncated 行；
+  `test/client-render.test.js` 断言卡片与页面提示。
 - `test/board.test.js` 增 1 项：可见列表触顶时，早先观察到的归档会话（updatedAt 低于
   prune floor）被有界 archived 扫描清理，可见列表本身不受影响；`test/list-route.test.js`
   断言 `/list` 请求带 `archived=false` 且响应行带 `archivedFilter`；`test/tool-contract.test.js`
@@ -208,7 +206,7 @@
   回滚节流、下一轮立即重试并清掉幽灵行）。全量 `npm run check`：**583 项测试全绿**。
 - P2 审计修复新增 21 项：`test/auto-archive.test.js` +3（启动探测 401 → 暂停整台 server 且
   不占健康 server 名额、行级失败计数为 0；html-response / non-json / version-1 三种探测定论
-  都暂停 server；`stale/aborted` 孤儿行 sweep 零请求跳过）；`test/paging.test.js` +3（遵守
+  都暂停 server；`stale/aborted` 孤儿行 sweep 零请求跳过）；`test/paging.test.js` +4（遵守
   `limit` 的 offset fake：`limit=50` → cursor 续翻第 51 行且三页无跳号/重复、单机无 `server=`
   也给 cursor、多 server 不给 cursor 并提示先 `server=`、服务端无视 `limit` 时收回 cursor）；
   `test/tool-contract.test.js` +3（自然分页 cursor 文案、多 server 提示、`cursorUnsafe` 提示）；`test/delegation-registry.test.js`
@@ -221,8 +219,12 @@
   `test/client-render.test.js` +1（看板渲染 `archivedFilter:'unsupported'` 提示）；
   `test/events.test.js` +1（归档事件 canonical 映射）。同时把 delegation-registry 的落盘断言
   从固定 sleep 改成轮询（全量串行下的时序抖动）。全量 `npm run check` 实际汇总：
-  **604 项测试全绿**（`test()` 603 个 + `test/helpers/tool-harness.js` 由 `node --test`
-  文件级计入 1；基线 583 = 582 + 1）。
+  **606 项测试全绿**（`test()` 605 个 + `test/helpers/tool-harness.js` 由 `node --test`
+  文件级计入 1；基线 604 = 603 + 1）。
+- 范围 E（#140）新增 2 条 About 渲染用例：设置页「关于」块只渲染静态身份（插件名 / 宿主报告的
+  已安装版本 / 仓库链接），并断言不再发起 `/about`、`/upgrade` 请求；加上 `scripts/check.mjs`
+  的源码断言（无 `/about`、`/upgrade` 请求 / 无升级定时器 / 无「重新检查」等旧文案）。最终
+  `npm run check`：**606 项测试全绿**。
 
 ### Fixed
 

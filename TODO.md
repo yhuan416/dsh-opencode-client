@@ -7,9 +7,9 @@
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §4 不做。
 >
 > **当前版本 `2.2.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02
-> （2.3.0 集成分支进行中：范围 A、B/C、D 已合入 `feat/2.3.0`；全量终审的两个阻塞与全部非阻塞项
-> 在 `fix/2.3.0-review` 修复后合回 `feat/2.3.0`；独立红队审计的 9 条 P2 在 `fix/2.3.0-audit`
-> 修复后合回 `feat/2.3.0`，仍不发版）。
+> （2.3.0 集成分支进行中：范围 A、B/C、D 已合入 `feat/2.3.0`；范围 E（设置页移除升级检查）随
+> #140 合入；全量终审的两个阻塞与全部非阻塞项在 `fix/2.3.0-review` 修复后合回 `feat/2.3.0`；
+> 独立红队审计的 9 条 P2 在 `fix/2.3.0-audit`（#139）修复后合回 `feat/2.3.0`，仍不发版）。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -57,6 +57,9 @@
 
 > 均超出「core / observe / delegate」的薄接入边界；**等真实使用中确实不方便时再重新论证**，
 > 论证时必须先给「只读预览 / 不可逆边界 / 失败回滚」设计，且默认关闭。
+>
+> **2.3.0 的唯一例外是可逆归档**：它可逆、只碰持久化账本内由本插件委派创建的会话、不改消息/历史
+> （论证见计划文档 §B），因此不被本节的「不改远端会话」边界排除。
 
 - `opencode_revert` 检查点（stage → 审批 → commit/discard）：修改远端会话历史，与 §4「会话 part 编辑/删除」
   和「会话运维交给 OpenCode」冲突；`unrevert` 无原生端点，风险高。
@@ -87,10 +90,11 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 `test/route-session.test.js` 随已删路由移除，`test/list-route.test.js` 从 route 边界锁定
 `/list` 响应形状，其余测试只保留仍测保留路由的部分；CHANGELOG 记入 2.1.0（unreleased），
 分支 `chore/2.1.0-trim-http`。工具面能力不变。
-保留（客户端在用 + 1.x promise）：`/about`、`/board`、`/delegations`、`/insights`、`/insights/activity`、`/insights/skills`、`/list`、`/probe`、`/seen`、`/servers`、`/servers/remove`、`/servers/update`、`/sse/retry`、`/upgrade`、`/usage`。删除（无客户端调用方，共 28 条）：`/sessions`、`/messages`、`/fork`、`/summarize`、`/init`、`/children`、`/shell`、`/git/status`、`/git/diff`、`/file`、`/find`、`/models`、`/commands`、`/skills`、`/tools`、`/references`、`/command`、`/agents`、`/session-info`、`/share`、`/events`、`/status`、`/prompt`、`/abort`、`/search`、`/mcp`、`/progress`、`/session`。
+保留（1.x promise；`/about`、`/upgrade` 自 2.3.0 起已无插件 UI 调用方）：`/about`、`/board`、`/delegations`、`/insights`、`/insights/activity`、`/insights/skills`、`/list`、`/probe`、`/seen`、`/servers`、`/servers/remove`、`/servers/update`、`/sse/retry`、`/upgrade`、`/usage`。删除（无客户端调用方，共 28 条）：`/sessions`、`/messages`、`/fork`、`/summarize`、`/init`、`/children`、`/shell`、`/git/status`、`/git/diff`、`/file`、`/find`、`/models`、`/commands`、`/skills`、`/tools`、`/references`、`/command`、`/agents`、`/session-info`、`/share`、`/events`、`/status`、`/prompt`、`/abort`、`/search`、`/mcp`、`/progress`、`/session`。
 **2.3.0 更新**：设置页「关于」块移除自带升级检查后，`/upgrade`（原 server 卡片升级提示的消费者）
 与 `/about`（原「关于」块的消费者）都不再有插件 UI 调用方；两者仍由 2.1.0 的 HTTP 相容承诺覆盖，
-2.3.0 起标记 deprecated、响应形状不变，**计划 3.0.0 随 `/list` 一并移除**。
+2.3.0 起标记 deprecated、响应形状不变，**计划 3.0.0 移除**；`/list` 同在 3.0.0 再评估，
+但不承诺一定移除。
 
 ### 2.2 其他待裁
 
@@ -131,11 +135,15 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 | TUI 控制、IDE/Web 替代客户端、GitHub/GitLab CI 集成、ACP | 方向不同 |
 | 多 server 服务端联邦 | OpenCode server 不支持，只能客户端聚合（已这么做） |
 
+> **2.3.0 的唯一例外是可逆归档**：可逆、只碰持久化账本内由本插件委派创建的会话、不改消息/历史
+> （论证见 `docs/plans/2026-12-02-2.3.0-session-lifecycle.md` §B）。
+
 ## 5. 每版固定动作
 
 - **发布**：bump `package.json` + `package-lock.json` → CHANGELOG 定稿（release 节带日期）→ PR 合并 →
   打 `v<version>` tag 并推 → `publish.yml` 走 OIDC 发布（带 provenance）。tag 与版本不一致会被门禁拦下。
-- **门禁**：`npm run check`（`node --check` → 客户端/观测断言 → 清单门禁 → 179 项测试）；CI 跑同一条。
+- **门禁**：`npm run check`（`node --check` → 客户端/观测断言 → 清单门禁 → 离线测试套件；
+  以实际输出为准，2.3.0 为 606 项）；CI 跑同一条。
 - **文档同步**：README 两版 / `COMPATIBILITY.md` / `ARCHITECTURE.zh.md` / `docs/TOOLS.zh.md` / CHANGELOG
   / 本文件（做完的移出）。
 - **真机验证**（仅 OpenCode 2.x）：board 与 insights 数据对得上 stats；委派 + `git_diff` 闭环；
@@ -263,6 +271,10 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
     `opencode_children` 仍能看到归档会话；老服务端无归档过滤时默认视图退回 2.2.1（含归档）；
     `autoArchiveAfterHours` 仍属实验性，只覆盖本版之后、本插件创建的 completed 委派
     （≤2.2.1 没有账本），未包含 deferred 修复的旧构建不建议生产启用。
+- 2.3.0（范围 E，PR #140）：设置页移除重复的升级检查，版本更新交给宿主插件管理器——「关于」块
+  只留静态身份（插件名 / 宿主报告的已安装版本 / 仓库链接），删除版本 chip、详情页 badge、
+  server 卡升级箭头与 `aboutStore`/`upgrade` 定时器；`/about`、`/upgrade` 路由保留但标
+  deprecated，计划 3.0.0 移除。测试总数 606（`test()` 605 + helper 1）。见 CHANGELOG `2.3.0`
 - 2.2.1：`Session.view` 自动已读收尾（2.1.2 审查 4 项）——`pollV2` 选中 idle 后冻结水位并停掉
   后续 poll；finish 改白名单（`stop`/`tool-calls` 才算 completed，`safety`/`content-filter` →
   `refusal`，unknown/缺失 → `error`），同步 `finish()` 复用同一白名单；本地
@@ -310,8 +322,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
       `UnexpectedStatus: <4xx|5xx>` / `HTTP|status <4xx|5xx>` 兜底，正常 `_tag` 路径不变）；
       ⑨ 文档/测试漂移（paging 项数修正为 13、README/README.zh 500→自然分页、COMPATIBILITY
       回滚丢新字段说明、`scripts/e2e-live.mjs` 新增可重复归档回归步骤）。逐条改法与用例见
-      CHANGELOG `## 2.3.0`「P2 审计修复」；`npm run check` 实际汇总 **604 项全绿**（`test()` 603
-      个 + `test/helpers/tool-harness.js` 文件级 1；基线 583 = 582 + 1）；真机 e5/n100（2.4.2）
+      CHANGELOG `## 2.3.0`「P2 审计修复」；`npm run check` 实际汇总 **606 项全绿**（`test()` 605
+      个 + `test/helpers/tool-harness.js` 文件级 1；基线 604 = 603 + 1，其中 #140 新增 2 条 About
+      渲染用例）；真机 e5/n100（2.4.2）
       归档/恢复 + 缓存立即刷新 + e2e 归档步骤已验。无 defer 项。
 - [x] **（2.3.0 终审 non-blocking，2.3.0 已修复）归档能力位/一致性收尾**：① `archived=true` 没有能力位，老服务端每轮仍 400；严格校验代理挡在 2.4 前时，去参回退可能把已归档会话当成 active（应将归档状态标 `unknown`）；
       ② 手工 archive 只看账本 `stopReason`，不判远端实时 busy（已 settle 但被续聊的会话仍可被手工藏掉）；

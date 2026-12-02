@@ -45,21 +45,30 @@ dsh web host process
 │   │                            archive eligibility, minimal fields, fail-open
 │   ├── lib/session-archive.js   reversible archive: PATCH /session/{id} {archived}, paged archive-state
 │   │                            joins for delegated sessions, 401/404/405 diagnostics
+│   ├── lib/auto-archive.js      opt-in automatic sweep (scope D): candidate filter → session.get
+│   │                            liveness read → PATCH → confirm → per-row backoff + per-server
+│   │                            cooldown; off by default, first pass ~2 min then hourly, 50 attempts
+│   │                            per pass
 │   ├── lib/run-usage.js         per-session token/cost counters fed by `session.step.ended`
 │   ├── lib/structured.js        JSON-schema subset (type/required/properties/items/enum) for structured output
-│   ├── lib/version.js          "is a newer OpenCode out?" via the official update service (1 h cache)
-│   ├── lib/about.js             own version/repository + npm release check (kept for /about;
-│   │                            the plugin UI stopped calling it in 2.3.0, 24 h cache)
+│   ├── lib/version.js          OpenCode update lookup kept only for the deprecated `/upgrade` route
+│   │                            (external scripts); 24 h success / 1 h failure cache
+│   ├── lib/about.js             own version/repository + npm release check, kept only for the
+│   │                            deprecated `/about` route (external scripts; 24 h / 1 h failure cache)
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
-│   ├── lib/routes.js            /api/opencode-client/* host routes (15: 12 UI + /about, /upgrade and
-│   │                            /list in the 1.x promise; /upgrade and /list leave at 3.0.0)
+│   ├── lib/routes.js            /api/opencode-client/* host routes (15: 12 UI + `/about`, `/upgrade`
+│   │                            (deprecated, removed at 3.0.0) and `/list`, revisited at 3.0.0)
 │   └── lib/tools.js             30 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
 remote machines
 └── opencode serve               OpenCode 2 HTTP API (`/api/*` + Basic) + SSE
 ```
+
+Archiving (`lib/session-archive.js`, `lib/auto-archive.js`) is **reversible visibility
+maintenance**: it only PATCHes `{archived}` on sessions the durable registry proves this plugin
+created by delegation, never changes messages or history, and never deletes a session.
 
 ## OpenCode 2 surface
 
@@ -77,7 +86,7 @@ remote machines
 | Session lifecycle | `PATCH /session/{id} {archived:true\|false}` (204) + `session.get` `time.archived` / `archived=true` listing; reversible, delegated sessions only, running delegations refused unless `force=true`; 404 after the PATCH writes `archiveHandledAt` only | `session-archive.js`, `delegation-registry.js` |
 | Insights (board top area) | windowed aggregates from `/experimental/session/stats` (tools=detail) + session counts; daily series is steps-only | `insights.js` |
 | Skill usage | walks session messages for `skill` calls and their `input.id` (lazy endpoint, 10-min cache, `truncated` flag) | `skills.js` |
-| Upgrade hint | latest release from the official update service (the local API has no check endpoint); startup + daily, 24 h cache, failures hide the badge | `version.js` |
+| Upgrade hint | **deprecated since 2.3.0**: kept only for the deprecated `/upgrade` route (external scripts) — latest release from the official update service (the local API has no check endpoint), 24 h success / 1 h failure cache. The UI no longer starts the check: no version chip, no detail badge and no server-card upgrade arrow | `version.js` |
 | Background jobs | `/experimental/job` (experimental) lists running jobs; the board shows their session as `background` even though `time.idle` is set | `jobs.js`, `observation.js` |
 | Removed v1 endpoints | no share/tool-ids endpoints; text find and todos restored via v2-native fallbacks (workspace `grep`; todos from `todowrite`) | `sessions.js`, `catalog.js`, `workspace.js` |
 
