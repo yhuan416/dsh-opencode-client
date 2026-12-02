@@ -580,12 +580,14 @@ Covered by the 1.x compatibility promise:
   OpenCode's UI, `opencode_summarize` / `opencode_command` / `opencode_init` run on the session's
   current model, and dsh subagent rows bound to `opencode-<id>` cannot pass a model (give that server
   a `servers[].model` default).
-- The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
+- The 16 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
   (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
   `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus
   `/delegations`, `/servers/update` and `/sse/retry`, which **2.1.0** explicitly brings under the
-  promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage and is
-  **revisited at `3.0.0`**; removal is not promised.
+  promise (the bundled UI already called them), and `/policy` — a **2.4.0 addition**: `GET` returns
+  the effective delegation model policy, `POST { fleet?: string[], servers?: { [id]: string[] | null } }`
+  writes it through the Host config editor (strict: an unparseable ref is a 400, never a silent drop).
+  `/list` keeps its historical 1.x coverage and is **revisited at `3.0.0`**; removal is not promised.
 - **`/upgrade` deprecated in 2.3.0 (not removed)**: the bundled UI stopped calling this route when
   the settings page dropped its own upgrade check (version updates now go through the Host's plugin
   manager). It stays in the promise with an unchanged request/response shape for external scripts;

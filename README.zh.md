@@ -506,6 +506,13 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 违规，那次校验本身也不写任何东西）。绑定到 `opencode-<id>` 的 dsh 子代理行无法传 model，请给该 server 配
 `servers[].model` 默认值，否则那些行会被拒绝。
 
+整机白名单可直接在插件设置页编辑（文本框，一行一个 ref），也可以走
+`GET|POST /api/opencode-client/policy`；写操作经宿主 config-editor，插件会重载并在启动日志里重新播报
+生效清单。`POST` 体为 `{ fleet?: string[], servers?: { [id]: string[] | null } }`：`fleet: []` 清空整机
+列表，`servers[id] = []` 保留「该机不受限」，`null` 删除覆盖。与配置加载器（丢弃非法条目并告警）不同，
+写接口遇到无法解析的 ref 直接回 400，保证界面不会「看似保存、实际没生效」。per-server 覆盖目前仍走
+API/配置；设置页会显示每台的实际模式（`继承整机` / `本机自定义` / `本机不受限`）。
+
 `servers[].allowedModels` 和 `autoSeenDelegations` 一样是 server 级字段：`servers/update` 会保留，但
 `POST /servers` 是整条替换，重新添加同 id 的 server 会把它丢掉。
 
