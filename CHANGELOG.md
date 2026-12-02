@@ -16,7 +16,11 @@
 - 配置诊断：无法解析的允许条目、声明但无有效条目的列表、`servers[].model` 在名单外或写成 `#*`、以及
   「有白名单但没配 `servers[].model`」（dsh 里绑定 provider 的子代理行无法传 model）都在启动日志里
   告警；全无效的 per-server 列表不会被当成退出策略，仍继承整机列表。
-- 单测：新增 `test/model-policy.test.js`（匹配表 / 消息 / enum / 通配拒绝）与
+- 配置路径：新增 `GET|POST /api/opencode-client/policy`（`GET` 返回每台的实际模式与来源；`POST`
+  `{ fleet?, servers? }` 经宿主 config-editor 写入，非法 ref 直接 400），插件设置页新增「委派模型
+  白名单」文本框（一行一个 ref，留空 = 不限制）并显示每台的生效模式；per-server 覆盖仍走配置/API。
+- 单测：新增 `test/model-policy.test.js`（匹配表 / 消息 / enum / 通配拒绝 / describePolicy /
+  applyPolicyPatch）、`test/policy-route.test.js`（GET 视图、POST 规范化与 400 分支）与
   `test/model-allowlist.test.js`（两个写入口零远端请求、enum、续聊与 fork 校验、目录标注）；
   `test/config.test.js`、`test/activation.test.js` 与 `scripts/check.mjs` 补解析/预检断言；
   `npm run check` 全绿。

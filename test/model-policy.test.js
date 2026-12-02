@@ -10,8 +10,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { normalizeAllowedModels } from '../lib/config.js'
-import { applyFleetAllowlist, describeAllowlist, hasModelAllowlist, isModelAllowed, modelChoices, modelViolation } from '../lib/model-policy.js'
+import { normalizeAllowedModels, normalizeServers } from '../lib/config.js'
+import { applyFleetAllowlist, applyPolicyPatch, describeAllowlist, describePolicy, hasModelAllowlist, isModelAllowed, modelChoices, modelViolation } from '../lib/model-policy.js'
 
 const LIST = normalizeAllowedModels(['token-plan/deepseek-v4.1-flash#high', 'xai/grok-4.7#*'])
 
@@ -164,4 +164,59 @@ test('#default is policy-legal but is not advertised in the enum', function () {
   const server = serverWith(normalizeAllowedModels(['p/m']))
   assert.equal(modelViolation(server, { providerID: 'p', modelID: 'm', variant: 'default' }), undefined)
   assert.deepEqual(modelChoices([server]), ['p/m'], 'the enum lists the canonical bare ref only')
+})
+
+test('describePolicy explains where each server list comes from', function () {
+  const servers = applyFleetAllowlist(
+    normalizeServers([
+      { id: 'own', url: 'http://own', allowedModels: ['p/m#high'] },
+      { id: 'opt-out', url: 'http://opt', allowedModels: [] },
+      { id: 'fleet', url: 'http://fleet' },
+    ]),
+    normalizeAllowedModels(['f/m']),
+  )
+  const view = describePolicy(servers, normalizeAllowedModels(['f/m']))
+  assert.deepEqual(view.fleet, ['f/m'])
+  assert.deepEqual(view.servers, [
+    { id: 'own', mode: 'server', allowedModels: ['p/m#high'], invalid: [] },
+    { id: 'opt-out', mode: 'opt-out', allowedModels: null, invalid: [] },
+    { id: 'fleet', mode: 'fleet', allowedModels: ['f/m'], invalid: [] },
+  ])
+  assert.equal(describePolicy([{ id: 'plain' }], undefined).servers[0].mode, 'none')
+})
+
+test('applyPolicyPatch writes canonical refs and keeps the [] / null semantics', function () {
+  const current = {
+    servers: [{ id: 'a', url: 'http://a' }, { id: 'b', url: 'http://b' }],
+    delegate: { waitMs: 900000 },
+    permission: 'ask',
+  }
+  const withFleet = applyPolicyPatch(current, { fleet: ['p/m#high'] }, ['a', 'b'])
+  assert.deepEqual(withFleet.config.delegate, { waitMs: 900000, allowedModels: ['p/m#high'] })
+  assert.deepEqual(withFleet.config.servers, current.servers)
+  assert.equal(withFleet.config.permission, 'ask', 'unrelated config keys survive')
+
+  const cleared = applyPolicyPatch(current, { fleet: [] }, ['a', 'b'])
+  assert.deepEqual(cleared.config.delegate, { waitMs: 900000 }, 'an empty fleet list is removed, not stored as []')
+
+  const onlyAllowed = applyPolicyPatch({ delegate: { allowedModels: ['p/m'] } }, { fleet: [] }, [])
+  assert.equal('delegate' in onlyAllowed.config, false, 'an empty delegate block is dropped')
+
+  const perServer = applyPolicyPatch(current, { servers: { a: ['p/m'], b: [] } }, ['a', 'b'])
+  assert.deepEqual(perServer.config.servers[0].allowedModels, ['p/m'])
+  assert.deepEqual(perServer.config.servers[1].allowedModels, [], '[] is kept as the documented opt-out')
+
+  const removed = applyPolicyPatch({ servers: [{ id: 'a', allowedModels: ['p/m'] }] }, { servers: { a: null } }, ['a'])
+  assert.equal('allowedModels' in removed.config.servers[0], false)
+})
+
+test('applyPolicyPatch never mutates the input and rejects unknown servers', function () {
+  const current = { servers: [{ id: 'a' }], delegate: { allowedModels: ['x/y'] } }
+  const snapshot = JSON.parse(JSON.stringify(current))
+  const applied = applyPolicyPatch(current, { fleet: ['p/m'], servers: { a: [] } }, ['a'])
+  assert.equal(applied.error, undefined)
+  assert.deepEqual(current, snapshot, 'the live config object is untouched')
+
+  assert.deepEqual(applyPolicyPatch(current, { servers: { z: [] } }, ['a']), { error: 'unknown server z' })
+  assert.deepEqual(applyPolicyPatch(current, { servers: { a: 'nope' } }, ['a']), { error: 'servers[a] must be an array or null' })
 })

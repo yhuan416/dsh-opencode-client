@@ -189,6 +189,18 @@ test('the settings section keeps the remote form when /board and /usage are stil
   // statically in scripts/check.mjs (edit buttons live in the loaded list).
 })
 
+test('the settings surface exposes the delegation model policy editor', () => {
+  const { registered, React } = loadClient()
+  React.reset()
+  const flat = JSON.stringify(renderTree(React, registered['plugins.detail.section#opencode-client']({ subject: SUBJECT })))
+  assert.match(flat, /委派模型白名单/)
+  assert.match(flat, /一行一个 provider\/model\[#variant\]/)
+  assert.match(flat, /保存白名单/)
+  // Per-server modes are the reason this page shows them: "why is this machine
+  // different" must be answerable next to the editor.
+  assert.match(flat, /继承整机|本机自定义|本机不受限|不限制/)
+})
+
 test('the settings About block is static identity only, with no upgrade check', () => {
   const { registered, React, fetches } = loadClient()
   const detail = { kind: 'bundle', pkg: { name: 'dsh-opencode-client', version: '2.3.0' } }

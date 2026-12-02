@@ -575,6 +575,16 @@ session report is unreadable or carries no model (an absent observation is not e
 violation; nothing is written by that check either). dsh subagent rows bound to `opencode-<id>` cannot
 pass a model, so give that server a `servers[].model` default or those rows refuse.
 
+The fleet list is editable from the plugin's settings page (a textarea, one ref per line) and through
+`GET|POST /api/opencode-client/policy`; the route writes via the Host config editor, so the plugin
+reloads and the startup log re-reports the effective list. A `POST` body is
+`{ fleet?: string[], servers?: { [id]: string[] | null } }` — `fleet: []` clears the fleet list,
+`servers[id] = []` keeps an explicit per-server opt-out and `null` removes the override. Unlike the
+config loader (which drops unusable entries with a warning), a write with an unparseable ref answers
+400, so the UI can never accept a change that silently does nothing. Per-server overrides are
+API/config-only for now; the page shows each server's effective mode (`继承整机` / `本机自定义` /
+`本机不受限`).
+
 `servers[].allowedModels` is a server-level field like `autoSeenDelegations`: `servers/update` keeps it,
 but `POST /servers` replaces the whole entry, so re-adding a server with the same id drops it.
 
