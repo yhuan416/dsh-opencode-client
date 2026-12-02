@@ -433,16 +433,20 @@ prefers a known-good client over chasing weekly releases.
   page of `limit` rows (default 50, cap 200) and hands back that server's own `cursor.next`, so
   `cursor`/`nextCursor` continues right after the last printed row (row 51 of a `limit=50` call, not
   row 1500) with no gap or duplicate. Requests pin `order=desc` (newest-first) so the cursor anchor is
-  well defined; `truncated` means "a next page exists"; a cursor addresses one
-  server, so with several configured a `server=` must be passed (a single-server profile needs none);
+  well defined; `truncated` means the listing is incomplete (a server handed out a
+  next page, or the merged multi-server page was cut to `limit` even though no server had a
+  cursor); a cursor addresses one server, so with several configured a `server=` must be passed (a
+  single-server profile needs none);
   the text says so instead of inventing a cursor. If a server/proxy ignores `limit` and returns more
   rows than requested, the server cursor would start after the unprinted tail, so it is **withheld**
   (`cursorUnsafe`) and the tool explains how to narrow/raise the limit — paging never skips rows. The board keeps its separate bounded aggregation
   (~1500 sessions per server, `SESSION_MAX_SESSIONS`) with its own truncation notice, and the
   archive tool's state join walks up to three pages per partition and says `truncated` when that cap
-  is hit. `/list` keeps
+  is hit (a clamped page size no longer ends the partition walk at the first short page).
+  `/list` keeps
   its 1.x response shape (`servers[].projects[]`) but its default view is now the `archived:false`
-  one (plus an additive `servers[].archivedFilter`); older sessions stay reachable
+  one (plus additive `servers[].archivedFilter` and `servers[].truncated` — older clients ignore
+  both); older sessions stay reachable
   through `opencode_search`/`sessionChildren`, which still return archived sessions (see the archive
   note above).
 - Limitations that stay explicit (never silent): `opencode_share` and `opencode_tools` have no

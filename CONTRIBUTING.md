@@ -90,7 +90,7 @@ private server, reproduce it with a minimal local server or redact the details.
 
 Before opening a PR:
 
-- [ ] `npm run check` passes (currently 606 tests)
+- [ ] `npm run check` passes (currently 623 tests: 622 `test()` + helper 1)
 - [ ] If you changed a runtime path, run the live e2e against OpenCode 2.4.x and paste the result
 - [ ] Update `CHANGELOG.md` for user-visible changes
 - [ ] Update `README.md` / `README.zh.md` or the relevant `docs/` page when behavior, config, tools

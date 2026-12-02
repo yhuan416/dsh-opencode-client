@@ -446,7 +446,10 @@ test('a truncated board listing is called out on the server card and page', () =
     value: {
       at: now,
       sessionLimit: 1500,
-      servers: [{ id: 'n100', label: 'n100', live: true, sessions: 1500, running: 0, background: 0, pending: 0, truncated: true }],
+      servers: [
+        { id: 'n100', label: 'n100', live: true, sessions: 1500, running: 0, background: 0, pending: 0, truncated: true },
+        { id: 'e5', label: 'e5', live: true, sessions: 120, running: 0, background: 0, pending: 0, truncated: true, limitReason: 'pages' },
+      ],
       needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0,
     },
     error: null,
@@ -457,7 +460,10 @@ test('a truncated board listing is called out on the server card and page', () =
     const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
     assert.match(flat, /1500 会话（截断）/, 'the server card marks its session count')
     assert.match(flat, /会话列表已截断/, 'the page says the listing is incomplete')
-    assert.match(flat, /每台最多 1500 个/, 'the cap comes from the payload, not a client literal')
+    assert.match(flat, /每台最多 1500 行/, 'the cap comes from the payload, not a client literal')
+    // A clamped tiny-page server binds the request cap before the row cap; the
+    // banner must print the rows actually aggregated, not the ceiling.
+    assert.match(flat, /当前显示 n100 1500 行、e5 120 行/, 'the real per-server row counts are shown')
   } finally {
     exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
   }

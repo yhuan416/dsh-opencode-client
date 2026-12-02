@@ -14,7 +14,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
-import { collectServer, collectSessionRows, SESSION_MAX_PAGES, SESSION_MAX_SESSIONS, PHANTOM_CURSOR_TTL_MS, resetPhantomCursorCapability } from '../lib/sessions.js'
+import { collectServer, collectSessionRows, serverPhantomCursor, SESSION_MAX_PAGES, SESSION_MAX_SESSIONS, PHANTOM_CURSOR_TTL_MS, resetPhantomCursorCapability } from '../lib/sessions.js'
 
 const NOW = 1_760_000_000_000
 const PAGE_LIMIT = 500
@@ -396,7 +396,7 @@ test('an empty follow-up page ends the walk without claiming truncation', async 
   }
 })
 
-test('a repeated cursor stops the walk instead of looping', async function () {
+test('a repeated cursor stops the walk and reports the listing as incomplete', async function () {
   const fake = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
     '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
@@ -404,14 +404,16 @@ test('a repeated cursor stops the walk instead of looping', async function () {
       const url = new URL(request.url, 'http://localhost')
       if (url.searchParams.get('cursor') === null) return { data: rows(0, PAGE_LIMIT), cursor: { next: 'cursor-1' } }
       // A broken server hands back the same cursor again; a naive loop would
-      // keep requesting it forever.
+      // keep requesting it forever. Stopping is right, but the cursor cannot
+      // prove the listing ended, so the view must not be reported as complete.
       return { data: rows(PAGE_LIMIT, PAGE_LIMIT), cursor: { next: 'cursor-1' } }
     },
   })
   try {
     const { value } = await collect(fake)
     assert.equal(value.projects[0].sessions.length, PAGE_LIMIT * 2)
-    assert.equal(value.truncated, false)
+    assert.equal(value.truncated, true, 'a cursor that repeats itself cannot prove the listing ended')
+    assert.equal(value.limitReason, 'loop', 'the surfaces can explain the loop instead of blaming the row cap')
     assert.equal(fake.sessionRequests(), 2, 'the repeated cursor is not followed')
   } finally {
     await fake.close()
@@ -648,6 +650,93 @@ test('a server that ignores limit does not get its cursor handed out (would skip
     assert.equal(result.nextCursor, undefined, 'the overrunning server cursor is withheld, not handed out')
     assert.equal(result.cursorUnsafe, true, 'the tool can explain why there is no cursor')
     assert.equal(result.truncated, true, 'the listing is still visibly incomplete')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('several servers with no cursor still report truncation when the merged page is cut', async function () {
+  // The P1 this pins: three servers each served one 20-row page with an empty
+  // `cursor.next`. The merge held 60 rows, printing was cut to 50, but
+  // `truncated` stayed false because only cursors/overruns were considered — the
+  // 10 tail rows vanished while the tool claimed the listing was complete.
+  const fakeA = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session': offsetSessions(20, 'ses_a_'),
+  })
+  const fakeB = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session': offsetSessions(20, 'ses_b_'),
+  })
+  const fakeC = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session': offsetSessions(20, 'ses_c_'),
+  })
+  try {
+    const servers = normalizeServers([
+      { id: 'server-a', url: fakeA.url, password: 'secret' },
+      { id: 'server-b', url: fakeB.url, password: 'secret' },
+      { id: 'server-c', url: fakeC.url, password: 'secret' },
+    ])
+    const result = await collectSessionRows(servers, undefined, undefined, undefined, 50)
+    assert.equal(result.count, 60, 'the merged page holds every server row')
+    assert.equal(result.shown, 50, 'only the requested 50 rows are printed')
+    assert.equal(result.truncated, true, 'the cut tail must be reported as incomplete, never silently dropped')
+    assert.deepEqual(result.truncatedServers, [], 'no server handed out a cursor')
+    assert.equal(result.nextCursor, undefined, 'a multi-server call has no single cursor to hand out')
+    assert.equal(result.cursorUnsafe, false)
+    assert.equal(printedIds(result).length, 50)
+  } finally {
+    await fakeA.close()
+    await fakeB.close()
+    await fakeC.close()
+  }
+})
+
+test('updating a server clears its cached phantom-cursor capability (key includes the url)', async function () {
+  // A capability learned before the operator re-points a remote must not follow
+  // the server to a new URL (or survive a rename): `/servers/remove` already
+  // forgot both caches, but `/servers/update` did not.
+  resetPhantomCursorCapability()
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': function (request) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('cursor') === null) return { data: rows(0, 474), cursor: { next: 'cursor-1' } }
+      return { data: [], cursor: { next: null } }
+    },
+  })
+  try {
+    const { createRoutes } = await import('../lib/routes.js')
+    const { createObservation } = await import('../lib/observation.js')
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const server = servers[0]
+    const first = await collectServer(server)
+    assert.equal(first.truncated, false)
+    assert.equal(serverPhantomCursor(server), true, 'the empty probe page learned the phantom cursor')
+
+    const routes = createRoutes({
+      servers: [server],
+      delegate: {},
+      observation: createObservation(),
+      board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function () { return { needsMe: [], running: [], idle: [], idleCount: 0, unknown: [] } }, serverInfo: function () { return undefined } },
+      config: { update: function () { return Promise.resolve({ ok: true }) } },
+      normalizeServers: normalizeServers,
+    })
+    const update = routes.find(function (route) { return route.path === '/api/opencode-client/servers/update' })
+    assert.ok(update, 'servers/update route is registered')
+    const response = await update.fetch({ url: '/api/opencode-client/servers/update', json: function () { return Promise.resolve({ id: 'server-a', patch: { url: 'http://server-a-new:4096/' } }) } })
+    assert.equal((await response.json()).ok, true)
+    assert.equal(serverPhantomCursor(server), false, 'the old id+url key was forgotten')
+
+    // The next poll must probe again instead of taking the cached fast path.
+    server.snapshot = undefined
+    const before = fake.sessionRequests()
+    const second = await collectServer(server)
+    assert.equal(second.truncated, false)
+    assert.equal(second.pages, 2, 'the probe is paid again after the capability was cleared')
+    assert.equal(fake.sessionRequests() - before, 2)
   } finally {
     await fake.close()
   }
