@@ -74,5 +74,9 @@
   },
   "dependencies": {
     "@opencode/client": "2.4.2"
-  }
+  },
+  "bugs": {
+    "url": "https://github.com/yhuan416/dsh-opencode-client/issues"
+  },
+  "homepage": "https://github.com/yhuan416/dsh-opencode-client#readme"
 }
