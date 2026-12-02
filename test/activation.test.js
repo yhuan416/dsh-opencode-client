@@ -242,3 +242,82 @@ test('rejects an invalid model reference instead of silently falling back', asyn
   assert.equal(subagents.started.length, 0)
   assert.match(text, /model must be providerID\/modelID/)
 })
+
+test('a model outside the allowlist is refused before any activation', async function () {
+  const servers = [{
+    id: 'n100',
+    allowedModels: [{ providerID: 'token-plan', modelID: 'flash', variant: 'high' }],
+    allowedModelsSource: 'delegate.allowedModels',
+  }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100', model: 'openai/gpt-5' }, makeExec())
+
+  assert.match(text, /^opencode_delegate: openai\/gpt-5 is not allowed on server n100 \(delegate\.allowedModels: token-plan\/flash#high\)/)
+  assert.equal(subagents.started.length, 0, 'no remote session may be created for a refused model')
+})
+
+test('an omitted model is refused when the server restricts models and has no allowed default', async function () {
+  const servers = [{
+    id: 'n100',
+    allowedModels: [{ providerID: 'token-plan', modelID: 'flash', variant: 'high' }],
+    allowedModelsSource: 'delegate.allowedModels',
+  }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100' }, makeExec())
+
+  assert.match(text, /^opencode_delegate: server n100 restricts delegation models/)
+  assert.match(text, /pass model="providerID\/modelID\[#variant\]" explicitly/)
+  assert.equal(subagents.started.length, 0)
+})
+
+test('the configured server default starts a delegation when it is on the list', async function () {
+  const servers = [{
+    id: 'n100',
+    model: { providerID: 'token-plan', modelID: 'flash', variant: 'high' },
+    allowedModels: [{ providerID: 'token-plan', modelID: 'flash', variant: 'high' }],
+    allowedModelsSource: 'servers[].allowedModels',
+  }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100' }, makeExec())
+
+  assert.match(text, /^started dsh subagent agent-1 on opencode server n100/)
+  assert.equal(subagents.started.length, 1)
+  assert.equal(subagents.started[0].opencodeSelection, undefined, 'an omitted model is left to the provider default (no selection field at all)')
+})
+
+test('an allowlisted model still reaches the activation spec unchanged', async function () {
+  const servers = [{
+    id: 'n100',
+    allowedModels: [{ providerID: 'token-plan', modelID: 'flash', variant: 'high' }],
+    allowedModelsSource: 'delegate.allowedModels',
+  }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100', model: 'token-plan/flash#high' }, makeExec())
+
+  assert.match(text, /^started dsh subagent agent-1/)
+  assert.equal(subagents.started.length, 1)
+  assert.equal(subagents.started[0].opencodeSelection.model, 'token-plan/flash#high')
+})
+
+test('a wildcard written as a value is refused instead of being sent as a variant', async function () {
+  const servers = [{ id: 'n100' }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100', model: 'xai/grok-4.7#*' }, makeExec())
+
+  assert.match(text, /^opencode_delegate: #\* is an allowlist wildcard, not a model variant/)
+  assert.equal(subagents.started.length, 0)
+})
+
+test('an omitted model refused because of the server default names that source', async function () {
+  const servers = [{
+    id: 'n100',
+    model: { providerID: 'openai', modelID: 'gpt-5' },
+    allowedModels: [{ providerID: 'token-plan', modelID: 'flash', variant: 'high' }],
+    allowedModelsSource: 'servers[].allowedModels',
+  }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100' }, makeExec())
+
+  assert.match(text, /^opencode_delegate: the server default is not allowed: openai\/gpt-5 is not allowed on server n100/)
+  assert.equal(subagents.started.length, 0)
+})

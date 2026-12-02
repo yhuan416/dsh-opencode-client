@@ -191,6 +191,7 @@ id，之后可用 `opencode_prompt(session=)` 续聊。自 1.4.1 起异步路径
 | 结构化输出用 prompt 约束，而非 `format=` | schema 跨模型可移植，结果在本地校验 |
 | 原生 subagent provider 只声明 `outputSchema` | schema 请求用「prompt 约束 + 本地校验」（`lib/structured.js`）兑现；`agentOptions`/`agentPreset`/`maxDepth` 无法兑现，仍在 start 前拒绝 |
 | 共享同一条 session-run 生命周期 | 委派工具与原生 provider 不能在时序/中止/清理上产生漂移 |
+| 模型白名单卡写入口与共享生命周期 | 远端模型状态只由 `ensureSession`（建会话）与 `prepareTurn`（切模型）写入；续聊读会话放在 `sendSessionMessage`，任何调用共享生命周期的入口都覆盖，工具层只补 `enum` 与 fork 预检；拒绝发生在任何远端写入之前 |
 | 多 server 在客户端聚合 | opencode 没有服务端联邦 |
 | 插件页以只读展示 + 打开 OpenCode 为主 | 深度编辑交互属于 OpenCode UI |
 

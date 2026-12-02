@@ -153,7 +153,17 @@ test('route returns the skills payload', async function () {
     const route = createRoutes({ servers: servers, delegate: {}, observation: observation, board: observation })
       .find(function (item) { return item.path === '/api/opencode-client/insights/skills' })
     assert.ok(route, 'skills route is registered')
-    const response = await route.fetch({ url: '/api/opencode-client/insights/skills?days=7' })
+    // The route computes its window from `Date.now()`; the fixture sessions are
+    // pinned to NOW, so the clock has to be pinned too — otherwise the suite
+    // starts failing a week after the fixture was written (it did).
+    const realNow = Date.now
+    Date.now = function () { return NOW }
+    let response
+    try {
+      response = await route.fetch({ url: '/api/opencode-client/insights/skills?days=7' })
+    } finally {
+      Date.now = realNow
+    }
     const payload = await response.json()
     assert.equal(payload.ok, true)
     assert.equal(payload.days, 7)

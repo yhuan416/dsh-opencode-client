@@ -559,9 +559,27 @@ Covered by the 1.x compatibility promise:
 
 - `opencode_*` tool names and their documented parameters / return shape.
 - The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`/
-  `autoSeenDelegations`), `permission`, `question`, `pathMap`, `routing`, and `delegate`
-  (`autoArchiveAfterHours` — a **2.3.0 addition** to the public config surface; `0` = off unless
-  explicitly set).
+  `autoSeenDelegations`/`allowedModels`), `permission`, `question`, `pathMap`, `routing`, and
+  `delegate` (`autoArchiveAfterHours` — a **2.3.0 addition** to the public config surface; `0` = off
+  unless explicitly set; `waitMs` — 2.3.1; `allowedModels` — a **2.4.0 addition**, optional and
+  absent = unrestricted).
+- **Delegation model allowlist (2.4.0, client-side)**: with `delegate.allowedModels` /
+  `servers[].allowedModels` set, `opencode_delegate` / `opencode_prompt` / `opencode_fork` refuse a
+  model ref outside the list **before** any remote write (`session.create`,
+  `POST /session/{id}/model`, the fork request). A continuation without `model=` reads the session
+  once and refuses a re-pinned session; the check fails **open** when that read fails or the session
+  reports no model, because it writes nothing. `#*` is a list marker and is refused as a value
+  (`model="p/m#*"`). A declared `servers[].allowedModels: []` opts that server out of the fleet list;
+  a list whose entries are all invalid is reported on startup and still inherits the fleet list. The
+  `model` parameter advertises an `enum` only when every server is restricted and no entry is `#*`.
+  No OpenCode version support is involved. Without the option two behaviour changes remain: `#*` is
+  refused as a value (it is a list marker, never a valid variant), and `opencode_prompt` rejects a
+  non-empty `model=` it cannot parse instead of silently sending the prompt on the session's current
+  model; everything else behaves like 2.3.x.
+  It is admission control over this plugin's writes, not an ACL: a human can still switch models in
+  OpenCode's UI, `opencode_summarize` / `opencode_command` / `opencode_init` run on the session's
+  current model, and dsh subagent rows bound to `opencode-<id>` cannot pass a model (give that server
+  a `servers[].model` default).
 - The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
   (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
   `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus

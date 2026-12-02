@@ -1,3 +1,26 @@
+## 2.4.0 (unreleased) — [delegate] 委派模型白名单
+
+- 新增 `delegate.allowedModels`（整机默认）与 `servers[].allowedModels`（per-server 覆盖，**替换**整机
+  列表；显式 `allowedModels: []` 是文档化的「该机退出整机策略」写法）：精确匹配
+  `provider/model[#variant]`；`#default` 等同不写 variant，`#*` 表示该模型全部推理档。`#*` 只是列表
+  标记——把它当 `model=` 传会被拒绝，避免把字面量 `*` 当 variant 发给远端。
+- 白名单生效时，`opencode_delegate` 必须显式给 `model=`（除非该 server 的 `servers[].model` 默认值在
+  名单内）；`opencode_prompt` 的显式切换、以及「不带 `model=` 的续聊」（读一次会话当前模型）都会校验；
+  `opencode_fork` 也不会复制钉在名单外的会话。所有拒绝都发生在**任何远端写入之前**：不建会话、不切
+  agent；报错带被拒 ref、来源（参数 / server 默认 / 会话 pin）、白名单，只差推理档时给
+  `did you mean …#high?`。续聊校验在会话读不到或不报 model 时**放行**（没有观测不等于违规，该检查也
+  不写远端）。
+- 工具 `model` 参数仅在「所有 server 都受限且无 `#*` 条目」时以 `enum` 广告允许值（有一台不受限则
+  合法集合无界；通配无法枚举；`#default` 策略上接受但不出现在 enum 里）；`opencode_models` 在该
+  server 的模型行后加一行 `restricts delegation to: …`（模型仍全部列出，`#*` 渲染为 `(any variant)`）。
+- 配置诊断：无法解析的允许条目、声明但无有效条目的列表、`servers[].model` 在名单外或写成 `#*`、以及
+  「有白名单但没配 `servers[].model`」（dsh 里绑定 provider 的子代理行无法传 model）都在启动日志里
+  告警；全无效的 per-server 列表不会被当成退出策略，仍继承整机列表。
+- 单测：新增 `test/model-policy.test.js`（匹配表 / 消息 / enum / 通配拒绝）与
+  `test/model-allowlist.test.js`（两个写入口零远端请求、enum、续聊与 fork 校验、目录标注）；
+  `test/config.test.js`、`test/activation.test.js` 与 `scripts/check.mjs` 补解析/预检断言；
+  `npm run check` 全绿。
+
 ## 2.3.2 (2026-12-02) — [repo] 反馈通道：GitHub Discussions + 一键诊断
 
 - 设置页「关于」块区分「报告 bug → GitHub Issues」与「建议 / 使用交流 → GitHub Discussions」，
