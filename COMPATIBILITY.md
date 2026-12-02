@@ -572,8 +572,10 @@ Covered by the 1.x compatibility promise:
   (`model="p/m#*"`). A declared `servers[].allowedModels: []` opts that server out of the fleet list;
   a list whose entries are all invalid is reported on startup and still inherits the fleet list. The
   `model` parameter advertises an `enum` only when every server is restricted and no entry is `#*`.
-  No OpenCode version support is involved. Without the option the only behaviour change is that `#*`
-  is refused as a value (it is a list marker, never a valid variant); everything else behaves like 2.3.x.
+  No OpenCode version support is involved. Without the option two behaviour changes remain: `#*` is
+  refused as a value (it is a list marker, never a valid variant), and `opencode_prompt` rejects a
+  non-empty `model=` it cannot parse instead of silently sending the prompt on the session's current
+  model; everything else behaves like 2.3.x.
   It is admission control over this plugin's writes, not an ACL: a human can still switch models in
   OpenCode's UI, `opencode_summarize` / `opencode_command` / `opencode_init` run on the session's
   current model, and dsh subagent rows bound to `opencode-<id>` cannot pass a model (give that server
