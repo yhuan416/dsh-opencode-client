@@ -347,6 +347,39 @@ test('v2: session.deleted forgets the row and drops the cached listing', async f
   }
 })
 
+test('v2: session.archived/session.unarchived drop the listing snapshots and the archived caches', async function () {
+  // P2-7: 2.4.2 announces archive transitions on the stream, but the consumer only
+  // knew session.deleted — an unarchive stayed invisible for up to the 10 s
+  // snapshot TTL (and the archive count / truncated-board scan for up to 300 s/60 s).
+  for (const type of ['session.archived', 'session.unarchived']) {
+    const fake = await startServer(function (request, response) {
+      if (request.url === '/api/event') {
+        openSse(response)
+        writeEvent(response, { id: 'e1', created: 1, type: type, data: { sessionID: 'ses_x' } })
+        return
+      }
+      replyJson(response, 404, {})
+    })
+    try {
+      const server = makeServer({ id: 'v2', url: fake.url, apiVersion: '2' })
+      server.snapshot = { at: Date.now(), value: { projects: [] } }
+      server.visibleSnapshot = { at: Date.now(), value: { projects: [] } }
+      server.archivedCache = { at: Date.now(), value: { supported: true, count: 3 } }
+      server.archivedScanAt = Date.now()
+      server.archivedScanIds = ['ses_old']
+      const dispose = createStream().subscribeEvents(server)
+      await waitFor(function () {
+        return server.snapshot === undefined && server.visibleSnapshot === undefined
+          && server.archivedCache === undefined && server.archivedScanAt === undefined && server.archivedScanIds === undefined
+      }, 4000)
+      assert.equal(server.snapshotEpoch, 1, type + ': the snapshot invalidator ran')
+      dispose()
+    } finally {
+      await fake.close()
+    }
+  }
+})
+
 test('v2: onEvent feeds the observation registry before the state switch', async function () {
   const { createObservation } = await import('../lib/observation.js')
   const observation = createObservation()

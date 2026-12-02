@@ -247,8 +247,11 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   插件不再反复试探，归档计数报 `supported:false`，归档状态显示 `unknown` 而不是拿「去参回退」
   的结果把归档会话误标成 active。
 - **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
-  model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
-  `cursor`/`nextCursor` 可翻过首屏 500 条快照。
+  model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话。列表走
+  **自然分页**：每次每台 server 取一页 `limit` 条（默认 50、上限 200）并返回服务端自己的
+  `nextCursor`，`cursor` 从刚打印的最后一行之后继续（`limit=50` 的第 2 页首行是第 51 行，
+  连续翻页无跳号/重复）；单机 profile 无需传 `server=`，多 server 需先 `server=<id>`（cursor
+  只对单台有效）。看板仍是独立的有界聚合（每台最多 1500 条）并在卡片/页面上单独提示截断。
 - **会话消息** — 工具 `opencode_messages`（含 text / tool /
   file part；`content[]` text/reasoning/tool part 会归一化）；tool 行带调用入参摘要与输出首行，
   `type=` 可按消息类型过滤（服务端过滤）；可用来判断某会话是否值得续用。
@@ -272,7 +275,10 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   按 cursor 最多读 3 页 ≈1500 行，触顶时给 `truncated` note）；
   `action=archive|unarchive` 通过 `PATCH /session/{id}` `{archived:true|false}` 隐藏/恢复
   （需 OpenCode ≥ 2.4；当前 SDK 已透传该字段）。**运行中的委派（`stopReason` 为空）默认拒绝
-  归档且零 PATCH**，`force=true` 才强制——避免把正在工作的会话从看板隐藏。账本显示已 settle
+  归档且零 PATCH**，`force=true` 才强制——避免把正在工作的会话从看板隐藏。进程在 settle 前
+  被杀留下的孤儿行在 24h 后按 `aborted (stale)` 载入（`settledAt=createdAt`）：实时状态可读且
+  空闲时手工归档免 `force`，实时判活读取失败时仍要求 `force=true`（不静默隐藏可能仍活跃的会话）；
+  归档/handled 行按 tombstone 单独上限 5000 保留（不随 live 2000 淘汰），恢复窗口更长。账本显示已 settle
   但远端仍在跑（续聊过：看板 observation 行，或 `session.get` 的 `time.busy > time.idle`）同样
   默认拒绝；实时状态读不到时退回只判账本（工具描述已写明）。归档/恢复成功后同时清掉两种列表
   快照，看板立即换边而不是最多等 10s。server 不支持归档过滤（2.0–2.3 或严格代理）时，list 的

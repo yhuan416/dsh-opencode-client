@@ -437,6 +437,31 @@ test('a truncated board listing is called out on the server card and page', () =
   }
 })
 
+test('a server without the archived filter is called out on the board page', () => {
+  // P2-5: the route already sent `archivedFilter:'unsupported'`, but the client
+  // never rendered it, so the default view silently mixed archived sessions in.
+  const { registered, React, exports } = loadClient()
+  const now = Date.now()
+  exports.__test.boardWatch.publish({
+    value: {
+      at: now,
+      sessionLimit: 1500,
+      servers: [{ id: 'n100', label: 'n100', live: true, sessions: 12, running: 0, background: 0, pending: 0, archivedFilter: 'unsupported' }],
+      needsMe: [], unseen: [], running: [], background: [], unknown: [], idle: [], idleCount: 0, unseenCount: 0,
+    },
+    error: null,
+    lastPollAt: now,
+  })
+  try {
+    React.reset()
+    const flat = JSON.stringify(renderTree(React, registered.main({ subject: SUBJECT })))
+    assert.match(flat, /归档过滤不受支持：n100/, 'the server is named in the page hint')
+    assert.match(flat, /默认视图可能包含已归档会话/, 'the user is told what the fallback means')
+  } finally {
+    exports.__test.boardWatch.publish({ value: null, error: null, lastPollAt: 0 })
+  }
+})
+
 test('the board dedupe key ignores server clocks but keeps content changes', () => {
   const { exports } = loadClient()
   const key = exports.__test.boardSerializationKey

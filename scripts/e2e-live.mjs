@@ -9,14 +9,18 @@
  *   OPC_LIVE_PASSWORD='<OPENCODE_SERVER_PASSWORD, v2 only>' \
  *   OPC_LIVE_DIR=/tmp \
  *   [OPC_LIVE_INTERACTIONS=1] \
+ *   [OPC_LIVE_ARCHIVE_ONLY=1] \
  *   [OPC_LIVE_URL2=http://other:4096 OPC_LIVE_PASSWORD2=...] \
  *   node scripts/e2e-live.mjs
  *
  * OPC_LIVE_DIR must exist on the remote machine. Steps: probe, read surface,
  * create session, delegate a "reply with PONG" turn (prompt + completion),
  * follow-up turn, shell, read-only workspace calls, fork/children/compact,
- * abort a long turn, and the version-specific unsupported paths. Exits non-zero
- * when a step fails.
+ * abort a long turn, a repeatable archive/unarchive round trip on a test
+ * session, and the version-specific unsupported paths. Exits non-zero when a
+ * step fails. `OPC_LIVE_ARCHIVE_ONLY=1` runs only the probe plus the archive
+ * round trip (cheap, no model turns — useful as a deploy smoke test); the test
+ * session is always left active because OpenCode 2 has no delete endpoint.
  */
 import { normalizeServers } from '../lib/config.js'
 import { ensureApiVersion, describeApiVersion, opencodeValue } from '../lib/http.js'
@@ -37,6 +41,8 @@ import { normalizeRouting } from '../lib/routing.js'
 import { createInteractions } from '../lib/interactions.js'
 import { buildPrompt } from '../lib/delegate.js'
 import { ensureSession, sendSessionMessage, trackRun } from '../lib/session-run.js'
+import { archiveFailureInfo, readSessionState, setSessionArchived } from '../lib/session-archive.js'
+import { invalidateArchiveCaches } from '../lib/snapshot.js'
 
 const url = process.env.OPC_LIVE_URL || process.env.OCV2_URL
 if (url === undefined || url === '') {
@@ -46,6 +52,8 @@ if (url === undefined || url === '') {
 const password = process.env.OPC_LIVE_PASSWORD || process.env.OCV2_PASSWORD
 const directory = process.env.OPC_LIVE_DIR || process.env.OCV2_DIR || '/tmp'
 const wantInteractions = process.env.OPC_LIVE_INTERACTIONS === '1' || process.env.OCV2_INTERACTIONS === '1'
+// Cheap deploy smoke test: probe + the archive round trip only (no model turns).
+const archiveOnly = process.env.OPC_LIVE_ARCHIVE_ONLY === '1'
 
 const results = []
 function record(name, ok, detail) {
@@ -62,6 +70,10 @@ async function step(name, fn) {
     record(name, false, String(error !== null && typeof error === 'object' && error.message !== undefined ? error.message : error))
   }
 }
+
+// In archive-only mode every other step is skipped (no model turns, no writes to
+// unrelated sessions); the probe and the archive round trip still run.
+const maybeStep = archiveOnly ? async function () {} : step
 
 const [server] = normalizeServers([{ id: 'live', url, password, directory }])
 if (server === undefined) {
@@ -128,7 +140,7 @@ await step('probe API version', async function () {
   return describeApiVersion(info)
 })
 
-await step('read surface', async function () {
+await maybeStep('read surface', async function () {
   const snapshot = await collectServer(server)
   if (snapshot.state !== 'online') throw new Error('server not online')
   const rows = await collectSessionRows([server], undefined, undefined, undefined, 5)
@@ -145,14 +157,63 @@ await step('read surface', async function () {
   return snapshot.projects.length + ' groups, ' + rows.count + ' sessions, ' + agents.count + ' agents, ' + models.count + ' providers, ' + commands.count + ' commands, ' + skills.count + ' skills, ' + mcp.count + ' mcp'
 })
 
-await step('create session + delegate', async function () {
+await maybeStep('create session + delegate', async function () {
   const outcome = await delegate(server, directory, 'Reply with exactly: E2E_PONG', undefined, { dshAgent: 'e2e' })
   sessionId = outcome.sessionId
   if (!/E2E_PONG/.test(outcome.text)) throw new Error('unexpected answer: ' + outcome.text.slice(0, 120))
   return outcome.sessionId
 })
 
-await step('async provider: schema', async function () {
+// Archive round trip on a **dedicated test session**: create → archive → gone from
+// the default listing → unarchive → restored. Repeatable on every run; the session
+// is restored active at the end (OpenCode 2 has no delete endpoint) and reported by
+// id, so no user session is ever touched.
+let archiveTestSession
+await step('archive / unarchive round trip', async function () {
+  if (version !== '2') return 'skipped: session archiving requires OpenCode >= 2.4'
+  const asIds = function (snapshot) {
+    const ids = []
+    for (const group of Array.isArray(snapshot.projects) ? snapshot.projects : []) {
+      for (const session of Array.isArray(group.sessions) ? group.sessions : []) {
+        if (typeof session.id === 'string') ids.push(session.id)
+      }
+    }
+    return ids
+  }
+  archiveTestSession = await ensureSession(server, { title: 'dsh e2e archive regression', directory })
+  let supported = true
+  try {
+    await setSessionArchived(server, archiveTestSession, true)
+  } catch (error) {
+    const failure = archiveFailureInfo(error, server)
+    // A pre-2.4 build / strict proxy has no archive endpoint (404/405/501): this
+    // step then reports a skip instead of failing a valid older server.
+    if (failure.kind === 'not-found' || failure.kind === 'unsupported') supported = false
+    else throw error
+  }
+  if (supported !== true) return 'skipped: archive endpoint unsupported on this build'
+  try {
+    const archivedState = await readSessionState(server, archiveTestSession)
+    if (archivedState.archived !== true) throw new Error('PATCH accepted but session.get does not report time.archived')
+    // The archive PATCH invalidates the cached listing, so this read is fresh.
+    const visible = await collectServer(server, { archived: false })
+    if (asIds(visible).indexOf(archiveTestSession) >= 0) throw new Error('archived session is still in the default listing')
+    const archivedListing = await collectSessionRows([server], server.id, undefined, undefined, 200, { archived: true })
+    if (archivedListing.text.indexOf(archiveTestSession) < 0) throw new Error('archived session is missing from the archived listing')
+    await setSessionArchived(server, archiveTestSession, false)
+    const restoredState = await readSessionState(server, archiveTestSession)
+    if (restoredState.archived !== false) throw new Error('unarchive accepted but session.get still reports time.archived')
+    const after = await collectServer(server, { archived: false })
+    if (asIds(after).indexOf(archiveTestSession) < 0) throw new Error('restored session did not reappear in the default listing')
+    return 'session ' + archiveTestSession + ' archived → hidden from default list → restored'
+  } finally {
+    // Always leave it active: this plugin does not delete sessions.
+    try { await setSessionArchived(server, archiveTestSession, false) } catch (error) {}
+    try { invalidateArchiveCaches(server) } catch (error) {}
+  }
+})
+
+await maybeStep('async provider: schema', async function () {
   const events = createEventStream({
     activeRuns,
     handlePermission: interactions.handlePermission,
@@ -193,7 +254,7 @@ await step('async provider: schema', async function () {
   }
 })
 
-await step('read messages / session info', async function () {
+await maybeStep('read messages / session info', async function () {
   const messages = await readMessages(server, sessionId, 10)
   if (messages.length === 0) throw new Error('no messages')
   const info = await collectSessionInfo(server, sessionId)
@@ -203,20 +264,20 @@ await step('read messages / session info', async function () {
   return messages.length + ' messages, outcome=' + info.session.outcome + ', todos=' + info.todos.length
 })
 
-await step('follow-up prompt (blocking)', async function () {
+await maybeStep('follow-up prompt (blocking)', async function () {
   const body = await buildPrompt(server, 'Say exactly: FOLLOWUP')
   const sent = await sendSessionMessage(server, sessionId, body, { wait: true })
   if (!/FOLLOWUP/.test(sent.text)) throw new Error('unexpected answer: ' + sent.text.slice(0, 120))
   return 'session ' + sessionId
 })
 
-await step('shell', async function () {
+await maybeStep('shell', async function () {
   const shell = await runShell(server, sessionId, 'echo e2e-shell-ok; pwd')
   if (!/e2e-shell-ok/.test(shell.text)) throw new Error('unexpected shell output: ' + shell.text.slice(0, 120))
   return shell.text.split('\n')[0]
 })
 
-await step('workspace read-only', async function () {
+await maybeStep('workspace read-only', async function () {
   const status = await gitStatus(server, directory)
   const diff = await gitDiff(server, directory, 'git', false)
   await findFiles(server, directory, '*.md', 5)
@@ -233,7 +294,7 @@ await step('workspace read-only', async function () {
   return status.files.length + ' changed, ' + diff.files.length + ' diff files, text search: ' + textSearch
 })
 
-await step('fork / children / compact', async function () {
+await maybeStep('fork / children / compact', async function () {
   const forked = await forkSession(server, sessionId)
   if (typeof forked.id !== 'string') throw new Error('fork returned no id')
   await sessionChildren(server, sessionId)
@@ -250,7 +311,7 @@ await step('fork / children / compact', async function () {
   return 'forked ' + forked.id
 })
 
-await step('abort long turn', async function () {
+await maybeStep('abort long turn', async function () {
   const body = await buildPrompt(server, 'Run the shell command "sleep 90" and then reply done.')
   const pending = sendSessionMessage(server, sessionId, body, { wait: true }).then(function () { return 'finished' }, function (error) { return 'error:' + error.message })
   await new Promise(function (resolve) { setTimeout(resolve, 4000) })
@@ -262,7 +323,7 @@ await step('abort long turn', async function () {
 })
 
 if (secondServer !== undefined) {
-  await step('routed provider alternates servers', async function () {
+  await maybeStep('routed provider alternates servers', async function () {
     const routed = createRoutedProvider([server, secondServer], {
       pathMap: [],
       watchInteractions: interactions.watchInteractions,
@@ -288,7 +349,7 @@ if (secondServer !== undefined) {
   })
 }
 
-await step('version-specific unsupported paths', async function () {
+await maybeStep('version-specific unsupported paths', async function () {
   const share = await shareSession(server, sessionId, 'share')
   if (version === '2' && share.ok !== false) throw new Error('share should be unsupported on v2')
   if (version === '1' && share.ok !== true) throw new Error('share should work on v1: ' + String(share.error))
@@ -296,13 +357,13 @@ await step('version-specific unsupported paths', async function () {
 })
 
 if (wantInteractions) {
-  await step('permission bridge', async function () {
+  await maybeStep('permission bridge', async function () {
     const before = approvals.length
     await delegate(server, directory, 'Read the file ' + directory + '/dsh-e2e.env with the read tool, then reply exactly: PERMISSION_OK', undefined, { dshAgent: 'e2e' })
     if (approvals.length === before) throw new Error('no approval request bridged')
     return approvals.length + ' approval(s)'
   })
-  await step('form/question bridge', async function () {
+  await maybeStep('form/question bridge', async function () {
     const before = questions.length
     await delegate(server, directory, 'Use the question tool to ask me one question: "Pick one" with options A and B. Then stop.', undefined, { dshAgent: 'e2e' })
     if (questions.length === before) throw new Error('no form bridged')

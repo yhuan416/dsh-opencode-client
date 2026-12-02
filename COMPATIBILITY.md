@@ -11,8 +11,16 @@ message bodies), `action=archive|unarchive` hides/restores one through `PATCH /s
 This is the only new remote write: it is reversible, changes no message/history, and **deleting a
 session is out of scope**. Eligibility is not guessed: it comes from a new minimal durable
 delegation registry persisted through the host's `ctx.storageDomain` (fields: serverId, sessionId,
-createdAt, stopReason, settledAt, archivedAt — no prompts, message bodies or credentials; bounded at 2000 rows
-with oldest-first eviction; fail-open on storage errors). A session the user created by hand is
+createdAt, stopReason, settledAt, archivedAt — no prompts, message bodies or credentials; bounded at
+2000 **live** rows with oldest-first eviction, while archived/handled rows (tombstones, the only
+evidence that lets `unarchive` accept a session again) keep their own bound of 5000 and are evicted
+oldest-first only beyond it; fail-open on storage errors). A row stored with `stopReason:null` whose
+`createdAt` is older than 24 h was written by a process that died before settling: it is loaded as
+`aborted (stale)` (settled at its creation time, flagged `stale`), so it converges instead of
+reading `running` forever — the sweep only touches completed rows, and a manual archive no longer
+needs `force=true` for it when the live state is readable and idle. Because a stale row is exactly
+where the ledger cannot vouch for "not running", a failed liveness read refuses the archive and
+requires the explicit `force=true` (a possibly-active session is never hidden silently). A session the user created by hand is
 refused with the reason and **no request is sent**. A profile that does not mount `storage-domain`
 keeps the registry in memory and the list states that mode (sessions delegated before a restart are
 unknown rather than assumed delegated); `ctx.storageDomain` is assumed to have a **single writer per
@@ -43,9 +51,12 @@ delegation whose `stopReason` is empty (the run is still in progress) and requir
 also refused by default when the live state says the remote is still busy (a fresh board
 observation row, else one `session.get` read where `time.busy > time.idle`); if no live state can
 be read (older server or a transient transport error) the ledger `stopReason` alone decides, as
-documented in the tool description. A confirmed archive/unarchive calls `invalidateSnapshot`, so
-both the default-visible and include-archived listings are dropped and the board reflects the move
-immediately instead of serving up to 10 s of stale membership. `session.get` 404 after the PATCH
+documented in the tool description. A confirmed archive/unarchive calls `invalidateSnapshot` and
+`invalidateArchiveCaches`, so both the default-visible and include-archived listings are dropped
+(plus the 300 s archive count and the 60 s truncated-board correction scan) and the board reflects
+the move immediately instead of serving up to 10 s / 300 s of stale membership. OpenCode 2.4.2's
+`session.archived`/`session.unarchived` stream events are recognised the same way, so a move made
+by another client flips this board immediately too. `session.get` 404 after the PATCH
 only writes `archiveHandledAt` (never `archivedAt`), and an unconfirmed read writes no permanent
 marker (retry bookkeeping for the sweep's `markArchiveFailure` policy, host log line).
 **Scope D — opt-in automatic archiving**: `delegate.autoArchiveAfterHours` (number, **default `0` =
@@ -66,7 +77,10 @@ written after a `session.get` confirms `time.archived`. It is **reversible** (sa
 `PATCH /session/{id} {archived:true}` as the tool; nothing is deleted and no message/history is
 modified), capped at 50 attempts per pass, pauses a whole server for a 1h cooldown on server-wide
 failures (missing archive endpoint 401/403/405/501, PATCH 404 while the session exists, PATCH accepted
-but not confirmed) instead of poisoning rows, retries row-level 5xx/network failures with exponential
+but not confirmed) instead of poisoning rows; **every definitive probe answer** (401/403 wrong
+password, a real v1 build, an HTML/SPA page, a non-JSON body, a missing password) arrives as
+status-less `opencode.v1_unsupported` and pauses the server the same way instead of charging every
+row, retries row-level 5xx/network failures with exponential
 backoff (1h→24h), and is paused when the profile has no durable registry (`storage-domain`
 missing/opened in memory) because pre-restart delegations cannot be identified. Last-pass status is
 exposed on `/board` (`autoArchive`, always present with `enabled:false` when off) and logged; no new
@@ -78,9 +92,15 @@ version** (the durable registry does not exist in ≤ 2.2.1, so older sessions a
 — nothing is guessed).
 
 **Scope D upgrade/rollback notes**: the new registry fields (`archiveHandledAt`,
-`activityDeferredAt`, `lastArchiveAttemptAt`, `archiveFailures`, `lastArchiveError`) are *additive and optional*, so a
+`activityDeferredAt`, `lastArchiveAttemptAt`, `archiveFailures`, `lastArchiveError`, and the
+audit-fix additions `stale`) are *additive and optional*, so a
 domain written by this build stays readable by the scope-B/C build (zod strips unknown fields) and the
-domain version stays `1` — bumping it would make a rollback fall back to a memory registry. One
+domain version stays `1` — bumping it would make a rollback fall back to a memory registry. The
+per-record write model is "newest writer wins": if a rolled-back build rewrites a row it drops the
+newer fields it does not know (retry bookkeeping / the `stale` flag), but the orphan correction is
+already durable in `stopReason: 'aborted'` + `settledAt`, so the old build reads that row as
+`aborted` (just without the `(stale)` suffix) — never as `running` again. Only a rollback that
+overwrites the row while it is still `stopReason:null` would lose the classification. One
 one-time migration limit: a session the user manually unarchived *before* upgrading has
 `archivedAt: null` and no `archiveHandledAt`, so the sweep cannot tell it apart from a never-archived
 session and may auto-archive it once after the upgrade; the user can unarchive it again, after which
@@ -394,10 +414,20 @@ prefers a known-good client over chasing weekly releases.
   `cursor.next` pages per server (~1500 sessions, `SESSION_MAX_SESSIONS`); a server above the cap is
   reported as `truncated` on `/board`, on its board card and in the `opencode_board` sessions line
   instead of silently losing sessions, and a below-full-page server still costs one listing request.
-  `opencode_sessions` (and the archive tool's state joins) page per call with `cursor`/`nextCursor`;
-  the archive state join walks up to three pages per partition and says `truncated` when the cap is
-  hit. `/list` keeps its 1.x response shape (`servers[].projects[]`) but its default view is now the
-  `archived:false` one (plus an additive `servers[].archivedFilter`); older sessions stay reachable
+  `opencode_sessions` is **natural paging**, not the board aggregation: each call serves one server
+  page of `limit` rows (default 50, cap 200) and hands back that server's own `cursor.next`, so
+  `cursor`/`nextCursor` continues right after the last printed row (row 51 of a `limit=50` call, not
+  row 1500) with no gap or duplicate. Requests pin `order=desc` (newest-first) so the cursor anchor is
+  well defined; `truncated` means "a next page exists"; a cursor addresses one
+  server, so with several configured a `server=` must be passed (a single-server profile needs none);
+  the text says so instead of inventing a cursor. If a server/proxy ignores `limit` and returns more
+  rows than requested, the server cursor would start after the unprinted tail, so it is **withheld**
+  (`cursorUnsafe`) and the tool explains how to narrow/raise the limit — paging never skips rows. The board keeps its separate bounded aggregation
+  (~1500 sessions per server, `SESSION_MAX_SESSIONS`) with its own truncation notice, and the
+  archive tool's state join walks up to three pages per partition and says `truncated` when that cap
+  is hit. `/list` keeps
+  its 1.x response shape (`servers[].projects[]`) but its default view is now the `archived:false`
+  one (plus an additive `servers[].archivedFilter`); older sessions stay reachable
   through `opencode_search`/`sessionChildren`, which still return archived sessions (see the archive
   note above).
 - Limitations that stay explicit (never silent): `opencode_share` and `opencode_tools` have no

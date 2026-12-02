@@ -12,6 +12,11 @@
 合入前的全量终审又修了两处阻塞：`archived=false` 不再钉在共享 `collectServer`（默认恢复 2.2.1
 「含归档」语义，只有默认可见列表显式传参，并对老服务端/严格代理做一次去参重试 + 能力缓存），
 以及手工 `opencode_session_archive` 归档运行中委派会被拒绝（需显式 `force=true`）。
+独立红队审计（2.3.0 集成分支，无阻塞）的 9 条 P2 也在发版前修掉：自动归档对「启动探测就
+401」的 server 冷却失效、`opencode_sessions` 默认视图静默截断且永不给 cursor、崩溃后
+`stopReason:null` 孤儿行永不收敛、账本按容量淘汰会删掉已归档行、Web 看板不渲染
+`archivedFilter:'unsupported'`、`delegation-registry.close()` 并发不完整、归档后归档分区缓存
+未清且 SSE 不识别 `session.archived/unarchived`、裸 404/非 JSON 401 分类退化、文档/测试漂移。
 
 ### Added
 
@@ -137,9 +142,15 @@
   保持原状）、list 分区按 cursor 跟页与触顶 truncation note。
 - `test/provider.test.js` 增 3 项：start 成功后登记、duplicate-guard 拒绝仍保留已创建会话
   （stopReason=error）、从未建会话则零登记。
-- `test/paging.test.js` 改为 2 项：默认（历史聚合）请求必须**省略** `archived`（2.2.1
-  语义），默认可见列表（`{archived:false}`）首屏与每个 cursor 后续页都必须带
-  `archived=false`——两条口径分开钉死，防止任一侧悄悄漂移。
+- `test/paging.test.js` 共 13 项（2.3.0 原 9 项 + 审计补 4 项自然分页）：500+100 两页聚合
+  （顺序/去重/2 次请求）、4 页→前 3 页 + `truncated` + prune floor、短首屏仅 1 次请求、空页结束、
+  重复 cursor 防环、跨页重复会话只算一次、中途页失败 reject 且不缓存，以及默认（历史聚合）请求
+  必须**省略** `archived`（2.2.1 语义）与默认可见列表（`{archived:false}`）首屏/每个 cursor
+  后续页都必须带 `archived=false` 两条口径分开钉死；审计补的 3 项用**遵守 `limit` 的 offset
+  fake** 钉住列表工具的自然分页：`limit=50` 打印 50 行且 cursor 续翻从第 51 行开始（连续三页
+  无跳号/重复）、单机 profile 不带 `server=` 也能续翻、多 server 不带 `server=` 时拒绝给 cursor
+  并提示先 `server=`、服务端无视 `limit`（返回 200 行）时不交出 cursor（`cursorUnsafe`，避免跳过
+  未打印行）。
 - 新增 `test/auto-archive.test.js`（31 项）：`0` 完全惰性（无定时器、零请求）；`72` 只归档
   完成 ≥72h 的 completed（边界含等号），`error/aborted/max-tokens/新完成/已归档/无 settledAt`
   全部跳过；内存账本与 `isDurable` 默认判据都暂停 sweep（且每生命周期只 warn 一次）；重复
@@ -183,6 +194,23 @@
   observation 行零请求判活、实时状态不可读时保持账本回退、归档/恢复推进 epoch 并清两槽、归档
   分区扫描 abort 后停止翻页/已 abort 零请求）；`test/board.test.js` +1（截断归档校正扫描失败后
   回滚节流、下一轮立即重试并清掉幽灵行）。全量 `npm run check`：**583 项测试全绿**。
+- P2 审计修复新增 21 项：`test/auto-archive.test.js` +3（启动探测 401 → 暂停整台 server 且
+  不占健康 server 名额、行级失败计数为 0；html-response / non-json / version-1 三种探测定论
+  都暂停 server；`stale/aborted` 孤儿行 sweep 零请求跳过）；`test/paging.test.js` +3（遵守
+  `limit` 的 offset fake：`limit=50` → cursor 续翻第 51 行且三页无跳号/重复、单机无 `server=`
+  也给 cursor、多 server 不给 cursor 并提示先 `server=`、服务端无视 `limit` 时收回 cursor）；
+  `test/tool-contract.test.js` +3（自然分页 cursor 文案、多 server 提示、`cursorUnsafe` 提示）；`test/delegation-registry.test.js`
+  +3（孤儿行载入为 `stale+aborted` 并回写、tombstone 单独容量上限且 live 淘汰不删归档行、
+  并发 `close()` 共享 promise 且 drain 期间不误报 `storage-domain`）；`test/session-archive.test.js`
+  +4（孤儿行列表 `aborted (stale)` + 可读实时状态时免 force、实时判活读失败要求 force、
+  裸 404/非 JSON 401/v1_unsupported 分类 + 反例、归档成功清 `archivedCache`/`archivedScanAt/Ids`）；
+  `test/board.test.js` +1（归档后**下一次 board 刷新真的换边**、unarchive 后换回）；
+  `test/sse.test.js` +1（`session.archived`/`session.unarchived` 清两槽 + 归档缓存）；
+  `test/client-render.test.js` +1（看板渲染 `archivedFilter:'unsupported'` 提示）；
+  `test/events.test.js` +1（归档事件 canonical 映射）。同时把 delegation-registry 的落盘断言
+  从固定 sleep 改成轮询（全量串行下的时序抖动）。全量 `npm run check` 实际汇总：
+  **604 项测试全绿**（`test()` 603 个 + `test/helpers/tool-harness.js` 由 `node --test`
+  文件级计入 1；基线 583 = 582 + 1）。
 
 ### Fixed
 
@@ -228,6 +256,65 @@
 - **归档/取消归档成功后未失效列表快照（`lib/session-archive.js`）**：PATCH 成功后
   `invalidateSnapshot` 同时清 `snapshot`/`visibleSnapshot` 两槽并推进 `snapshotEpoch`，看板与
   `/list` 立即换边，不再最多陈旧 10s；自动 sweep 走同一 `setSessionArchived`，同样受益。
+
+- **P2 审计修复（9 条，见 TODO §8）**：
+  - **自动归档对「启动探测 401/403」的 server 冷却失效（P2-1）**：`lib/http.js` 把探测到的
+    401/403 直接记成 v1 定论，`requireV2` 抛无 HTTP status 的 `opencode.v1_unsupported`，
+    `archiveFailureInfo` 只认 status/`_tag` → 归 `unknown`，于是配错密码的 server 每条行都记一次
+    私有失败（per-row 退避）而不是暂停整台 server，坏 server 可吃掉整轮 50 条配额。
+    `archiveFailureInfo(error, server)` 现兜底识别 `opencode.v1_unsupported` 的
+    `reason`/`versionProbe.reason`：`unauthorized`/`forbidden` → `auth`（与 401/403 同分支暂停），
+    其余探测定论（真实 v1、HTML/SPA、non-JSON、缺密码）→ `unsupported`（同样暂停，
+    `error.reason` 缺失时回退 `server.versionProbe.reason`）；行级退避计数保持 0。fake 用例覆盖
+    探测 401 与 html-response / non-json / version-1 三种探测定论。
+  - **`opencode_sessions` 默认视图静默截断且永不给 cursor（P2-2）**：非分页路径丢弃
+    `truncated/pages` 且 `nextCursor` 恒 undefined，文本无任何截断提示，而 README/COMPATIBILITY
+    承诺可 cursor 翻页。审查轮次 1 曾把**看板聚合 cursor**（第 1500 行）当列表续翻 cursor，模型
+    按提示会跳过第 51–1499 行；现按方案 A 把两种视图分开：`opencode_sessions` 回归**自然分页**
+    ——每次向每台 server 取一页 `limit` 条（默认 50、上限 200），返回服务端自己的 `nextCursor`
+    （`limit=50` 的第 2 页从第 51 行继续，连续翻页无跳号/重复），`truncated` 只表示「还有下一页」；
+    多 server 未带 `server=` 时不给 cursor 并明确提示（单机 profile 无需 `server=`）。看板仍保留
+    独立的 1500 聚合上限与自己的截断提示（`/board`、`opencode_board`、看板卡片），两者口径互不
+    混用；`collectSessionRows` 不再透出 `pages`。列表请求固定 `order=desc`（与看板一致，
+    newest-first 保证 cursor 锚点确定）；并加防御：服务端若无视 `limit` 返回更多行，服务端
+    cursor 会指向未打印的尾部，此时**不交出 cursor**（`cursorUnsafe`）并提示提高 `limit`/收窄
+    过滤。`collectServer` 的快照也不再对外暴露聚合 `nextCursor`（看板/`/list` 聚合自用，
+    列表工具不再读取）。
+  - **崩溃后 `stopReason:null` 孤儿行永不收敛（P2-3）**：`recordStart` 是该字段唯一写者，
+    进程在 settle 前被杀 → 行永远 running，sweep 只认 completed 永不处理，手工归档必须
+    `force=true`。`attachStorage` 载入时把「`stopReason:null` 且 `createdAt` 早于
+    `staleAfterMs`（默认 24h）」的行标 `stale:true`、`stopReason:'aborted'`、
+    `settledAt=createdAt` 并回写（additive 可选字段），列表显示 `aborted (stale)`；孤儿行
+    不再是「运行中」，实时状态可读且空闲时手工归档不再需要 force，sweep 按 aborted 跳过。
+    由于 stale 行正是账本无法担保「没在跑」的一类，实时判活**读取失败**时仍要求显式
+    `force=true`（不静默隐藏可能仍活跃的会话；`liveSessionBusy` 新增 `unreadable` 区分
+    「读失败」与「读成功但服务端无 time.busy」）。
+  - **账本容量淘汰会删掉已归档行（P2-4）**：按 `createdAt` 淘汰不豁免 `archivedAt`/
+    `archiveHandledAt`，2000 行 ≈ 21 天时自动归档（72h）后的行只剩约 18 天可恢复。现 live 行
+    上限仍 2000，**归档/handled 行（tombstone）单独计入 `DEFAULT_TOMBSTONE_MAX` 5000**，超出才
+    淘汰最旧 tombstone；live 淘汰永不触碰 tombstone（归档时也执行一次 trim 让 tombstone 上限
+    即时生效）。
+  - **Web 看板不渲染 `archivedFilter:'unsupported'`（P2-5）**：路由早已输出该字段，
+    `lib/client.js` 没有提示。看板在与「会话列表已截断」同位置新增一条告警，点名哪些 server
+    的服务端/代理拒绝 `archived` 参数、默认视图可能包含归档会话。
+  - **`delegation-registry.close()` 幂等不完整（P2-6）**：二次 close 直接 `resolve()`，不等
+    在途 close；且为了标记「正在关闭」临时把 `phase` 设成 `'domain'`，`describeStorage()`
+    会瞬时误报 `storage-domain`。现在缓存共享 `closePromise`（二次调用返回同一 promise 并等待
+    关闭完成）、新增独立 `draining` 标志（drain 期间如实报 `memory`）。
+  - **归档后归档分区缓存未清 + SSE 不识别归档事件（P2-7）**：除 visible/all 快照外，
+    `server.archivedCache`（归档计数，TTL 300s）与 `server.archivedScanAt/Ids`（截断看板校正
+    扫描，60s）在归档/恢复成功后没有清，看板/看板计数最多陈旧 5 分钟；`lib/events.js` 也不识别
+    2.4.2 的 `session.archived`/`session.unarchived`，unarchive 后最多等 10s。新增
+    `invalidateArchiveCaches(server)` 在 `setSessionArchived` 与 SSE 事件处理处清理，并把两种
+    事件映射成 canonical kind。
+  - **裸 404 / 非 JSON 401 分类退化（P2-8）**：`statusOf` 在既无 `status`/`cause.status` 也
+    无 `_tag` 时解析 message 里的 `UnexpectedStatus: <4xx|5xx>` / `HTTP|status <4xx|5xx>`
+    兜底分类；正常 `_tag` 映射优先级不变。
+  - **文档/测试漂移（P2-9）**：CHANGELOG 的 `test/paging.test.js` 项数 2 → 9（实际 9 项）；
+    README「first 500-row snapshot」→ 1500 与 continuation cursor 说明；COMPATIBILITY 补
+    回滚后旧构建写该行会丢新字段（newest writer wins）；`scripts/e2e-live.mjs` 新增可重复的
+    归档回归步骤（创建/复用测试会话 → archive → 默认列表消失 → unarchive → 恢复 → 清理并恢复
+    active，不碰用户会话）。
 
 ## 2.2.1 (2026-12-02) — [fix] `Session.view` 自动已读收尾
 

@@ -15,7 +15,7 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { createDelegationRegistry } from '../lib/delegation-registry.js'
-import { collectArchivedSessionIds, collectSessionArchiveStates, LIST_MAX_PAGES } from '../lib/session-archive.js'
+import { archiveFailureInfo, collectArchivedSessionIds, collectSessionArchiveStates, LIST_MAX_PAGES, setSessionArchived } from '../lib/session-archive.js'
 import { makeToolHarness } from './helpers/tool-harness.js'
 
 function startServer(handler) {
@@ -75,6 +75,41 @@ function makeRegistry(options) {
 
 function archiveTool(servers, registry) {
   return makeToolHarness(servers, { delegationRegistry: registry }).tool('opencode_session_archive')
+}
+
+/** Minimal storage-domain vocabulary so the registry can load a fake medium offline. */
+function fakeStorageModules() {
+  const unit = { min: function () { return unit }, nullable: function () { return unit }, optional: function () { return unit } }
+  return {
+    defineDomain: function (spec) { return spec },
+    domainTable: function (valueSchema) { return { valueSchema: valueSchema } },
+    z: { object: function () { return {} }, string: function () { return unit }, number: function () { return unit }, boolean: function () { return unit } },
+  }
+}
+
+/**
+ * A registry loaded from a fake medium, so the orphan-row path (a row stored
+ * with `stopReason:null` by a process that died before settling) is exercised
+ * end to end instead of through a hand-written row object.
+ */
+async function loadedRegistry(entries, options) {
+  const opts = options === undefined || options === null ? {} : options
+  const registry = createDelegationRegistry({
+    now: typeof opts.now === 'function' ? opts.now : function () { return Date.now() },
+    loadStorageModules: async function () { return fakeStorageModules() },
+  })
+  const fakeDomain = {
+    table: function () {
+      return {
+        entries: function () { return entries[Symbol.iterator]() },
+        put: function () { return Promise.resolve() },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () { return Promise.resolve() },
+  }
+  await registry.attachStorage({ open: function () { return Promise.resolve(fakeDomain) } })
+  return registry
 }
 
 test('archive sends PATCH /session/{id} {archived:true}, verifies session.get and records archivedAt in the registry', async function () {
@@ -709,6 +744,138 @@ test('the truncated-listing archived scan stops paging when the caller aborts', 
     pre.abort()
     await assert.rejects(collectArchivedSessionIds(server, { signal: pre.signal }))
     assert.equal(fake.requests.length, before, 'no request after the caller already went away')
+  } finally {
+    await fake.close()
+  }
+})
+
+const ORPHAN_HOUR = 60 * 60 * 1000
+
+test('an orphan row (process died before settling) is listed as aborted (stale) and archived without force', async function () {
+  // P2-3: `recordStart` is the only writer of `stopReason`, so a stored row with
+  // `stopReason:null` means the process died mid-run. It used to read "running"
+  // forever: the sweep only touches completed rows and a manual archive was
+  // refused unless `force=true`.
+  resetOcClients()
+  const now = Date.now()
+  const registry = await loadedRegistry([
+    ['k1', { serverId: 'v2', sessionId: 'ses_orphan', createdAt: now - 25 * ORPHAN_HOUR, stopReason: null, settledAt: null, archivedAt: null }],
+  ], { now: function () { return now } })
+  let archived = false
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      if (request.url.indexOf('archived=true') >= 0) return reply(response, 200, { data: [], cursor: {} })
+      return reply(response, 200, { data: [sessionBody('ses_orphan', 'orphaned delegation')], cursor: {} })
+    }
+    if (request.method === 'PATCH' && request.url === '/api/session/ses_orphan') {
+      archived = true
+      return reply(response, 204)
+    }
+    if (request.method === 'GET' && request.url === '/api/session/ses_orphan') {
+      return reply(response, 200, { data: sessionBody('ses_orphan', 'orphaned delegation', { archived: archived ? 4242 : undefined }) })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const tool = archiveTool([makeServer(fake.url)], registry)
+    const listed = await tool.execute({ server: 'v2', action: 'list' })
+    assert.match(listed, /- ses_orphan · "orphaned delegation" · .* · aborted \(stale\) · active/)
+
+    // No `force`: the ledger no longer claims the delegation is running.
+    const text = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_orphan' })
+    assert.match(text, /^archived ses_orphan on v2 \(PATCH accepted; session\.get confirms time\.archived\)/)
+    assert.doesNotMatch(text, /still running/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1)
+    assert.equal(registry.get('v2', 'ses_orphan').archivedAt, 4242)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a stale orphan whose live state cannot be read needs force=true (never hides a possibly-active session)', async function () {
+  // A stale row's ledger says "aborted", but that is history: the remote session
+  // could have been continued since. If the liveness read fails we cannot prove it
+  // is idle, so the archive is refused unless the caller explicitly forces it.
+  resetOcClients()
+  const now = Date.now()
+  const registry = await loadedRegistry([
+    ['k1', { serverId: 'v2', sessionId: 'ses_orphan_live', createdAt: now - 25 * ORPHAN_HOUR, stopReason: null, settledAt: null, archivedAt: null }],
+  ], { now: function () { return now } })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH') return reply(response, 204)
+    return reply(response, 500, { error: 'liveness read failed' })
+  })
+  try {
+    const tool = archiveTool([makeServer(fake.url)], registry)
+    const refused = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_orphan_live' })
+    assert.match(refused, /is a stale orphan \(its owning process died before settling\) and its live state could not be read/)
+    assert.match(refused, /pass force=true to archive anyway/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 0, 'no PATCH before the live state is known')
+    const forced = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_orphan_live', force: true })
+    assert.match(forced, /PATCH accepted; state not verified/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1, 'force=true is the explicit override')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a malformed failure with no status/_tag recovers its HTTP class from the message (P2-8)', function () {
+  // A bare 404 / non-JSON 401 can reach the archive tool without `status` or a
+  // declared `_tag`: e.g. an error rebuilt by a wrapper, or an SDK bare-status
+  // message. The message is the only remaining evidence.
+  assert.equal(archiveFailureInfo(new Error('opencode: v2 request failed: UnexpectedStatus: 404')).kind, 'not-found')
+  assert.equal(archiveFailureInfo(new Error('opencode: live request failed: UnexpectedStatus: 404')).status, 404)
+  assert.equal(archiveFailureInfo(new Error('opencode: v2 request failed: HTTP 401 Unauthorized')).kind, 'auth')
+  assert.equal(archiveFailureInfo(new Error('HTTP 403 from the proxy in front of v2')).kind, 'auth')
+  assert.equal(archiveFailureInfo(new Error('UnexpectedStatus: 501')).kind, 'unsupported')
+  assert.equal(archiveFailureInfo(new Error('boom')).kind, 'unknown', 'an unrelated message is still unknown')
+  // The fallback is deliberately narrow: prose/wrapper text that merely mentions
+  // a status number must NOT pause a whole server in the sweep.
+  assert.equal(archiveFailureInfo(new Error('wrapper: batch finished; the report lists status 500 for 3 rows')).kind, 'unknown')
+  assert.equal(archiveFailureInfo(new Error('status 401 rows were skipped by the caller')).kind, 'unknown')
+  assert.equal(archiveFailureInfo(new Error('UnexpectedStatus detail: 404 without colon form')).kind, 'unknown')
+  // The normal declared-error path is unchanged and always wins.
+  assert.equal(archiveFailureInfo({ _tag: 'SessionNotFoundError', message: 'HTTP 500 in prose' }).kind, 'not-found')
+  assert.equal(archiveFailureInfo({ _tag: 'UnauthorizedError' }).kind, 'auth')
+  // The startup probe short circuit: `v1_unsupported` has no status; its reason
+  // (or the server's cached probe) identifies a credential failure.
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported', reason: 'unauthorized' }).kind, 'auth')
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported', reason: 'forbidden' }).status, 403)
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }, { versionProbe: { reason: 'unauthorized' } }).kind, 'auth')
+  // `error.reason` missing → fall back to the server's cached probe reason.
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }, { versionProbe: { reason: 'forbidden' } }).kind, 'auth')
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }, { versionProbe: { reason: 'forbidden' } }).status, 403)
+  // Neither reason nor probe cache: still a server-wide "unsupported", never a
+  // per-row unknown (the server is definitively not a usable v2 target).
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }).kind, 'unsupported')
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported', reason: 'version-1' }).kind, 'unsupported')
+})
+
+test('a successful archive/unarchive clears the archived-partition caches too (P2-7)', async function () {
+  resetOcClients()
+  const server = makeServer('http://127.0.0.1:1')
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH') return reply(response, 204)
+    return reply(response, 404, {})
+  })
+  server.url = fake.url
+  server.snapshot = { at: 1, value: { projects: [] } }
+  server.visibleSnapshot = { at: 1, value: { projects: [] } }
+  server.archivedCache = { at: 1, value: { supported: true, count: 3 } }
+  server.archivedScanAt = Date.now()
+  server.archivedScanIds = ['ses_old']
+  const epoch = server.snapshotEpoch === undefined ? 0 : server.snapshotEpoch
+  try {
+    await setSessionArchived(server, 'ses_arch', true)
+    assert.equal(server.snapshot, undefined, 'the include-archived listing is dropped')
+    assert.equal(server.visibleSnapshot, undefined, 'the default-visible listing is dropped')
+    assert.equal(server.snapshotEpoch, epoch + 1)
+    assert.equal(server.archivedCache, undefined, 'the 300 s archive count cannot keep lying after an archive')
+    assert.equal(server.archivedScanAt, undefined, 'the 60 s truncated-board correction scan is re-armed')
+    assert.equal(server.archivedScanIds, undefined)
   } finally {
     await fake.close()
   }

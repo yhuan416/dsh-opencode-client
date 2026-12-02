@@ -45,7 +45,7 @@ function makeHarness(options) {
       serverInfo: typeof opts.serverInfo === 'function' ? opts.serverInfo : undefined,
     },
     collectStats: spy('collectStats', { supported: true, sessions: 0, steps: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 }, cost: 0, tools: { succeeded: 0, calls: 0 }, models: [] }),
-    collectSessionRows: spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
+    collectSessionRows: typeof opts.collectSessionRows === 'function' ? opts.collectSessionRows : spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
     readMessages: spy('readMessages', []),
     collectAgents: spy('collectAgents'),
     collectSessionInfo: spy('collectSessionInfo', { session: {}, todos: [], diffs: [] }),
@@ -393,4 +393,63 @@ test('opencode_board flags a server whose archived filter fell back to the 2.2.1
   })
   const text = await definitionOf(harness, 'opencode_board').execute({})
   assert.match(text, /^sessions: n100 12 \(archived filter unsupported, archived sessions included\)$/m)
+})
+
+test('opencode_sessions hands out a natural-paging cursor that continues after the printed rows', async function () {
+  // P2-2 blocker: the tool used to print the board aggregation cursor (row
+  // ~1500) while showing `limit` rows, so "page on" skipped rows. Now the cursor
+  // is the server's own next-page cursor and the note says where it continues.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 50,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100'],
+        nextCursor: 'offset-50',
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({ server: 'n100' })
+  assert.match(text, /note: more sessions exist on n100; the next cursor continues after the last row shown/)
+  assert.match(text, /\(next cursor: offset-50\)/, 'the cursor is printed for the next call')
+  assert.doesNotMatch(text, /truncated at 1500/, 'the model-facing list is not the board aggregation cap')
+})
+
+test('opencode_sessions with several servers says to pass server= instead of inventing a cursor', async function () {
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 100,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100', 'e5'],
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({})
+  assert.match(text, /note: more sessions exist on n100, e5; a cursor addresses one server — pass server=<id> to page it, or narrow with query=\/directory=/)
+  assert.doesNotMatch(text, /next cursor:/)
+})
+
+test('opencode_sessions withholds a cursor when the server overran the requested limit', async function () {
+  // A server that returns more rows than `limit` would make its cursor skip the
+  // unprinted tail; the tool must say so instead of returning a misleading cursor.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 200,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100'],
+        cursorUnsafe: true,
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({ server: 'n100' })
+  assert.match(text, /note: more sessions exist on n100; this server returned more rows than the requested limit, so no cursor is handed out \(it would skip rows\) — raise limit or narrow with query=\/directory=/)
+  assert.doesNotMatch(text, /next cursor:/)
 })

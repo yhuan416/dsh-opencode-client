@@ -11,7 +11,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -60,7 +60,20 @@ function fakeModules() {
   return {
     defineDomain: function (spec) { return spec },
     domainTable: function (valueSchema) { return { valueSchema: valueSchema } },
-    z: { object: function () { return {} }, string: schema, number: schema },
+    z: { object: function () { return {} }, string: schema, number: schema, boolean: schema },
+  }
+}
+
+/** Poll until `predicate()` is truthy: the durable write chain settles off the event loop. */
+async function waitFor(predicate, timeoutMs) {
+  const limit = timeoutMs === undefined ? 2000 : timeoutMs
+  const startedAt = Date.now()
+  for (;;) {
+    let value
+    try { value = predicate() } catch (error) { value = undefined }
+    if (value) return value
+    if (Date.now() - startedAt > limit) throw new Error('timed out waiting for condition')
+    await new Promise(function (done) { setTimeout(done, 10) })
   }
 }
 
@@ -99,6 +112,7 @@ test('recordStart/recordSettle/markArchived keep the minimal row shape and list 
     lastArchiveAttemptAt: null,
     archiveFailures: 0,
     lastArchiveError: null,
+    stale: false,
   })
   assert.equal(registry.get('n100', 'ses_a').stopReason, null, 'a started-but-unsettled row reads as running')
   assert.equal(registry.markArchived('n100', 'ses_unknown', 1), false, 'never invent a row from an archive action')
@@ -202,7 +216,7 @@ test('writes made before the storage attaches are buffered and flushed afterward
   // The two buffered rows were written once each, with the minimal shape.
   assert.equal(puts.length, 2)
   assert.deepEqual(puts.map(function (entry) { return registryKeyParts(entry.key).sessionId }).sort(), ['ses_early', 'ses_early_2'])
-  assert.deepEqual(Object.keys(puts[0].value).sort(), ['activityDeferredAt', 'archiveFailures', 'archiveHandledAt', 'archivedAt', 'createdAt', 'lastArchiveAttemptAt', 'lastArchiveError', 'serverId', 'sessionId', 'settledAt', 'stopReason'])
+  assert.deepEqual(Object.keys(puts[0].value).sort(), ['activityDeferredAt', 'archiveFailures', 'archiveHandledAt', 'archivedAt', 'createdAt', 'lastArchiveAttemptAt', 'lastArchiveError', 'serverId', 'sessionId', 'settledAt', 'stale', 'stopReason'])
   // Writes after the attach go straight through the domain handle.
   registry.recordSettle('n100', 'ses_early', { stopReason: 'completed' })
   await new Promise(function (done) { setTimeout(done, 10) })
@@ -365,8 +379,9 @@ test('integration: the JSON root holds one inspectable document per delegation (
     await registry.attachStorage(facility)
     registry.recordStart({ serverId: 'n100', sessionId: 'ses_doc' })
     registry.recordSettle('n100', 'ses_doc', { stopReason: 'completed' })
-    await new Promise(function (done) { setTimeout(done, 20) })
-    const doc = JSON.parse(readFileSync(join(root, DOMAIN_NAME, TABLE_NAME, registryKey('n100', 'ses_doc') + '.json'), 'utf8'))
+    const docPath = join(root, DOMAIN_NAME, TABLE_NAME, registryKey('n100', 'ses_doc') + '.json')
+    await waitFor(function () { return existsSync(docPath) })
+    const doc = JSON.parse(readFileSync(docPath, 'utf8'))
     assert.equal(doc.version, 1)
     assert.deepEqual(doc.record, {
       serverId: 'n100',
@@ -380,6 +395,7 @@ test('integration: the JSON root holds one inspectable document per delegation (
       lastArchiveAttemptAt: null,
       archiveFailures: 0,
       lastArchiveError: null,
+      stale: false,
     })
     // Rollback compatibility: an older build's schema (the scope-B/C fields
     // only) must still parse a document written by this build — it strips the
@@ -437,5 +453,113 @@ test('close() is idempotent: a second disposer call does not close the domain ag
   await registry.close()
   await registry.close()
   assert.equal(closes, 1, 'the domain handle is closed exactly once')
+  assert.equal(registry.describeStorage().mode, 'memory')
+})
+
+const HOUR_MS = 60 * 60 * 1000
+
+test('a row whose owning process died before settling is loaded as stale + aborted (P2-3)', async function () {
+  const now = 1_000_000_000_000
+  const entries = [
+    ['k1', { serverId: 'n100', sessionId: 'ses_orphan', createdAt: now - 25 * HOUR_MS, stopReason: null, settledAt: null, archivedAt: null }],
+    ['k2', { serverId: 'n100', sessionId: 'ses_fresh', createdAt: now - 1 * HOUR_MS, stopReason: null, settledAt: null, archivedAt: null }],
+    ['k3', { serverId: 'n100', sessionId: 'ses_done', createdAt: now - 50 * HOUR_MS, stopReason: 'completed', settledAt: now - 49 * HOUR_MS, archivedAt: null }],
+  ]
+  const puts = []
+  const fakeDomain = {
+    table: function () {
+      return {
+        entries: function () { return entries[Symbol.iterator]() },
+        put: function (key, value) { puts.push({ key: key, value: value }); return Promise.resolve() },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () { return Promise.resolve() },
+  }
+  const registry = createDelegationRegistry({
+    now: function () { return now },
+    loadStorageModules: async function () { return fakeModules() },
+  })
+  try {
+    await registry.attachStorage({ open: function () { return Promise.resolve(fakeDomain) } })
+    const orphan = registry.get('n100', 'ses_orphan')
+    assert.equal(orphan.stale, true, 'a >24 h unsettled row is marked stale')
+    assert.equal(orphan.stopReason, 'aborted', 'and treated as aborted, not running')
+    assert.equal(orphan.settledAt, now - 25 * HOUR_MS, 'settled at its creation time')
+    assert.equal(orphan.archiveHandledAt, null, 'stale is not "handled": it can still be archived')
+    const fresh = registry.get('n100', 'ses_fresh')
+    assert.equal(fresh.stale, false, 'a recent unsettled row is a live run, not an orphan')
+    assert.equal(fresh.stopReason, null)
+    assert.equal(registry.get('n100', 'ses_done').stale, false, 'a settled row is never stale')
+    // The corrected row is written back so the next restart does not depend on
+    // the clock window again.
+    await waitFor(function () {
+      return puts.some(function (entry) {
+        return entry.key === registryKey('n100', 'ses_orphan') && entry.value.stale === true && entry.value.stopReason === 'aborted'
+      })
+    })
+  } finally {
+    await registry.close()
+  }
+})
+
+test('capacity eviction keeps archived/handled rows (tombstones) so unarchive still works (P2-4)', function () {
+  // Live rows are capped at `max`; tombstones get their own larger bound. Before
+  // this, an archived row was evicted by `createdAt` like any other and the
+  // session became "not a delegation" (unarchive refused) after ~18 more days.
+  const registry = createDelegationRegistry({ max: 2, tombstoneMax: 2 })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_a', createdAt: 1000 })
+  registry.markArchived('n100', 'ses_a', 1500)
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_b', createdAt: 2000 })
+  registry.markArchived('n100', 'ses_b', 2500)
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_c', createdAt: 3000 })
+  registry.markArchived('n100', 'ses_c', 3500)
+  // Three tombstones against a cap of two: only the oldest tombstone goes.
+  assert.equal(registry.has('n100', 'ses_a'), false, 'the oldest tombstone is evicted beyond the tombstone cap')
+  assert.equal(registry.has('n100', 'ses_b'), true)
+  assert.equal(registry.has('n100', 'ses_c'), true)
+  // Live rows do not evict tombstones: add three live rows against max=2.
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_d', createdAt: 4000 })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_e', createdAt: 5000 })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_f', createdAt: 6000 })
+  assert.equal(registry.has('n100', 'ses_d'), false, 'the oldest live row is evicted at the live cap')
+  assert.equal(registry.has('n100', 'ses_e'), true)
+  assert.equal(registry.has('n100', 'ses_f'), true)
+  assert.equal(registry.has('n100', 'ses_b'), true, 'live-row eviction never touches an archived tombstone')
+  assert.equal(registry.has('n100', 'ses_c'), true)
+  assert.equal(registry.size(), 4)
+})
+
+test('concurrent close() calls share one drain/close promise and never report storage-domain while draining (P2-6)', async function () {
+  let closes = 0
+  let resolveClose
+  const fakeDomain = {
+    table: function () {
+      return {
+        entries: function () { return [][Symbol.iterator]() },
+        put: function () { return Promise.resolve() },
+        delete: function () { return Promise.resolve(true) },
+      }
+    },
+    close: function () {
+      closes += 1
+      return new Promise(function (resolve) { resolveClose = resolve })
+    },
+  }
+  const registry = createDelegationRegistry({ loadStorageModules: async function () { return fakeModules() } })
+  await registry.attachStorage({ open: function () { return Promise.resolve(fakeDomain) } })
+  registry.recordStart({ serverId: 'n100', sessionId: 'ses_close2' })
+  assert.equal(registry.describeStorage().mode, 'storage-domain')
+  const first = registry.close()
+  // While the drain/close is in flight the registry is no longer a durable store:
+  // the bogus `phase='domain'` window used to report `storage-domain` here.
+  assert.equal(registry.describeStorage().mode, 'memory', 'draining reports memory, not a false storage-domain')
+  const second = registry.close()
+  assert.equal(second, first, 'the second close returns the in-flight drain promise')
+  await new Promise(function (done) { setTimeout(done, 10) })
+  assert.equal(closes, 1)
+  resolveClose()
+  await Promise.all([first, second])
+  assert.equal(closes, 1, 'the domain is still closed exactly once')
   assert.equal(registry.describeStorage().mode, 'memory')
 })

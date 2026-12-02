@@ -8,7 +8,8 @@
 >
 > **当前版本 `2.2.1`**（npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02
 > （2.3.0 集成分支进行中：范围 A、B/C、D 已合入 `feat/2.3.0`；全量终审的两个阻塞与全部非阻塞项
-> 在 `fix/2.3.0-review` 修复后合回 `feat/2.3.0`）。
+> 在 `fix/2.3.0-review` 修复后合回 `feat/2.3.0`；独立红队审计的 9 条 P2 在 `fix/2.3.0-audit`
+> 修复后合回 `feat/2.3.0`，仍不发版）。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 >
 > 维护约定：每版发版后把做完的从 §1/§2 移出（细节进 CHANGELOG，§7 只留一行）；条目要带验收标准。
@@ -281,6 +282,34 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 
 ### P3
 
+- [x] **（2.3.0 P2 红队审计 9 条，2.3.0 已修复）自动归档/分页/孤儿行/账本/看板/关闭/缓存/分类/文档**：
+      ① 自动归档的 server 冷却不认「启动探测就 401/403」——`http.js` 把它短路成 v1 定论，
+      `requireV2` 抛无 status 的 `opencode.v1_unsupported`，原实现归 `unknown` 走 per-row 退避，
+      坏 server 可吃满整轮 50 条配额（现按 `error.reason`/`server.versionProbe.reason` 归
+      `auth`/`unsupported` 并暂停 server——真实 v1/HTML/non-JSON/缺密码等所有探测定论同处理，
+      行级失败计数保持 0）；② `opencode_sessions` 默认视图丢弃 `truncated/pages`、`nextCursor`
+      恒 undefined（现回归**自然分页**：每台 server 一页 `limit` 条 + 服务端自己的 `nextCursor`
+      从最后一行之后续翻，请求固定 `order=desc`，单机免 `server=`、多 server 明确提示；看板保留
+      独立 1500 聚合与提示，两者不混用——审查轮次 1 误用看板聚合 cursor 会跳过第 51–1499 行，
+      已按方案 A 修正；服务端无视 `limit` 时收回 cursor（`cursorUnsafe`）避免跳号）；
+      ③ 进程在 settle 前被杀留下的 `stopReason:null` 孤儿行永不收敛（现载入时按 24h 阈值标
+      `stale` + `aborted`、`settledAt=createdAt` 并回写，列表 `aborted (stale)`，实时状态可读且
+      空闲时手工归档免 force；实时判活读失败时仍要求 `force=true`，不静默隐藏可能仍活跃的会话，
+      sweep 跳过）；④ 账本容量淘汰会删掉 `archivedAt`/`archiveHandledAt` 行（现在 live
+      上限 2000 + tombstone 单独上限 5000，live 淘汰不碰归档行）；⑤ Web 看板不渲染路由已输出的
+      `archivedFilter:'unsupported'`（现与截断提示同位置告警）；⑥ `delegation-registry.close()`
+      二次调用不等在途 close、且用 `phase='domain'` 标记关闭导致 `describeStorage()` 瞬时误报
+      `storage-domain`（现共享 `closePromise` + 独立 `draining`）；⑦ 归档成功后未清
+      `archivedCache`(300s)/`archivedScanAt/Ids`(60s)，SSE 也不识别 2.4.2 的
+      `session.archived/unarchived`（现 `invalidateArchiveCaches` 在 `setSessionArchived` 与
+      SSE 处理处清理；测试除了断言缓存字段，还断言归档后**下一次 board 刷新真的换边**、unarchive
+      后换回）；⑧ 裸 404 / 非 JSON 401 分类退化（`statusOf` 现从 message 的
+      `UnexpectedStatus: <4xx|5xx>` / `HTTP|status <4xx|5xx>` 兜底，正常 `_tag` 路径不变）；
+      ⑨ 文档/测试漂移（paging 项数修正为 13、README/README.zh 500→自然分页、COMPATIBILITY
+      回滚丢新字段说明、`scripts/e2e-live.mjs` 新增可重复归档回归步骤）。逐条改法与用例见
+      CHANGELOG `## 2.3.0`「P2 审计修复」；`npm run check` 实际汇总 **604 项全绿**（`test()` 603
+      个 + `test/helpers/tool-harness.js` 文件级 1；基线 583 = 582 + 1）；真机 e5/n100（2.4.2）
+      归档/恢复 + 缓存立即刷新 + e2e 归档步骤已验。无 defer 项。
 - [x] **（2.3.0 终审 non-blocking，2.3.0 已修复）归档能力位/一致性收尾**：① `archived=true` 没有能力位，老服务端每轮仍 400；严格校验代理挡在 2.4 前时，去参回退可能把已归档会话当成 active（应将归档状态标 `unknown`）；
       ② 手工 archive 只看账本 `stopReason`，不判远端实时 busy（已 settle 但被续聊的会话仍可被手工藏掉）；
       ③ 看板截断时的归档校正扫描忽略传入 `signal`；
@@ -297,7 +326,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
       `archivedScanAt` 让下一轮截断周期可重试，已知不支持时跳过扫描；④ 去参重试失败时把原始
       400 挂到 `cause` 并保留 message 文本，重试错误的 code/status 分类不变、能力位不写入；
       ⑤ `POST /servers/remove` 成功后按 `id+url` 清理能力位；⑥ PATCH 成功后
-      `invalidateSnapshot` 同时清 visible/all 两槽并推进 epoch，看板立即刷新。逐条改法与用例见
+      `invalidateSnapshot` 同时清 visible/all 两槽并推进 epoch，看板立即刷新（影响面已在
+      `fix/2.3.0-audit` 补准：归档分区缓存 `archivedCache`/`archivedScanAt/Ids` 与 SSE
+      `session.archived/unarchived` 事件同样要失效，见上方 P2 审计 ⑦）。逐条改法与用例见
       CHANGELOG `## 2.3.0`，无 defer 项；`npm run check` 583 项全绿。）
 
 - [x] **`Session.view` 水位冻结/白名单收尾（2.1.2 审查 non-blocking）**：① `pollV2` 首次捕获
