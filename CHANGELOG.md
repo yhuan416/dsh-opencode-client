@@ -1,3 +1,14 @@
+## 2.3.2 (2026-12-02) — [repo] 反馈通道：GitHub Discussions + 一键诊断
+
+- 设置页「关于」块区分「报告 bug → GitHub Issues」与「建议 / 使用交流 → GitHub Discussions」，
+  并新增「复制诊断信息」：插件版本、各 server 的 OpenCode/API 版本、探测与事件流状态、运行中
+  数量（不含 URL 与密码）；http 环境下剪贴板 API 不可用时回退到 textarea 选择复制。
+- server 行在 probe 失败 / SSE 非 open 时显示「反馈」链接，用 bug 模板预填标题（server label +
+  失败码，不含 URL、detail 与错误正文）。
+- 仓库开启 Discussions 并新增欢迎帖；新增 `usage_feedback.yml` 使用反馈模板与 issue 模板的
+  Discussions 联系入口；README 两版说明反馈渠道、需要附带的信息与安全类上报方式。
+- `package.json` 补 npm 标准的 `bugs` / `homepage`。
+
 ## 2.3.1 (2026-12-02) — [delegate] 可配置的一轮等待上限 + 超时不再中止远端
 
 - 新增 `delegate.waitMs`（默认 `900000` = 15 分钟；必须是 YAML 数字；`0` = 不设上限），作用于
