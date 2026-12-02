@@ -42,10 +42,12 @@ after the stripped retry proves the parameter unsupported, those requests fail f
 `archived=unknown` for sessions without an explicit `time.archived` (never `active` — the
 unfiltered fallback cannot distinguish the partitions) with a note explaining why. A normal 2.4
 server keeps serving both partitions and real active/archived states. No new host route. The paging
-change itself is scope A: the board aggregates up to three 500-row pages (~1500 sessions) and exposes
-`truncated`/`sessionLimit`, while `opencode_sessions` is **natural paging** (default `limit` 50, cap
-200, the server's own cursor continues right after the last printed row); the archive filter above
-does not change either paging semantic. Archiving is a **visibility** feature for the default views
+change itself is scope A: the board aggregates up to `SESSION_MAX_SESSIONS` 1500 rows (three requests
+when every page is a full 500 rows, at most 12 requests) and exposes `truncated`/`sessionLimit`;
+a short page carrying a non-empty cursor is probed once because a 2.4.x build/proxy may clamp
+`limit=500`, and a phantom cursor is remembered per server for 10 minutes, while `opencode_sessions`
+is **natural paging** (default `limit` 50, cap 200, the server's own cursor continues right after the
+last printed row); the archive filter above does not change either paging semantic. Archiving is a **visibility** feature for the default views
 only: `opencode_search` and `opencode_children`/`sessionChildren` still return archived sessions (by
 design — the ids stay reachable), and the archive tool's `action=list` shows their state. Manual
 `opencode_session_archive action=archive` now refuses a
@@ -417,10 +419,16 @@ prefers a known-good client over chasing weekly releases.
 - Transport failures are never degraded into "0 results": 401, HTML/SPA bodies, non-JSON bodies,
   other non-2xx responses and network/timeout errors raise `OpenCodeError`, and per-server
   discovery failures are reported in the tool output.
-- Session listing pages the API: the default-visible listing follows up to three 500-row
-  `cursor.next` pages per server (~1500 sessions, `SESSION_MAX_SESSIONS`); a server above the cap is
-  reported as `truncated` on `/board`, on its board card and in the `opencode_board` sessions line
-  instead of silently losing sessions, and a below-full-page server still costs one listing request.
+- Session listing pages the API: the default-visible listing aggregates up to
+  `SESSION_MAX_SESSIONS` 1500 rows per server (three requests when every page is a full 500 rows,
+  at most 12 requests in total); a server above the cap is reported as `truncated` on `/board`, on
+  its board card and in the `opencode_board` sessions line instead of silently losing sessions.
+  A short page is not proof of the end: a short page with a non-empty `cursor.next` is followed
+  once, because a 2.4.x build/proxy may clamp `limit=500` to a smaller page. If the probe page is
+  empty the cursor was phantom and the listing is complete (remembered per server for 10 minutes,
+  after which the probe is skipped and a short page costs one request); if it has rows the smaller
+  page size is real and the walk continues to the 1500-row cap. A short page without a cursor still
+  costs exactly one listing request.
   `opencode_sessions` is **natural paging**, not the board aggregation: each call serves one server
   page of `limit` rows (default 50, cap 200) and hands back that server's own `cursor.next`, so
   `cursor`/`nextCursor` continues right after the last printed row (row 51 of a `limit=50` call, not

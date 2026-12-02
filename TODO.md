@@ -248,11 +248,18 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
   finish 与失败/中止保持未读；`autoSeenDelegations: false` 两条路径都关；`opencode-auto` 自动继承；
   `markViewed`/`onObserved` 选项避免同 turn 重复写入并透传水位），台账「委派」chip 不变。
   无 defer 项。见 CHANGELOG `2.1.2`
-- 2.3.0（范围 A）：看板会话列表分页聚合 —— 首屏整页后按 cursor 最多再聚合 2 页（总上限
-  `SESSION_MAX_SESSIONS` 1500）；短首屏仍单请求，空页/短页/重复 cursor 结束遍历，跨页去重，
-  中途页失败整次报错不缓存。`truncated` 暴露到 `/board`（顶层 `sessionLimit`/每台 `truncated`）、
-  `opencode_board`（`sessions: … (truncated, showing first 1500)`）与看板卡片/页面提示。
-  `collectServer` 的 `truncated` 语义改为「到上限仍有下一页」，完整列表不再误报。
+- 2.3.0（范围 A）：看板会话列表分页聚合 —— 按 cursor 聚合到 `SESSION_MAX_SESSIONS` 1500 行
+  （整页 500 时 3 个请求；遍历请求总数硬上限 `SESSION_MAX_PAGES` 12）；跨页按 id 去重，中途页
+  失败整次报错不缓存；`truncated` 只在达到行/请求上限仍有下一页时为 true。`truncated` 暴露到
+  `/board`（顶层 `sessionLimit`/每台 `truncated`）、`opencode_board`
+  （`sessions: … (truncated, showing first 1500)`）与看板卡片/页面提示。
+- 2.3.0（范围 A 发版前 P1 修复，条件性）：**短页 + 非空 cursor 探针 / 幻影 cursor 能力位** ——
+  短页不再直接当成列表结束：短页且 `cursor.next` 非空时追一页探针。探针页为空 → 列表确实结束、
+  `truncated=false`，并按 server 缓存「幻影 cursor」能力位（TTL 10 分钟），之后同型短页不再探；
+  探针页非空 → 服务端/代理把 `limit=500` 钳小了，继续按 cursor 聚合到 1500 行上限（`truncated`
+  仅在触顶仍有 next 时为 true）。短页且无 cursor 的 fast path 不变（单请求）。能力位只在探针
+  可信时记录（短首屏的直接探针，或本次遍历见过整页），避免被钳小页大小的 server 上的深层空页
+  反向污染；server 移除时清该能力位。
 - 2.3.0（范围 C）：持久化委派账本 —— `ctx.storageDomain` 自有 domain，最小字段
   server/session/createdAt/stopReason/archivedAt，2000 条上限、fail-open、无 storage-host 时内存
   回退；损坏文档跳过。只服务归档资格，不进 session 事件、不含消息正文/凭据。

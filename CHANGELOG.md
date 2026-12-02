@@ -1,9 +1,12 @@
 ## 2.3.0 (unreleased) — [observe] 看板分页 + [delegate] 委派会话可逆归档
 
 `collectServer` 过去只抓一页 500 条 `session.list`；n100 在 2026-12-02 已 474 条，再涨就会静默
-丢会话。本次把首屏之后的 cursor 页聚合进来（上限 3 页 ≈ 1500 条），并把 `truncated` 显式暴露到
-`GET /api/opencode-client/board`、`opencode_board` 与看板卡片：超过上限时明确提示"只显示了前
-1500 个"，而不是假装列表完整。低于整页的 server（n100/e5 现状）仍只发原本那一个 list 请求。
+丢会话。本次把首屏之后的 cursor 页聚合进来（最多 1500 条；整页 500 时 3 个请求，遍历请求总数
+硬上限 12），并把 `truncated` 显式暴露到 `GET /api/opencode-client/board`、`opencode_board` 与
+看板卡片：超过上限时明确提示"只显示了前 1500 个"，而不是假装列表完整。发版前 P1 修复又补了
+「短页 + 非空 cursor」探针：短页不再直接当成结束，服务端/代理把 `limit=500` 钳小时也能继续
+聚合；探针确认为幻影 cursor 后按 server 缓存 10 分钟，期间低于整页的 server（n100/e5 现状）
+仍只发原本那一个 list 请求（首次多一次探针）。
 同一版加入**委派会话的可逆归档**：持久化委派账本 + `opencode_session_archive`（只碰插件自己
 创建的会话，`PATCH /session/{id}` 归档/恢复，不做删除；工具数 29→30）。
 再补一个**默认关闭**的自动归档（范围 D）：`delegate.autoArchiveAfterHours` 设为 `72` 后，每小时
@@ -20,12 +23,19 @@
 
 ### Added
 
-- **会话列表分页聚合（`lib/sessions.js`）**：首屏是整页（`SESSION_PAGE_LIMIT` 500）且带
-  `cursor.next` 时，按 cursor 继续聚合最多 `SESSION_MAX_FOLLOW_PAGES` 2 页，总上限
-  `SESSION_MAX_SESSIONS` 1500；短首屏直接走快路径（零额外请求，实测 n100 474 条也会返回
-  next cursor，不能盲跟）；空页/短页/重复 cursor/无 next 结束遍历，跨页重复会话按 id 去重
-  （保留较新页的副本）；中途页失败整次快照报错、不写缓存（与首屏失败语义一致，避免把半页
-  当完整列表缓存 10s）。`value.truncated/pages` 与 listing 的 prune floor 都基于聚合后的行集。
+- **会话列表分页聚合（`lib/sessions.js`）**：按 cursor 聚合到 `SESSION_MAX_SESSIONS` 1500 行
+  （整页 500 时 3 个请求；请求总数硬上限 `SESSION_MAX_PAGES` 12，防病态小页 server 把一次看板
+  轮询变成无界遍历）；跨页重复会话按 id 去重（保留较新页的副本），空页/重复 cursor/无 next
+  结束遍历；中途页失败整次快照报错、不写缓存（与首屏失败语义一致，避免把半页当完整列表缓存
+  10s）。`value.truncated/pages` 与 listing 的 prune floor 都基于聚合后的行集。
+- **短页探针与幻影 cursor 能力位（`lib/sessions.js`）**：短页不再直接当成列表结束——短页且
+  `cursor.next` 非空时追一页探针（带同样的 `archived` 过滤；`limit=500` 原样，server 若把它钳到
+  200 就按 200 继续翻）。探针页为空 → 列表确实结束、`truncated=false`，并按 server 缓存
+  「幻影 cursor」能力位（`PHANTOM_CURSOR_TTL_MS` 10 分钟），ttl 内同型短页不再多打探针（实测
+  n100 474 条 + next cursor：首轮 2 请求，之后 1 请求）；探针页非空 → 说明 server/代理钳小了
+  页大小，继续按 cursor 聚合到 1500 行上限，`truncated` 只在触顶仍有 next 时为 true。能力位只在
+  探针可信时记录（短首屏的直接探针，或本次遍历见过整页），防止被「钳小页大小 + 深层空页」反向
+  污染后把短首屏误判为完整；server 移除时同步清理（`/servers/remove`）。
 - **截断可见**：`/board` 每台 server 新增 `truncated`，响应顶层带 `sessionLimit`（客户端不再
   硬编码上限）；`opencode_board` 增加一行 `sessions: <id> <n> (truncated, showing first 1500)`；
   看板卡片会话数追加"（截断）"并给出一条页面级提示，说明哪些 server 的列表不完整。
@@ -154,8 +164,9 @@
   保持原状）、list 分区按 cursor 跟页与触顶 truncation note。
 - `test/provider.test.js` 增 3 项：start 成功后登记、duplicate-guard 拒绝仍保留已创建会话
   （stopReason=error）、从未建会话则零登记。
-- `test/paging.test.js` 共 13 项（2.3.0 原 9 项 + 审计补 4 项自然分页）：500+100 两页聚合
-  （顺序/去重/2 次请求）、4 页→前 3 页 + `truncated` + prune floor、短首屏仅 1 次请求、空页结束、
+- `test/paging.test.js` 共 20 项（2.3.0 原 13 项 + 发版前 P1 探针 7 项；原 13 项 = 原 9 项 +
+  审计补 4 项自然分页）：500+100 两页聚合（顺序/去重/2 次请求）、4 页→前 3 页 + `truncated` +
+  prune floor、短首屏**无 cursor** 仅 1 次请求、空页结束、
   重复 cursor 防环、跨页重复会话只算一次、中途页失败 reject 且不缓存，以及默认（历史聚合）请求
   必须**省略** `archived`（2.2.1 语义）与默认可见列表（`{archived:false}`）首屏/每个 cursor
   后续页都必须带 `archived=false` 两条口径分开钉死；审计补的 3 项用**遵守 `limit` 的 offset
@@ -225,9 +236,25 @@
   已安装版本 / 仓库链接），并断言不再发起 `/about`、`/upgrade` 请求；加上 `scripts/check.mjs`
   的源码断言（无 `/about`、`/upgrade` 请求 / 无升级定时器 / 无「重新检查」等旧文案）。最终
   `npm run check`：**606 项测试全绿**。
+- 发版前 P1（短页探针/幻影 cursor 能力位）新增 7 条 `test/paging.test.js` 用例：服务端把
+  `limit=500` 钳成 200 时按 200 继续聚合（首屏 200 + 探针 + 后续页，到 1500 行上限 → 8 请求、
+  `truncated=true`、无静默丢数据、每页都带 `archived=false`）；钳小页的列表在 1500 前结束 →
+  全部聚合、`truncated=false`（4 请求）；n100 型「474 短页 + 非空 cursor」→ 首次 2 请求
+  （首屏 + 探针空页）、`truncated=false`、TTL 内第二次刷新 1 请求、TTL 过期后重新探针（2 请求）；
+  短页 + 无 cursor 仍 1 请求；探针 5xx 整次快照报错、不写缓存也不记能力位（下一次仍探针）；
+  「钳小页 + 幻影 cursor」的深层空页不会反向污染能力位（两次调用都 4 请求、474 行）；整页后
+  的短页 + 幻影 cursor 首次探针（3 请求），TTL 内第二次在短页结束（2 请求）；病态 10 行/页的
+  server 被 `SESSION_MAX_PAGES` 12 请求截断并报 `truncated=true`。全量 `npm run check`：
+  **613 项测试全绿**（基线 606）。
 
 ### Fixed
 
+- **短页 + 非空 cursor 的静默截断（发版前 P1）**：`collectServer` 原先把「短页（<500）」
+  当成「没有下一页」，但同一文件的服务端页大小上限是 200；若某个 OpenCode 2.4.x 构建/代理把
+  `limit=500` 钳到 200 且仍给 `cursor.next`，看板只显示 200 条却声称未截断。现在短页 + 非空
+  cursor 会追一页探针：空探针 = 幻影 cursor（缓存 10 分钟，之后快路径单请求），非空 = 服务端
+  钳小了页大小（继续聚合到 1500 行上限，`truncated` 如实反映）。短页 + 无 cursor 的快路径、
+  `/board` 的 `truncated`/`sessionLimit` 输出与 10s 快照/single-flight/abort 语义不变。
 - 看板在 >500 会话的 server 上不再静默缺会话；达到聚合上限时有明确提示而不是无声截断。
 - **`archived=false` 语义越界（终审阻塞 1）**：共享 `collectServer` 不再无条件带归档过滤，
   `/usage`、insights、skills 恢复「含归档」的历史聚合口径（与 stats 一致）；默认可见列表仍
