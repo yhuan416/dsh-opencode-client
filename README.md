@@ -256,7 +256,10 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   linger in "finished, not looked at"; failed and aborted runs stay there until you open them.
 - **Session listing** — tool `opencode_sessions`; rows include
   the model (with `#variant`), agent, outcome and cost when the server reports them. `archived=true`
-  lists archived sessions, and `cursor`/`nextCursor` page past the first 500-row snapshot.
+  lists archived sessions. The default view aggregates up to ~1500 sessions per server
+  (`SESSION_MAX_SESSIONS`); above that it reports `truncated` and hands out the continuation cursor, so
+  `cursor`/`nextCursor` page past the aggregated snapshot instead of the listing silently ending
+  (with several servers configured pass `server=` first — a cursor addresses one server).
 - **Session messages** — tool `opencode_messages` (text, tool
   and file parts; `content[]` text/reasoning/tool parts are normalized). Tool lines include the
   call input summary and the first output line; `type=` filters one message kind (server-side).
@@ -287,7 +290,12 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   cached listings, so the board swaps the row immediately instead of after its 10 s snapshot. On a
   pre-2.4 server or a strict proxy that rejects the `archived` list filter, `action=list` reports
   `archived=unknown` (never `active`) and says why: the stripped fallback cannot tell the
-  partitions apart. Eligibility comes from
+  partitions apart. A delegation whose owning process died before it settled is loaded as
+  `aborted (stale)` after 24 h, so it converges instead of reading `running` forever and can be
+  archived without `force=true` (the sweep ignores it: it only touches completed rows). Archived
+  rows are retained in the durable registry past the 2000 live-row cap (up to 5000 tombstones), so a
+  restored session stays recognised for a long time instead of being evicted after ~18 days.
+  Eligibility comes from
   a small durable registry persisted through the host's `storageDomain` (minimal
   server/session/timestamps/reason fields, no prompts or credentials; one writer per domain — one
   profile, one dsh process); a session created by hand is refused with the reason and **no request

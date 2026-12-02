@@ -45,7 +45,7 @@ function makeHarness(options) {
       serverInfo: typeof opts.serverInfo === 'function' ? opts.serverInfo : undefined,
     },
     collectStats: spy('collectStats', { supported: true, sessions: 0, steps: 0, tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0 }, cost: 0, tools: { succeeded: 0, calls: 0 }, models: [] }),
-    collectSessionRows: spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
+    collectSessionRows: typeof opts.collectSessionRows === 'function' ? opts.collectSessionRows : spy('collectSessionRows', { count: 0, shown: 0, text: '' }),
     readMessages: spy('readMessages', []),
     collectAgents: spy('collectAgents'),
     collectSessionInfo: spy('collectSessionInfo', { session: {}, todos: [], diffs: [] }),
@@ -393,4 +393,43 @@ test('opencode_board flags a server whose archived filter fell back to the 2.2.1
   })
   const text = await definitionOf(harness, 'opencode_board').execute({})
   assert.match(text, /^sessions: n100 12 \(archived filter unsupported, archived sessions included\)$/m)
+})
+
+test('opencode_sessions reports a truncated default listing with its continuation cursor', async function () {
+  // P2-2: the aggregated default view used to drop `truncated`/`nextCursor`, so
+  // a >1500-session fleet looked complete in the tool text.
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 1500,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100'],
+        nextCursor: 'cursor-3',
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({ server: 'n100' })
+  assert.match(text, /note: listing truncated at 1500 sessions \(server n100\)/, 'the cap and the affected server are named')
+  assert.match(text, /more sessions exist — page on with the next cursor/)
+  assert.match(text, /\(next cursor: cursor-3\)/, 'the continuation cursor is printed')
+})
+
+test('opencode_sessions without a cursor tells the model how to narrow a truncated listing', async function () {
+  const harness = makeHarness({
+    collectSessionRows: function () {
+      return Promise.resolve({
+        count: 1500,
+        shown: 1,
+        text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
+        truncated: true,
+        truncatedServers: ['n100', 'e5'],
+      })
+    },
+  })
+  const text = await definitionOf(harness, 'opencode_sessions').execute({})
+  assert.match(text, /note: listing truncated at 1500 sessions \(server n100, e5\)/)
+  assert.match(text, /narrow with query=\/directory=, or pass server= and use cursor\/archived=true/)
+  assert.doesNotMatch(text, /next cursor:/)
 })

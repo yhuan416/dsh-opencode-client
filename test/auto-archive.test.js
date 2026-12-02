@@ -83,7 +83,13 @@ async function archiveServer(options) {
   const vanished = new Set()
   const patched = new Set()
   const fake = await startServer(function (request, response) {
-    if (request.url === '/api/info') return reply(response, 200, { version: '2.4.2' })
+    if (request.url === '/api/info') {
+      // A server whose *startup probe* is rejected: `lib/http.js` records this as
+      // a definitive "v1" answer, so every later call fails as
+      // `opencode.v1_unsupported` (no HTTP status) before it is even sent.
+      if (opts.probeStatus !== undefined) return reply(response, opts.probeStatus, { _tag: opts.probeStatus === 401 ? 'UnauthorizedError' : 'PermissionDeniedError', message: 'probe rejected' })
+      return reply(response, 200, { version: '2.4.2' })
+    }
     const match = /^\/api\/session\/([^/?]+)$/.exec(request.url)
     if (match === null) return reply(response, 404, { error: 'not found' })
     const id = match[1]
@@ -453,6 +459,85 @@ test('a bad server does not block a healthy server from its share of the pass', 
   } finally {
     await badFake.close()
     await goodFake.close()
+  }
+})
+
+test('a server whose startup probe is rejected with 401 pauses the whole server instead of charging every row', async function () {
+  // Regression: the probe 401 is short-circuited by `lib/http.js` into a
+  // definitive "v1" answer, so `requireV2` throws `opencode.v1_unsupported` with
+  // no HTTP status. The auth classifier only knew status/_tag, so every row of
+  // the bad server was charged a private failure and a misconfigured remote could
+  // eat the whole per-pass quota (50 rows) while the healthy servers waited.
+  resetOcClients()
+  const badFake = await archiveServer({ probeStatus: 401 })
+  const goodFake = await archiveServer()
+  try {
+    const bad = normalizeServers([{ id: 'bad', url: badFake.url, password: 'wrong' }])[0]
+    const good = normalizeServers([{ id: 'v2', url: goodFake.url, password: 'secret' }])[0]
+    const registry = makeRegistry([
+      { serverId: 'bad', sessionId: 'ses_bad1', stopReason: 'completed', settledAt: NOW - 103 * HOUR },
+      { serverId: 'bad', sessionId: 'ses_bad2', stopReason: 'completed', settledAt: NOW - 102 * HOUR },
+      { serverId: 'bad', sessionId: 'ses_bad3', stopReason: 'completed', settledAt: NOW - 101 * HOUR },
+      { serverId: 'v2', sessionId: 'ses_good', stopReason: 'completed', settledAt: NOW - 90 * HOUR },
+    ])
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [bad, good], maxPerSweep: 2 })
+    const snapshot = await archiver.sweepNow()
+    // Probe 401 → no session request is ever sent to the bad server.
+    assert.equal(badFake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 0, 'a probe-401 server is never PATCHed')
+    assert.equal(snapshot.pausedServers.length, 1)
+    assert.equal(snapshot.pausedServers[0].id, 'bad')
+    // The bad server spends exactly one attempt (the first row's pre-check),
+    // the remaining two rows are skipped as "server paused" without quota.
+    assert.equal(snapshot.lastSelected, 2)
+    assert.match(String(snapshot.lastSkipped), /server-paused:2/)
+    // The healthy server still gets processed in the same pass.
+    assert.equal(snapshot.lastArchived, 1)
+    assert.equal(goodFake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1)
+    assert.notEqual(registry.get('v2', 'ses_good').archivedAt, null)
+    // Server-wide failures are not charged to rows.
+    for (const id of ['ses_bad1', 'ses_bad2', 'ses_bad3']) {
+      assert.equal(registry.get('bad', id).archiveFailures, 0, id + ': the auth failure is server-wide, not per-row')
+      assert.equal(registry.get('bad', id).archivedAt, null)
+      assert.equal(registry.get('bad', id).archiveHandledAt, null)
+    }
+  } finally {
+    await badFake.close()
+    await goodFake.close()
+  }
+})
+
+test('a row loaded as stale/aborted is skipped by the sweep (it is no longer a running candidate)', async function () {
+  // P2-3: a crashed process leaves `stopReason:null`; after the staleness window
+  // the registry loads it as `aborted (stale)`. The sweep may only archive
+  // completed rows, so such a row must never be attempted.
+  resetOcClients()
+  const fake = await archiveServer()
+  try {
+    const rows = [{
+      serverId: 'v2',
+      sessionId: 'ses_orphan',
+      createdAt: NOW - 100 * HOUR,
+      stopReason: 'aborted',
+      settledAt: NOW - 100 * HOUR,
+      archivedAt: null,
+      archiveHandledAt: null,
+      stale: true,
+    }]
+    const registry = {
+      list: function () { return { rows: rows, total: rows.length } },
+      describeStorage: function () { return { mode: 'storage-domain', rows: rows.length, lastPersistError: null } },
+      markArchived: function () { throw new Error('a stale/aborted row must not be auto-archived') },
+      markArchiveFailure: function () { throw new Error('must not be attempted') },
+      markArchiveHandled: function () { throw new Error('must not be attempted') },
+      markActivityDeferred: function () { throw new Error('must not be attempted') },
+    }
+    const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+    const snapshot = await archiver.sweepNow()
+    assert.equal(snapshot.lastEligible, 0)
+    assert.equal(snapshot.lastSelected, 0)
+    assert.equal(fake.requests.length, 0, 'a stale row is not even read on the remote')
+  } finally {
+    await fake.close()
   }
 })
 

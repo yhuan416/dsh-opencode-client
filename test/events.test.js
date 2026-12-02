@@ -119,3 +119,13 @@ test('toolOutputTail renders a bounded text tail', function () {
   const long = toolOutputTail([{ type: 'text', text: 'x'.repeat(1000) }])
   assert.equal(long.length, 400)
 })
+test('v2 archive transitions map to cache-membership kinds (2.4.2 session.archived/unarchived)', function () {
+  const archived = normalizeEvent('2', v2('session.archived', { sessionID: SES }))
+  assert.equal(archived.kind, 'session.archived')
+  assert.equal(archived.wireType, 'session.archived')
+  assert.equal(archived.sessionId, SES, 'the session id comes from data.sessionID')
+  assert.equal(completionKind('2', archived), undefined, 'an archive transition is not a run completion')
+  const unarchived = normalizeEvent('2', v2('session.unarchived', { sessionID: SES }))
+  assert.equal(unarchived.kind, 'session.unarchived')
+  assert.equal(unarchived.sessionId, SES)
+})

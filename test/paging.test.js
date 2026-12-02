@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
-import { collectServer, SESSION_MAX_SESSIONS } from '../lib/sessions.js'
+import { collectServer, collectSessionRows, SESSION_MAX_SESSIONS } from '../lib/sessions.js'
 
 const NOW = 1_760_000_000_000
 const PAGE_LIMIT = 500
@@ -281,5 +281,69 @@ test('a failed follow-up page rejects the snapshot instead of caching a partial 
     assert.equal(value.truncated, false)
   } finally {
     await fake.close()
+  }
+})
+test('the default opencode_sessions view surfaces truncation and a continuation cursor (2000 sessions)', async function () {
+  // P2-2: the default (aggregated) listing used to drop `truncated`/`pages` and
+  // always returned `nextCursor: undefined`, so a >1500-session fleet looked
+  // complete although README/COMPATIBILITY promised cursor paging.
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': pagedSessions([
+      rows(0, PAGE_LIMIT),
+      rows(PAGE_LIMIT, PAGE_LIMIT),
+      rows(PAGE_LIMIT * 2, PAGE_LIMIT),
+      rows(PAGE_LIMIT * 3, PAGE_LIMIT),
+    ]),
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const result = await collectSessionRows(servers, 'server-a', undefined, undefined, 50)
+    assert.equal(result.count, SESSION_MAX_SESSIONS, 'the aggregated walk stops at the cap')
+    assert.equal(result.shown, 50)
+    assert.equal(result.truncated, true, 'the tool must be able to say the listing was cut')
+    assert.deepEqual(result.truncatedServers, ['server-a'])
+    assert.equal(result.nextCursor, 'cursor-3', 'the continuation cursor of the truncated walk is handed out')
+    // Every page of the default view pins archived=false (archived rows must not
+    // leak into the default listing).
+    const sessionUrls = fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 })
+    assert.equal(sessionUrls.length, 3)
+    for (const url of sessionUrls) assert.match(url, /archived=false/)
+
+    // The continuation cursor really continues the walk: the next call serves
+    // rows 1500+, i.e. the sessions the aggregated snapshot could not include.
+    const next = await collectSessionRows(servers, 'server-a', undefined, undefined, 50, { cursor: result.nextCursor })
+    assert.equal(next.count, 500, 'one 500-row page from the continuation cursor')
+    assert.equal(next.text.split('\n')[0].indexOf('ses_1500'), next.text.split('\n')[0].length - 8, 'the continuation page starts at row 1500')
+    assert.equal(next.truncated, undefined, 'the cursor path reports its own page, not the aggregation cap')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a multi-server truncated listing has no cursor (the tool points at server= instead)', async function () {
+  const fakeA = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': pagedSessions([rows(0, PAGE_LIMIT), rows(PAGE_LIMIT, PAGE_LIMIT), rows(PAGE_LIMIT * 2, PAGE_LIMIT), rows(PAGE_LIMIT * 3, PAGE_LIMIT)]),
+  })
+  const fakeB = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': function () { return { data: [{ id: 'proj_2', canonical: '/tmp' }] } },
+    '/api/session': pagedSessions([rows(10000, PAGE_LIMIT), rows(10500, PAGE_LIMIT), rows(11000, PAGE_LIMIT), rows(11500, PAGE_LIMIT)]),
+  })
+  try {
+    const servers = normalizeServers([
+      { id: 'server-a', url: fakeA.url, password: 'secret' },
+      { id: 'server-b', url: fakeB.url, password: 'secret' },
+    ])
+    const result = await collectSessionRows(servers, undefined, undefined, undefined, 50)
+    assert.equal(result.truncated, true)
+    assert.deepEqual(result.truncatedServers, ['server-a', 'server-b'])
+    assert.equal(result.nextCursor, undefined, 'a cursor only addresses one server')
+  } finally {
+    await fakeA.close()
+    await fakeB.close()
   }
 })
