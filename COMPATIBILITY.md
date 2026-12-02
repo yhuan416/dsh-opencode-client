@@ -512,6 +512,10 @@ Covered by the 1.x compatibility promise:
   `/delegations`, `/servers/update` and `/sse/retry`, which **2.1.0** explicitly brings under the
   promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage: removal
   is a major change, revisited at **`3.0.0`**.
+- **`/upgrade` deprecated in 2.3.0 (not removed)**: the bundled UI stopped calling this route when
+  the settings page dropped its own upgrade check (version updates now go through the Host's plugin
+  manager). It stays in the promise with an unchanged request/response shape for external scripts;
+  only the bundled UI no longer uses it, and removal is planned for **`3.0.0`**.
 - **`/seen` server resolution (tightened in 2.1.1, not a removal)**: the route follows the tool-side
   contract — an omitted `server` is accepted only when one remote is configured, and an unknown id
   answers 400 instead of silently writing the read marker to the first configured server. The
@@ -559,8 +563,9 @@ Breaking changes bump **major**, additive changes **minor**, fixes **patch**. Re
 from an annotated `v<version>` tag: `.github/workflows/publish.yml` runs the gates, publishes with
 npm trusted publishing (OIDC) so every tarball carries a provenance attestation naming the tag and
 commit it was built from, and creates the matching GitHub Release from the CHANGELOG section. The
-plugin's update check reads npm `dist-tags.latest` (not GitHub Releases), so a release cannot be
-missed by the in-app hint even before the Release page exists.
+Host's plugin manager performs the version check against npm `dist-tags.latest` (not GitHub
+Releases), so a release cannot be missed even before the Release page exists; since **2.3.0** the
+plugin's own UI no longer runs that check (its settings About block is static).
 
 ## 2.0.0 breaking changes
 

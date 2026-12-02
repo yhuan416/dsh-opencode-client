@@ -48,10 +48,12 @@ dsh web host process
 │   ├── lib/run-usage.js         per-session token/cost counters fed by `session.step.ended`
 │   ├── lib/structured.js        JSON-schema subset (type/required/properties/items/enum) for structured output
 │   ├── lib/version.js          "is a newer OpenCode out?" via the official update service (1 h cache)
-│   ├── lib/about.js             own version/repository + GitHub release check (About block, 24 h cache)
+│   ├── lib/about.js             own version/repository + npm release check (kept for /about;
+│   │                            the plugin UI stopped calling it in 2.3.0, 24 h cache)
 │   ├── lib/board.js             shared refresher behind /board, /list row status and opencode_board
 │   │                            (fresh listing → observation.retain)
-│   ├── lib/routes.js            /api/opencode-client/* host routes (15: 14 UI + /list, in the 1.x promise until 3.0.0)
+│   ├── lib/routes.js            /api/opencode-client/* host routes (15: 12 UI + /about, /upgrade and
+│   │                            /list in the 1.x promise; /upgrade and /list leave at 3.0.0)
 │   └── lib/tools.js             30 model-facing opencode_* tools
 └── lib/client.js                browser bundle: "OpenCode Client" plugin-page section
 
@@ -119,7 +121,7 @@ client scheduler (1s tick, keyed, priority, max 3, heavy serial)
   ├─ insights      120s  /insights?days=N     (SWR 60s, warmed at boot)
   ├─ activity      600s  /insights/activity   (per-day cache; past days immutable)
   ├─ skills        600s  /insights/skills     (heavy, starts after insights)
-  └─ usage/about   120s / 1h
+  └─ usage         120s
 
 first paint: skeleton + equal-height placeholders (asyncSlot / boardSkeleton from the
 last board shape in localStorage); below-the-fold blocks mount via LazyRender

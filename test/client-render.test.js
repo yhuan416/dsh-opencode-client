@@ -133,7 +133,6 @@ test('every registered surface renders while its data is still loading', () => {
   const names = Object.keys(registered).sort()
   assert.deepEqual(names, [
     'main',
-    'plugins.detail.badge#opencode-client-about',
     'plugins.detail.section#opencode-client',
     'shell.overlay#opencode-attention',
     'sidebar.panellist#opencode-client',
@@ -157,6 +156,35 @@ test('the settings section keeps the remote form when /board and /usage are stil
   assert.match(flat, /保存/)
   // The remote list is still loading here; the editable row itself is asserted
   // statically in scripts/check.mjs (edit buttons live in the loaded list).
+})
+
+test('the settings About block is static identity only, with no upgrade check', () => {
+  const { registered, React, fetches } = loadClient()
+  const detail = { kind: 'bundle', pkg: { name: 'dsh-opencode-client', version: '2.3.0' } }
+  React.reset()
+  const flat = JSON.stringify(renderTree(React, registered['plugins.detail.section#opencode-client']({ subject: detail })))
+  // The static facts the user still needs: plugin name, installed version, repo.
+  assert.match(flat, /关于 dsh-opencode-client/)
+  assert.match(flat, /v2\.3\.0/)
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client/)
+  // Updates are delegated to the Host: the block says where they live.
+  assert.match(flat, /插件管理器的「版本 \/ 更新」入口/)
+  // The plugin's own check is gone (copy, status, recheck button and retry).
+  assert.doesNotMatch(flat, /重新检查/)
+  assert.doesNotMatch(flat, /可更新到|已是最新版本|无法检查更新|检查中…/)
+  // Rendering must not trigger the removed release/upgrade requests either.
+  assert.equal(fetches.filter(function (item) { return /\/about|\/upgrade/.test(item.url) }).length, 0)
+})
+
+test('the settings About block still renders without a reported version', () => {
+  const { registered, React } = loadClient()
+  React.reset()
+  // The Host may omit `version` for an unavailable package; the block must not
+  // throw and must still show the name and repository.
+  const flat = JSON.stringify(renderTree(React, registered['plugins.detail.section#opencode-client']({ subject: SUBJECT })))
+  assert.match(flat, /关于 dsh-opencode-client/)
+  assert.match(flat, /https:\/\/github\.com\/yhuan416\/dsh-opencode-client/)
+  assert.doesNotMatch(flat, /"vundefined"|vundefined/)
 })
 
 test('the board page renders its first-frame skeleton before /board lands', () => {
@@ -343,7 +371,6 @@ test('a failed /usage renders a failure state with a working retry on the server
     { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
     null,
     function () {},
-    null,
     'HTTP 500 用量读取失败',
     function () { retries += 1 },
   )
@@ -365,7 +392,6 @@ test('a failed /usage refresh with data present uses the reserved 16px row inste
     { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
     usage,
     function () {},
-    null,
     'HTTP 500 用量读取失败',
     function () { retries += 1 },
   )

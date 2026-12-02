@@ -146,8 +146,8 @@ OpenCode 原生 UI。`lib/routes.js`（`/api/opencode-client/*`）与面向模�
 
 看板/洞察的数据流不是"一次性拉全再渲染"，而是**分层 + 渐进填充**：
 
-- **客户端单调度器**：所有轮询（board / insights / activity / skills / usage / upgrade）注册到同一个
-  1s tick 的 keyed 调度器，按优先级（board > insights/activity > usage/about/upgrade > skills）排队、
+- **客户端单调度器**：所有轮询（board / insights / activity / skills / usage）注册到同一个
+  1s tick 的 keyed 调度器，按优先级（board > insights/activity > usage > skills）排队、
   并发上限 3、重任务串行、同 key in-flight 去重；`visibilitychange` 只保留一个监听，回页时只补刷已到期任务。
 - **board store**：`/board` 的轮询收敛成一个共享 store（看板 / 注意力 toast / 设置页共用），
   5s 一跳，其中每 3 跳才 `refresh=1` 让远端重新采集，其余读宿主 observation 快照（`refresh=0`，
@@ -361,16 +361,11 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   **技能加载**按名计数；除独立 30 天活跃度外都是窗口内口径，脚注写明 OpenCode 无法提供的东西
   （逐日费用、token 构成、耗时拆解）。技能名来自懒加载的消息扫描（`/insights/skills`）；
   活跃度由 `/insights/activity` 提供（固定 30 天，会话/Token 二选一）。
-- **可升级提示** — 有新版时 server 卡片版本旁显示 `→ vX.Y.Z`（启动时查一次、之后每天一次；离线时不显示）。
-- **插件自身的版本 / 仓库 / 更新检查（1.1.0）** — 看板页头部显示 `vX.Y.Z` chip（点击开 GitHub 仓库），
-  有新版本时变成「可更新 vY」；插件设置区底部「关于」块显示版本、仓库链接、
-  `已是最新版本 / 可更新到 vY / 无法检查更新`、上次检查时间与「重新检查」。版本与仓库来自本包
-  `package.json`，最新版本查 **npm registry 的 `dist-tags.latest`**（宿主缓存 24 小时，失败 1 小时后重试；
-  看板 chip、设置区块与详情页标签共享一次加载，冷启动只打一次 registry）。npm 是安装通道，版本检查不会
-  再滞后于未发的 GitHub Release；tag 触发的 publish workflow 会同步创建 GitHub Release。离线 / 限流只降级
-  检查区并保留上次已知版本；
-  「更新」对 registry 安装（npm 安装也属于这一类）交给 DSH 原生流程；路径安装打开发布页并给出可复制的
-  `git -C <目录> pull --ff-only`；git 源安装（插件市场）更新走发布页 / 市场。
+- **插件自身身份（名称 / 版本 / 仓库）—— 静态「关于」块** — 插件设置区底部的「关于」块只显示插件名、
+  宿主报告的已安装版本和仓库链接，**不再自带升级检查**：2.3.0 起移除「可更新到 / 已是最新版本 /
+  重新检查」及自动检查请求与定时器（它会与宿主插件管理器的结论不一致）。**版本更新请使用上方插件管理器
+  的「版本 / 更新」入口**：那里列出可用版本并直接执行更新。`/about`、`/upgrade` 两条 HTTP 路由仅为兼容
+  外部脚本保留，插件 UI 不再调用。
 - **入口** — 左侧栏 `OpenCode` 入口打开看板；服务器行与看板卡片负责打开内嵌 UI。已去掉会话头
   按钮与右侧栏标签页。
 

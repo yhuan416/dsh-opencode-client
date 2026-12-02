@@ -90,30 +90,28 @@ assert.doesNotMatch(clientSource, /className: "dsh-oc-(?:top|panels)"[^}]*gridTe
 // set on the same tick it enters unseen, so the completion toast never fires.
 assert.match(clientSource, /payload\.needsMe \|\| \[\]\)\.concat\(payload\.unseen/)
 
-// About block: the Host owns version, repository and the GitHub release check.
-// The client must keep the route, the board chip, the settings block and the
-// version badge wired, and must not hardcode the version or repository itself.
-assert.match(clientSource, /fetch\("\/api\/opencode-client\/about" \+ \(force \? "\?refresh=1" : ""\)/)
+// About block: static identity only since 2.3.0 — the plugin name, the version
+// the Host reports for the installed package and the public repository link.
+// Version updates belong to the Host's plugin manager, so the client must not
+// run its own release/upgrade check: no `/about` or `/upgrade` request, no
+// upgrade timer, no 重新检查 / 可更新到 / 已是最新版本 copy. These assertions are
+// the source-level half; test/client-render.test.js renders the block.
 assert.match(clientSource, /function aboutBlock\(/)
-assert.match(clientSource, /function aboutChip\(/)
 assert.match(clientSource, /data-opencode-about/)
-assert.match(clientSource, /plugins\.detail\.badge/)
-assert.doesNotMatch(clientSource, /github\.com\/yhuan416\/dsh-opencode-client/)
-assert.doesNotMatch(clientSource, /"version":\s*"1\.\d+\.\d+"/)
-// One store feeds the chip, the settings block and the badge: per-component
-// fetches re-hit GitHub and leave the other surfaces stale after a recheck.
-assert.match(clientSource, /var aboutStore = \{/)
-assert.match(clientSource, /aboutStore\.listeners/)
-// Load failure must be visible, not indistinguishable from "still loading".
-assert.match(clientSource, /无法读取版本信息/)
-// Warn text needs the light-theme darkening (amber-500 on white is ~2:1); the
-// fill token stays for the dot.
-assert.match(clientSource, /var ABOUT_WARN_INK = "color-mix\(in srgb, var\(--dsw-alias-state-warn-primary/)
-// A path-linked checkout gets a copyable update command instead of a silent button.
-assert.match(clientSource, /"git -C " \+ localPath \+ " pull --ff-only"/)
-// The settings page used to call an undefined setLatestOpenCode in a swallowed
-// /upgrade request; the About work removed that dead fetch.
-assert.doesNotMatch(clientSource, /setLatestOpenCode\(payload\.latest\);[\s\S]{0,400}setInterval\(loadUpgrade, 86400000\)/)
+assert.match(clientSource, /"关于 " \+ OWNER/)
+assert.match(clientSource, /var ABOUT_REPOSITORY = "https:\/\/github\.com\/yhuan416\/dsh-opencode-client"/)
+assert.match(clientSource, /版本更新请使用上方插件管理器的「版本 \/ 更新」入口/)
+assert.doesNotMatch(clientSource, /"version":\s*"\d+\.\d+\.\d+"/)
+assert.doesNotMatch(clientSource, /\/api\/opencode-client\/about/)
+assert.doesNotMatch(clientSource, /\/api\/opencode-client\/upgrade/)
+assert.doesNotMatch(clientSource, /重新检查|可更新到|已是最新版本|无法检查更新|检查中…/)
+assert.doesNotMatch(clientSource, /schedulerEvery\("upgrade"/)
+assert.doesNotMatch(clientSource, /chromeErrors\.upgrade/)
+assert.doesNotMatch(clientSource, /plugins\.detail\.badge/)
+assert.doesNotMatch(clientSource, /function aboutChip\(|function AboutBadge|var aboutStore = \{/)
+// The old update hint printed an OpenCode CLI upgrade arrow in the server card;
+// it died with the /upgrade poll and must not come back as dead code.
+assert.doesNotMatch(clientSource, /可升级：opencode upgrade|function versionIsOlder\(/)
 
 // One polling clock for the board page: the old per-effect intervals drifted and
 // all fired together on tab focus; the page, toasts and settings share the store.
