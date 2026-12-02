@@ -30,7 +30,8 @@ dsh subagent provider (`opencode-<serverId>`).
 > **Two tracks, one core (2026-11-27)**: `[observe]` — the human-facing console (board, attention,
 > cost governance) — is the current priority and is being finished first; `[delegate]` — the
 > agent-facing tools and native subagent provider — follows in later releases. Both share one
-> transport and version-probing core. See `TODO.md` §10 for the per-track roadmap.
+> transport and version-probing core. See `TODO.md` §1/§2/§7 for the per-track roadmap, the HTTP
+> decisions and the archive log.
 >
 > **2.3.0 write surface**: the only new remote write is **reversible archiving** —
 > `PATCH /session/{id} {archived:true|false}` for sessions this plugin created by delegation
@@ -43,9 +44,11 @@ dsh subagent provider (`opencode-<serverId>`).
 `auto` probes `/api/info` through `@opencode/client` (`client.server.info()`) and records why a probe failed.
 See [Compatibility & versioning](#compatibility--versioning).
 
-> **Primary role**: register OpenCode as a native dsh subagent backend
-> (`opencode_subagent_<server>`) and expose remote sessions/workspaces as tools
-> (`opencode_prompt`, shell/git/read/find, catalogs). The embedded OpenCode
+> **Primary role**: register each OpenCode server as a native dsh subagent **provider**
+> (`opencode-<serverId>`, `lib/provider.js`) and expose remote sessions/workspaces as tools
+> (`opencode_prompt`, shell/git/read/find, catalogs). The per-server one-shot tool row is named
+> by the profile's `toolName` (the examples below use `opencode_subagent_<server>`), not by the
+> provider itself. The embedded OpenCode
 > Web UI is an optional convenience for full-fidelity work, not a replacement for the OpenCode
 > client.
 
@@ -307,7 +310,13 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `session.get` 404 after the PATCH only records `archiveHandledAt` (never `archivedAt`), and an
   unconfirmed read records no permanent marker (a retry for the sweep, plus a host log line). A
   profile without `storage-domain` keeps the registry in memory and the list says so — sessions
-  delegated before the restart stay unknown instead of being guessed. `opencode_search` and
+  delegated before the restart stay unknown instead of being guessed. It only covers delegations
+  **this plugin created after this version**: the durable registry does not exist in ≤ 2.2.1, so
+  pre-upgrade sessions are never auto-archived (nothing is guessed). `action=unarchive` clears
+  `archivedAt` but keeps `archiveHandledAt`, so the sweep never re-archives a session you restored;
+  the one migration exception (a session manually unarchived *before* upgrading has no
+  `archiveHandledAt` and may be archived once by the first sweep) is documented in
+  [COMPATIBILITY.md](COMPATIBILITY.md) (scope D upgrade notes). `opencode_search` and
   `opencode_children` still return archived sessions: archiving only affects the default views.
 - **Session search & diagnostics** — `opencode_search` (session search through the list endpoint's
   `search` filter), `opencode_mcp` (MCP server status).
@@ -409,7 +418,8 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   (latest / update-available / 重新检查) was removed in **2.3.0** because it could disagree with the
   Host's plugin manager, which already lists versions and runs updates. Version updates therefore live
   in the plugin manager's version area; the `/about` and `/upgrade` HTTP routes stay for compatibility
-  with external scripts, but the bundled UI no longer calls them.
+  with external scripts, but the bundled UI no longer calls them. Both are **deprecated** and planned
+  for removal in **3.0.0**.
 - **Fleet health (0.8.0, reworked in 1.2.1)** — the board and settings page show API-version drift
   and probe failure reasons, plus the event stream's *current* state (reconnecting / stopped, with
   the last error). Lifetime reconnect counts are diagnostics only: a stream that recovered once is

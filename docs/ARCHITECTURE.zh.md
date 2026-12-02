@@ -39,11 +39,18 @@ dsh web 宿主进程
 │   ├── lib/delegation-registry.js 持久化委派账本：本插件创建的会话（ctx.storageDomain），
 │   │                            归档资格、最小字段、fail-open
 │   ├── lib/session-archive.js   可逆归档：PATCH /session/{id} {archived}、分页归档状态读取、401/404/405 诊断
+│   ├── lib/auto-archive.js      可选的自动归档 sweep（范围 D）：候选过滤 → session.get 判活 → PATCH →
+│   │                            确认 → 单行退避 + 单 server 冷却；默认关闭，首轮 ~2 分钟后每小时一次，
+│   │                            单轮最多 50 次尝试
 │   ├── lib/run-usage.js         按会话累计 token/成本（来自 `session.step.ended`）
 │   ├── lib/structured.js        JSON Schema 子集校验（type/required/properties/items/enum）
-│   ├── lib/version.js          是否有新版：查官方更新服务（启动 + 每天一次，24 小时缓存，失败不显示）
+│   ├── lib/version.js           OpenCode 更新查询，2.3.0 起只服务 deprecated 的 `/upgrade` 路由
+│   │                            （外部脚本）；24h 成功 / 1h 失败缓存
+│   ├── lib/about.js             插件自身版本/仓库 + npm 发布查询，2.3.0 起只服务 deprecated 的
+│   │                            `/about` 路由（外部脚本；24h 成功 / 1h 失败缓存）
 │   ├── lib/board.js             /board、/list 行内状态与 opencode_board 共用的刷新器
-│   ├── lib/routes.js            /api/opencode-client/* 宿主路由（15 条：14 条 UI + /list，1.x 兼容承诺内，随 3.0.0 再评估）
+│   ├── lib/routes.js            /api/opencode-client/* 宿主路由（15 条：12 条 UI + `/about`、`/upgrade`
+│   │                            （deprecated，3.0.0 移除）+ `/list`（3.0.0 再评估））
 │   └── lib/tools.js             30 个面向模型的 opencode_* 工具
 └── lib/client.js                浏览器 bundle：「OpenCode Client」插件页区块
 
@@ -51,13 +58,15 @@ dsh web 宿主进程
 └── opencode serve               OpenCode 2 HTTP API（`/api/*` + Basic）+ SSE
 ```
 
+归档（`lib/session-archive.js`、`lib/auto-archive.js`）是**可逆的可见性运维**：只对持久化账本
+证明由本插件委派创建的会话 `PATCH {archived}`，不改消息/历史，也不删除会话。
+
 ## OpenCode 2 分层
 
 | 层 | OpenCode 2 | 代码 |
 |---|---|---|
 | 传输 / 认证 | 探测 `/api/info`（`client.server.info()`；Basic，用户名 `opencode`）；调用走 `@opencode/client`（`2.4.2`）；v1 应答以 `opencode.v1_unsupported` 拒绝 | `http.js`、`oc-client.js` |
-| 会话读面 | `/info`、`/project`（`canonical`）、`/session`（`{data,cursor}`、`location.directory`）、`/agent`（`id`/`name`/`mode`/`hidden`）、`/session/active` | `sessions.js` |
-| 会话读取 | `/info`、`/project`（`canonical`）、`/session`（`{data,cursor}`、`location.directory`；默认可见列表带 `archived:false`，历史聚合省略该参数，400 时去参重试一次 + 按 server 缓存能力位）、`/agent`、`/session/active` | `sessions.js` |
+| 会话读面 | `/info`、`/project`（`canonical`）、`/session`（`{data,cursor}`、`location.directory`；默认可见列表带 `archived:false`，历史聚合省略该参数，400 时去参重试一次 + 按 server 缓存能力位）、`/agent`、`/session/active` | `sessions.js` |
 | 消息 | `content[]`；按 `cursor` 分页（首页 `order=desc`），输出反转为旧→新 | `sessions.js` |
 | 模型 / 命令 / 工具发现 | `/provider` + `/model` + `/model/default`、`/command`、`/skill`、`/mcp`（`status` 对象）；无 tool-ids 端点 | `catalog.js` |
 | 委派 / 提示词 | `{text,files:[{uri,name}]}`；agent/model 为会话状态（创建时写入或 `POST /session/{id}/agent` / `/model`）；`/prompt` | `delegate.js`、`session-run.js`、`run.js` |
@@ -68,7 +77,7 @@ dsh web 宿主进程
 | 会话生命周期 | `PATCH /session/{id} {archived:true\|false}`（204）+ `session.get` 的 `time.archived` / `archived=true` 列表；可逆、仅委派会话，运行中默认拒绝（`force=true` 例外）；PATCH 后 404 只写 `archiveHandledAt` | `session-archive.js`、`delegation-registry.js` |
 | 看板洞察 | `/experimental/session/stats`（tools=detail）+ 会话计数的窗口聚合；日序列只含 steps | `insights.js` |
 | 技能使用 | 扫会话消息里的 `skill` 调用与 `input.id`（懒加载端点、10 分钟缓存、`truncated` 标记） | `skills.js` |
-| 升级提示 | 官方更新服务（本地 API 没有检查端点）；启动 + 每天一次、24 小时缓存，失败隐藏徽标 | `version.js` |
+| 升级提示 | **2.3.0 起仅供 deprecated 的 `/upgrade` 路由（外部脚本）**：官方更新服务（本地 API 没有检查端点）；24h 成功 / 1h 失败缓存。客户端不再启动检查：无版本 chip、无详情页 badge、无 server 卡升级箭头 | `version.js` |
 | 后台任务 | `/experimental/job`（实验性）列出运行中的任务；即使 `time.idle` 已置，看板仍显示 `background` | `jobs.js`、`observation.js` |
 | 已移除的 v1 端点 | 无 share/tool-ids；文本 find 与会话 todo 用 v2 原生能力补回（workspace `grep`；todo 从 `todowrite` 推导），绝不静默返回空数据 | `sessions.js`、`catalog.js`、`workspace.js` |
 
@@ -125,8 +134,8 @@ provider 按调用选择（`server` → `opencode-<id>`），一个工具服务�
 工具行，也不做自动路由。外部 provider 一次性（无 `send_message`），返回的 `childId` 就是远端会话
 id，之后可用 `opencode_prompt(session=)` 续聊。自 1.4.1 起异步路径已支持 `schema`（结果校验后以
 `Structured result:` 出现在完成通知）与远端 `agent`/`model`/`title` 选择（以插件私有的
-`opencodeSelection` 字段随 activation spec 透传）；附件在异步路径不支持（阻塞工具 2.0 已删除）
-自 1.4.1 弃用、2.0.0 移除。
+`opencodeSelection` 字段随 activation spec 透传）；附件在异步路径不支持：把文件放进远端工作区
+（1.5.0 的阻塞工具已于 2.0.0 移除）。
 
 ### SSE 管道
 

@@ -27,7 +27,8 @@ dsh 原生 subagent provider（`opencode-<serverId>`）。
 >
 > **一核两轨（2026-11-27）**：`[observe]` 观测台（消费者＝**人**：看板、注意力、成本治理）
 > **当前优先，先把观测做完善**；`[delegate]` 委派面（消费者＝**agent**：工具 + 原生子代理）
-> 在后续版本逐步推进。两者共用同一套传输与版本探测核心。分轨路线图见 `TODO.md` §10。
+> 在后续版本逐步推进。两者共用同一套传输与版本探测核心。分轨路线图、HTTP 面决策与归档记录见
+> `TODO.md` §1/§2/§7。
 >
 > **2.3.0 写面**：唯一新增的远端写是**可逆归档**——`PATCH /session/{id}
 > {archived:true|false}`，只作用于本插件委派创建的会话（不删除、不改消息/历史）。归档只是
@@ -37,10 +38,11 @@ dsh 原生 subagent provider（`opencode-<serverId>`）。
 **1.0.0 移除**；探测到 v1 会直接报「requires OpenCode 2.x」。`apiVersion: auto|2` 仍可用，
 `auto` 通过 `@opencode/client`（`client.server.info()`）探测 `/api/info` 并记录失败原因。详见 [兼容性与版本](#兼容性与版本)。
 
-> **定位**：核心能力是把 OpenCode 注册为 dsh 的**原生 subagent 后端**
-> （`opencode_subagent_<server>`），并把远端会话/工作区暴露为工具（
-> `opencode_prompt`、shell/git/read/find、各类目录）。嵌入的 OpenCode Web UI 只是可选的完整
-> 功能入口，不替代 OpenCode 客户端。
+> **定位**：核心能力是把每台 OpenCode server 注册为 dsh 的**原生 subagent provider**
+> （`opencode-<serverId>`，`lib/provider.js`），并把远端会话/工作区暴露为工具（
+> `opencode_prompt`、shell/git/read/find、各类目录）。每台 server 的一次性工具行由 profile 的
+> `toolName` 命名（下文示例用 `opencode_subagent_<server>`），不是 provider 本身的名字。嵌入的
+> OpenCode Web UI 只是可选的完整功能入口，不替代 OpenCode 客户端。
 
 ## 界面
 
@@ -288,7 +290,11 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   且不发任何请求**；不提供删除。确认语义与自动 sweep 一致：PATCH 后 `session.get` 404 只写
   `archiveHandledAt`（不写 `archivedAt`），GET 失败/未确认不写永久标记（只记 sweep 重试 + host
   日志）。profile 未挂载 `storage-domain` 时账本退化为内存并如实提示——重启前委派的会话会显示为
-  未知，而不是猜测。`opencode_search` / `opencode_children` 仍能看到归档会话：归档只影响默认视图。
+  未知，而不是猜测。只覆盖**本版之后、本插件创建的委派**：≤ 2.2.1 没有持久化账本，升级前的
+  存量不会被自动归档（不猜）。`action=unarchive` 清 `archivedAt` 但保留 `archiveHandledAt`，
+  所以 sweep 不会追着再归档你恢复过的会话；唯一的升级迁移例外（升级前手动恢复的存量没有
+  `archiveHandledAt`，可能被首个 sweep 再归档一次）见 [COMPATIBILITY.md](COMPATIBILITY.md)
+  的范围 D 升级说明。`opencode_search` / `opencode_children` 仍能看到归档会话：归档只影响默认视图。
 - **会话搜索 / 诊断** — `opencode_search`（通过列表端点的 `search` 过滤）、
   `opencode_mcp`（MCP 服务状态）。
 - **多 server** — 以数组配置，由客户端聚合（OpenCode 服务端没有联邦 API）。
@@ -365,7 +371,7 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   宿主报告的已安装版本和仓库链接，**不再自带升级检查**：2.3.0 起移除「可更新到 / 已是最新版本 /
   重新检查」及自动检查请求与定时器（它会与宿主插件管理器的结论不一致）。**版本更新请使用上方插件管理器
   的「版本 / 更新」入口**：那里列出可用版本并直接执行更新。`/about`、`/upgrade` 两条 HTTP 路由仅为兼容
-  外部脚本保留，插件 UI 不再调用。
+  外部脚本保留，插件 UI 不再调用；两者均已 **deprecated**，计划 **3.0.0 移除**。
 - **入口** — 左侧栏 `OpenCode` 入口打开看板；服务器行与看板卡片负责打开内嵌 UI。已去掉会话头
   按钮与右侧栏标签页。
 

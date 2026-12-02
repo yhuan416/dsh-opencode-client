@@ -3,7 +3,8 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**2.3.0 (unreleased)**: **reversible archiving for plugin-created sessions (scope B + C).**
+**2.3.0 (unreleased)**: **scope A board paging + scope B/C reversible archiving + scope D opt-in
+auto-archive + scope E settings-page upgrade-check removal.**
 New tool `opencode_session_archive` (tool count 29 → 30): `action=list` shows at most 50 sessions
 this plugin created by delegation (server/session/title/createdAt/stopReason/archive state, never
 message bodies), `action=archive|unarchive` hides/restores one through `PATCH /session/{id}`
@@ -40,9 +41,11 @@ after the stripped retry proves the parameter unsupported, those requests fail f
 400, the count degrades to `supported:false`, and `opencode_session_archive action=list` reports
 `archived=unknown` for sessions without an explicit `time.archived` (never `active` — the
 unfiltered fallback cannot distinguish the partitions) with a note explaining why. A normal 2.4
-server keeps serving both partitions and real active/archived states. No new host route; scope A's
-pagination/`truncated` behavior is
-unchanged apart from that filter. Archiving is a **visibility** feature for the default views
+server keeps serving both partitions and real active/archived states. No new host route. The paging
+change itself is scope A: the board aggregates up to three 500-row pages (~1500 sessions) and exposes
+`truncated`/`sessionLimit`, while `opencode_sessions` is **natural paging** (default `limit` 50, cap
+200, the server's own cursor continues right after the last printed row); the archive filter above
+does not change either paging semantic. Archiving is a **visibility** feature for the default views
 only: `opencode_search` and `opencode_children`/`sessionChildren` still return archived sessions (by
 design — the ids stay reachable), and the archive tool's `action=list` shows their state. Manual
 `opencode_session_archive action=archive` now refuses a
@@ -89,7 +92,10 @@ host route or tool. **Production note**: builds from before the `activityDeferre
 `autoArchiveAfterHours` in production on such a build. The option stays experimental and off by
 default; automatic archiving only covers **completed delegations this plugin created after this
 version** (the durable registry does not exist in ≤ 2.2.1, so older sessions are never auto-archived
-— nothing is guessed).
+— nothing is guessed). **Scope E — the UI's own upgrade check is removed**: the settings About
+block is static identity only, and version updates go through the Host's plugin manager; the
+`/about` and `/upgrade` routes are kept with an unchanged request/response shape for external
+scripts but are **deprecated**, with removal planned for `3.0.0`.
 
 **Scope D upgrade/rollback notes**: the new registry fields (`archiveHandledAt`,
 `activityDeferredAt`, `lastArchiveAttemptAt`, `archiveFailures`, `lastArchiveError`, and the
@@ -172,8 +178,9 @@ window exposed in `/board`. Also fixed: `schedulerSoon` retries during an in-fli
 dropped. `2.1.0` trimmed the host HTTP surface and moved transport to `@opencode/client`.
 
 **2.1.0** (2026-12-01, annotated tag `v2.1.0`): **HTTP surface trim + SDK-first
-transport.** The plugin's own host HTTP surface is down to **15 routes** (14 used by the bundled UI plus
-`/list`): 28 tool-mirror routes were removed (tool capabilities stay available through the tool layer and
+transport.** The plugin's own host HTTP surface is down to **15 routes** (14 used by the bundled UI at
+the time, plus `/list`; 2.3.0 removed the `/about` and `/upgrade` UI callers, so the bundled UI now
+calls 12): 28 tool-mirror routes were removed (tool capabilities stay available through the tool layer and
 `@opencode/client`; `/list` remains under the 1.x promise until 3.0.0). Transport now goes through the
 official `@opencode/client@2.4.2` wherever it can: version probe uses `server.info()` (with
 `redirect:'manual'`, parse-first and an 8 MiB streaming cap), usage uses
@@ -505,17 +512,22 @@ Covered by the 1.x compatibility promise:
 
 - `opencode_*` tool names and their documented parameters / return shape.
 - The config structure: `servers` (`id`/`url`/`password`/`directory`/`agent`/`model`/`apiVersion`/
-  `autoSeenDelegations`), `permission`, `question`, `pathMap`, `routing`.
+  `autoSeenDelegations`), `permission`, `question`, `pathMap`, `routing`, and `delegate`
+  (`autoArchiveAfterHours` — a **2.3.0 addition** to the public config surface; `0` = off unless
+  explicitly set).
 - The 15 host routes in the 1.x compatibility promise: the 12 routes the 1.x line already listed
   (`/api/opencode-client/board`, `/about`, `/list`, `/probe`, `/seen`, `/usage`, `/insights`,
   `/insights/activity`, `/insights/skills`, `/upgrade`, `/servers`, `/servers/remove`), plus
   `/delegations`, `/servers/update` and `/sse/retry`, which **2.1.0** explicitly brings under the
-  promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage: removal
-  is a major change, revisited at **`3.0.0`**.
+  promise (the bundled UI already called them). `/list` keeps its historical 1.x coverage and is
+  **revisited at `3.0.0`**; removal is not promised.
 - **`/upgrade` deprecated in 2.3.0 (not removed)**: the bundled UI stopped calling this route when
   the settings page dropped its own upgrade check (version updates now go through the Host's plugin
   manager). It stays in the promise with an unchanged request/response shape for external scripts;
   only the bundled UI no longer uses it, and removal is planned for **`3.0.0`**.
+- **`/about` deprecated in 2.3.0 (not removed)**: same scope E change — the About block is static
+  identity, so the bundled UI no longer calls the route. It stays in the promise with an unchanged
+  shape for external scripts, and removal is planned for **`3.0.0`** together with `/upgrade`.
 - **`/seen` server resolution (tightened in 2.1.1, not a removal)**: the route follows the tool-side
   contract — an omitted `server` is accepted only when one remote is configured, and an unknown id
   answers 400 instead of silently writing the read marker to the first configured server. The

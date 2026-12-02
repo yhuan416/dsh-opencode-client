@@ -328,6 +328,7 @@ const toolCountSources = [
   ['README.zh.md', readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8'), /tools<br\/>30 × opencode_\*/],
   ['README.zh.md', readFileSync(new URL('../README.zh.md', import.meta.url), 'utf8'), /30 个面向模型的 `opencode_\*` 工具/],
   ['docs/TOOLS.zh.md', readFileSync(new URL('../docs/TOOLS.zh.md', import.meta.url), 'utf8'), /本插件的 30 个面向模型的工具/],
+  ['CONTRIBUTING.md', readFileSync(new URL('../CONTRIBUTING.md', import.meta.url), 'utf8'), /the 30 `opencode_\*` model tools/],
 ]
 for (const entry of toolCountSources) assert.match(entry[1], entry[2], entry[0] + ' must advertise the current tool count')
 const contractTest = readFileSync(new URL('../test/tool-contract.test.js', import.meta.url), 'utf8')

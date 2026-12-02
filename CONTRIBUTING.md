@@ -68,7 +68,7 @@ private server, reproduce it with a minimal local server or redact the details.
 | `lib/routes.js` | `/api/opencode-client/*` host routes |
 | `lib/sessions.js` | sessions, messages, stats, pending, attribution |
 | `lib/insights.js` | 7/30-day insights and 30-day activity |
-| `lib/tools.js` | the 29 `opencode_*` model tools |
+| `lib/tools.js` | the 30 `opencode_*` model tools |
 | `lib/provider.js`, `lib/session-run.js` | native dsh subagent backend |
 | `lib/workspace.js`, `lib/manage.js`, `lib/catalog.js` | workspace, session management, catalogs |
 | `test/` | offline tests; `scripts/e2e-live.mjs` is the live check |
@@ -90,7 +90,7 @@ private server, reproduce it with a minimal local server or redact the details.
 
 Before opening a PR:
 
-- [ ] `npm run check` passes (currently 131 tests)
+- [ ] `npm run check` passes (currently 606 tests)
 - [ ] If you changed a runtime path, run the live e2e against OpenCode 2.4.x and paste the result
 - [ ] Update `CHANGELOG.md` for user-visible changes
 - [ ] Update `README.md` / `README.zh.md` or the relevant `docs/` page when behavior, config, tools
