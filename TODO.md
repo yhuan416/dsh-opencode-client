@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §6 不做。
 >
-> **当前版本 `2.3.0`**（2026-12-02，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02。
+> **当前版本 `2.3.1`**（2026-12-02，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 
 > **维护约定**（每版执行，不单独排期）：
@@ -48,7 +48,7 @@
 - OpenCode 版本升级导致异常（→ 版本矩阵 + nightly 契约测试）；
 - 明确需要某能力，且答得出属于哪一轨。
 
-## 1. 2.3.1（patch，条件性：仅在要开启 `delegate.autoArchiveAfterHours` 前）
+## 1. 2.3.2（patch，条件性：仅在要开启 `delegate.autoArchiveAfterHours` 前）
 
 `autoArchiveAfterHours` 默认 `0` 关闭，关闭时下列问题不触发；但**修复前不要把自动归档用于生产**
 （2.3.0 的自动归档仍是实验性，且只覆盖本版之后、本插件创建的 completed 委派）。

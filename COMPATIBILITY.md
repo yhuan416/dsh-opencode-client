@@ -6,7 +6,10 @@ channel, while a local checkout or an explicit git spec stays supported as the d
 The upstream base a release is written against is declared in `package.json`
 (`opencode.client` / `opencode.server`) instead of the version number, and the release gate keeps
 `opencode.client` equal to the pinned `@opencode/client` dependency.
-**2.3.0 (unreleased)**: **scope A board paging + scope B/C reversible archiving + scope D opt-in
+**2.3.1 (2026-12-02)**: configurable awaited-turn budget (`delegate.waitMs`; `0` = no deadline) and
+a timed-out wait no longer interrupts the remote turn; `package.json` declares `opencode.client` /
+`opencode.server` for the upstream build each release targets.
+**2.3.0**: **scope A board paging + scope B/C reversible archiving + scope D opt-in
 auto-archive + scope E settings-page upgrade-check removal.**
 New tool `opencode_session_archive` (tool count 29 → 30): `action=list` shows at most 50 sessions
 this plugin created by delegation (server/session/title/createdAt/stopReason/archive state, never
