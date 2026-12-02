@@ -130,7 +130,25 @@ write; tool count 28 → 29 (`@opencode/client` declared errors also keep `openc
 SDK errors, not JS/DOM names — and `status` when available, which is what makes the context tool's
 404 mapping explicit; HTTP status is not repeated in the message).
 
-**Current release: `2.2.1`** (2026-12-02, annotated tag `v2.2.1`): **auto-seen completion hardening.**
+**Current release: `2.3.0`** (2026-12-02, annotated tag `v2.3.0`): **pagination + reversible archiving.**
+Scope A adds a bounded board aggregate (up to three 500-row pages, ~1500 sessions) with
+`truncated`/`sessionLimit`, while `opencode_sessions` uses natural paging (default 50, cap 200, server
+cursor). Short pages followed by a non-empty cursor are probed once so a server that clamps the page
+size is not silently truncated. Scope B adds `opencode_session_archive` (list/archive/unarchive): the
+only new remote write is a reversible `PATCH /session/{id} {archived}` and only for sessions recorded
+in the plugin's own delegation ledger; running/stale rows need `force`, and nothing is deleted. Scope C
+persists that ledger through the host `ctx.storageDomain` (fail-open to memory), keeping completed runs
+(`live` + tombstone capacity) across restarts. Scope D adds opt-in `delegate.autoArchiveAfterHours`
+(default `0` = off; experimental): an hourly sweep archives completed delegated runs past the
+threshold, only when the ledger is durable, with backoff/server cooldown and no re-archive after a
+manual unarchive. Scope E removes the settings-page self upgrade check: updates come from the host
+plugin manager, `/about` and `/upgrade` stay with the same shapes but are deprecated (planned for
+3.0.0). Default views now pass `archived:false` (archived sessions leave the board/list); usage,
+insights and skills keep including archived sessions so their numbers still match OpenCode stats.
+Old servers that reject the query fall back once and are marked `archivedFilter:'unsupported'`.
+`2.2.1` hardened auto-seen completion.
+
+**2.2.1** (2026-12-02, annotated tag `v2.2.1`): **auto-seen completion hardening.**
 The idle watermark used for the remote read marker is now frozen when the wait selects this turn's
 idle (later completion events cannot replace it), the first assistant read is bounded to that turn
 (`notAfter`), and failure events newer than the selected watermark are ignored. A selected wait arms a

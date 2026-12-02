@@ -1,4 +1,4 @@
-## 2.3.0 (unreleased) — [observe] 看板分页 + [delegate] 委派会话可逆归档
+## 2.3.0 (2026-12-02) — [observe] 看板分页 + [delegate] 委派会话可逆归档
 
 `collectServer` 过去只抓一页 500 条 `session.list`；n100 在 2026-12-02 已 474 条，再涨就会静默
 丢会话。本次把首屏之后的 cursor 页聚合进来（最多 1500 条；整页 500 时 3 个请求，遍历请求总数
