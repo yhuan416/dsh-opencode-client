@@ -154,6 +154,9 @@ cursor」探针（200 钳位不再漏第 201+ 条归档会话），多 server `o
   `time.archived` 的会话标为 `archived=unknown`（附 note 说明「去参回退无法区分分区，不能当
   active」），不再把去参结果里的归档会话误标成 active；正常 2.4.2 server 的 active/archived
   状态不变。`readSessionState` 额外返回 `busyAt`（`time.busy`）供手工归档判活。
+- **`TODO.md` 重组为发版后路线图（docs）**：正文按「2.3.0 发布后使用观察期 → 2.3.1 条件性 autoArchive
+  硬化 → 2.4.0 观测规模/兼容 → 编排能力 → 3.0.0 契约清理」重排，保留暂缓/边界/上游阻塞/决策记录与
+  归档；已完成条目压缩为一行（细节仍以 CHANGELOG 为准），不再写死测试数。仅文档变更。
 
 
 ### Tests
