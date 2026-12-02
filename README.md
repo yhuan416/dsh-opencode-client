@@ -403,20 +403,13 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   30 days; the footnote states what OpenCode cannot provide (daily cost, token composition,
   duration breakdown). Skill names come from a lazy message scan (`/insights/skills`);
   the activity heatmap is served by `/insights/activity` (30 days, sessions/tokens).
-- **Upgrade hint** — each server card shows `→ vX.Y.Z` when a newer OpenCode is out (checked once at
-  startup and then daily against the official update service; no badge when offline).
-- **Plugin's own version / repository / update check (1.1.0)** — the board header carries a `vX.Y.Z`
-  chip (opens the GitHub repository) that turns into "可更新 vY" when a newer release exists; the
-  settings section ends with an About block: version, repository link, latest / update-available /
-  unavailable check, last-checked time and 重新检查. Version and repository come from this package's
-  `package.json`; the newest published version comes from the **npm registry** `dist-tags.latest`
-  (cached 24 h in the Host, retried after 1 h on failure; the board chip, settings block and detail
-  badge share one load, so a cold start spends one registry request). npm is the install channel, so
-  the check cannot lag behind an unpublished GitHub Release; the tag-driven publish workflow also
-  creates the matching GitHub Release. Offline / rate-limited checks degrade only the check area and
-  keep the last known version. 更新 hands registry installations (an npm install counts as one) to
-  DSH's own update flow; a path-linked checkout opens the release page and shows a copyable
-  `git -C <dir> pull --ff-only`; git installs (plugin market) update through the release page / market.
+- **Plugin identity (name / version / repository) — static About block** — the settings section ends
+  with an About block that only shows the plugin name, the installed version the Host reports for this
+  bundle, and the repository link. It runs **no release check of its own**: the old About update check
+  (latest / update-available / 重新检查) was removed in **2.3.0** because it could disagree with the
+  Host's plugin manager, which already lists versions and runs updates. Version updates therefore live
+  in the plugin manager's version area; the `/about` and `/upgrade` HTTP routes stay for compatibility
+  with external scripts, but the bundled UI no longer calls them.
 - **Fleet health (0.8.0, reworked in 1.2.1)** — the board and settings page show API-version drift
   and probe failure reasons, plus the event stream's *current* state (reconnecting / stopped, with
   the last error). Lifetime reconnect counts are diagnostics only: a stream that recovered once is

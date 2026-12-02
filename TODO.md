@@ -88,6 +88,9 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 `/list` 响应形状，其余测试只保留仍测保留路由的部分；CHANGELOG 记入 2.1.0（unreleased），
 分支 `chore/2.1.0-trim-http`。工具面能力不变。
 保留（客户端在用 + 1.x promise）：`/about`、`/board`、`/delegations`、`/insights`、`/insights/activity`、`/insights/skills`、`/list`、`/probe`、`/seen`、`/servers`、`/servers/remove`、`/servers/update`、`/sse/retry`、`/upgrade`、`/usage`。删除（无客户端调用方，共 28 条）：`/sessions`、`/messages`、`/fork`、`/summarize`、`/init`、`/children`、`/shell`、`/git/status`、`/git/diff`、`/file`、`/find`、`/models`、`/commands`、`/skills`、`/tools`、`/references`、`/command`、`/agents`、`/session-info`、`/share`、`/events`、`/status`、`/prompt`、`/abort`、`/search`、`/mcp`、`/progress`、`/session`。
+**2.3.0 更新**：设置页「关于」块移除自带升级检查后，`/upgrade`（原 server 卡片升级提示的消费者）
+与 `/about`（原「关于」块的消费者）都不再有插件 UI 调用方；两者仍由 2.1.0 的 HTTP 相容承诺覆盖，
+2.3.0 起标记 deprecated、响应形状不变，**计划 3.0.0 随 `/list` 一并移除**。
 
 ### 2.2 其他待裁
 

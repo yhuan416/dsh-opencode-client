@@ -81,6 +81,18 @@
 
 ### Changed
 
+- **设置页移除重复的升级检查，更新交给宿主插件管理器**：2.2.1 及更早版本里，插件设置区底部的
+  「关于」块会自己查 npm registry 并显示「已是最新版本 / 可更新到 vY / 重新检查」，与 dsh
+  插件管理器「版本」区的检查重复且可能结论不一致（宿主说可更新、插件说已最新）。
+  2.3.0 起「关于」块只保留**静态信息**——插件名、宿主报告的已安装版本、仓库链接——并提示
+  「版本更新请使用上方插件管理器的「版本 / 更新」入口」。同步移除所有插件自带升级检查的
+  客户端面：看板头部的版本 chip（原 `/about` 消费者）、插件标题旁的「可更新」badge
+  （`plugins.detail.badge`）、server 卡片的 `→ vX.Y.Z` OpenCode 升级提示（原 `/upgrade`
+  消费者）、`/upgrade` 的 1h 定时轮询与「版本检查失败 · 重试」chrome，以及 `aboutStore`
+  单例和 `chromeErrors.upgrade` 状态；客户端不再发 `/about`、`/upgrade` 请求，也不再产生
+  相关定时器。`/upgrade` 宿主路由**保留**（2.1.0 起的 HTTP 相容承诺、响应形状不变，仅供
+  外部脚本），标记 deprecated，计划 3.0.0 移除；`/about` 路由同样保留给外部脚本（UI 不再
+  调用）。其它区块的调度与远端请求不变。
 - **归档过滤下沉到调用方（`lib/sessions.js`）**：实测 OpenCode 2.4.2 在**省略** `archived`
   参数时把归档会话也一起返回（`archived=false` 才排除、`archived=true` 只列归档）。但 2.3.0
   早期实现把 `archived=false` 钉在共享 `collectServer` 里，连带 `/usage`（`collectCostByDirectory`）、
