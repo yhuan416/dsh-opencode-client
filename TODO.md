@@ -281,12 +281,24 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
 
 ### P3
 
-- [ ] **（2.3.0 终审 non-blocking，暂不实现）归档能力位/一致性收尾**：① `archived=true` 没有能力位，老服务端每轮仍 400；严格校验代理挡在 2.4 前时，去参回退可能把已归档会话当成 active（应将归档状态标 `unknown`）；
+- [x] **（2.3.0 终审 non-blocking，2.3.0 已修复）归档能力位/一致性收尾**：① `archived=true` 没有能力位，老服务端每轮仍 400；严格校验代理挡在 2.4 前时，去参回退可能把已归档会话当成 active（应将归档状态标 `unknown`）；
       ② 手工 archive 只看账本 `stopReason`，不判远端实时 busy（已 settle 但被续聊的会话仍可被手工藏掉）；
       ③ 看板截断时的归档校正扫描忽略传入 `signal`；
       ④ 去参重试失败时原始 400 的 cause 被遮蔽；
       ⑤ 能力位 Map 不随 server 移除清理；
       ⑥ 归档/取消归档成功后未 `invalidateSnapshot`（可见快照最多陈旧 10s）。
+      （2.3.0 / 2026-12-02 已修复：① `listSessionPage` 的 400/422 去参重试 + TTL 能力位覆盖
+      `archived:true`，`collectArchivedCount` 与归档分区共享；不支持时计数报 `supported:false`、
+      归档分区零请求快速失败，legacy 服务器/严格代理上的 `opencode_session_archive action=list`
+      把无显式 `time.archived` 的会话标为 `archived=unknown` 并附 note，正常 2.4.2 状态不变；
+      ② 已 settle 但远端仍在跑默认拒绝归档（看板 observation 行优先、否则 `session.get` 的
+      `time.busy > time.idle`；读不到实时状态时保持账本行为，工具描述已写明），`force=true` 才强制；
+      ③ signal 逐层透传到 `listSessionPartition`/`listSessionPage`（页间也检查），失败/中止回滚
+      `archivedScanAt` 让下一轮截断周期可重试，已知不支持时跳过扫描；④ 去参重试失败时把原始
+      400 挂到 `cause` 并保留 message 文本，重试错误的 code/status 分类不变、能力位不写入；
+      ⑤ `POST /servers/remove` 成功后按 `id+url` 清理能力位；⑥ PATCH 成功后
+      `invalidateSnapshot` 同时清 visible/all 两槽并推进 epoch，看板立即刷新。逐条改法与用例见
+      CHANGELOG `## 2.3.0`，无 defer 项；`npm run check` 583 项全绿。）
 
 - [x] **`Session.view` 水位冻结/白名单收尾（2.1.2 审查 non-blocking）**：① `pollV2` 首次捕获
       `observedAt` 后应冻结（后续 poll 不再覆盖）；② 同步负向补 `finish==='error'` 用例；③ `safety`

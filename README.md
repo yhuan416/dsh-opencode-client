@@ -249,6 +249,9 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   their totals still reconcile with the server-side stats. A 2.0–2.3 server or a strict proxy that
   rejects the flag gets one retry without it, a cached per-server capability, and a labelled
   fallback (`archivedFilter: 'unsupported'`), so the board never degrades offline over a filter.
+  The same capability bit covers `archived=true` (archive count / state partitions): once the
+  server is known unsupported the plugin stops asking, reports the archived count as unsupported
+  and shows the archive state as `unknown` rather than trusting the unfiltered fallback.
   A completed delegation clears OpenCode's own read marker when dsh consumes it, so it does not
   linger in "finished, not looked at"; failed and aborted runs stay there until you open them.
 - **Session listing** — tool `opencode_sessions`; rows include
@@ -277,7 +280,14 @@ On OpenCode 2 the plugin also normalizes these API differences for you:
   `truncated` when capped), and `action=archive|unarchive` hides/restores one through
   `PATCH /session/{id}` `{archived:true|false}` (OpenCode ≥ 2.4; the installed client forwards the
   field). A delegation whose run is still in progress (`stopReason` empty) is refused with the
-  reason and **no request is sent**; `force=true` is the explicit override. Eligibility comes from
+  reason and **no request is sent**; `force=true` is the explicit override. A *settled* delegation
+  is also refused when the remote is still busy — a fresh board observation row or a
+  `session.get` read with `time.busy > time.idle` (the user continued it) — and only falls back to
+  the ledger check when no live state can be read. A successful archive/unarchive drops both
+  cached listings, so the board swaps the row immediately instead of after its 10 s snapshot. On a
+  pre-2.4 server or a strict proxy that rejects the `archived` list filter, `action=list` reports
+  `archived=unknown` (never `active`) and says why: the stripped fallback cannot tell the
+  partitions apart. Eligibility comes from
   a small durable registry persisted through the host's `storageDomain` (minimal
   server/session/timestamps/reason fields, no prompts or credentials; one writer per domain — one
   profile, one dsh process); a session created by hand is refused with the reason and **no request

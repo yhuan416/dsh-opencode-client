@@ -243,7 +243,9 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   作用域**的：`/usage`、insights 与 skills 继续用「含归档」列表，保证与 stats 对账；2.0–2.3
   或严格代理拒绝该参数时同一请求去参重试一次、按 server 缓存能力位，并在
   `archivedFilter: 'unsupported'` 标注后回退 2.2.1 形状（含归档），不会让整台 server 的看板
-  因此退化离线（归档计数仍用 `archived=true`）。
+  因此退化离线。同一条能力位也覆盖 `archived=true`（归档计数/归档状态分区）：一旦判定不支持，
+  插件不再反复试探，归档计数报 `supported:false`，归档状态显示 `unknown` 而不是拿「去参回退」
+  的结果把归档会话误标成 active。
 - **会话列表** — 工具 `opencode_sessions`；每行在服务端提供时带
   model（含 `#variant`）、agent、outcome 与 cost。`archived=true` 列出归档会话，
   `cursor`/`nextCursor` 可翻过首屏 500 条快照。
@@ -270,7 +272,11 @@ OpenCode 2 上插件还会替你吸收这些 API 差异：
   按 cursor 最多读 3 页 ≈1500 行，触顶时给 `truncated` note）；
   `action=archive|unarchive` 通过 `PATCH /session/{id}` `{archived:true|false}` 隐藏/恢复
   （需 OpenCode ≥ 2.4；当前 SDK 已透传该字段）。**运行中的委派（`stopReason` 为空）默认拒绝
-  归档且零 PATCH**，`force=true` 才强制——避免把正在工作的会话从看板隐藏。资格只看持久化委派
+  归档且零 PATCH**，`force=true` 才强制——避免把正在工作的会话从看板隐藏。账本显示已 settle
+  但远端仍在跑（续聊过：看板 observation 行，或 `session.get` 的 `time.busy > time.idle`）同样
+  默认拒绝；实时状态读不到时退回只判账本（工具描述已写明）。归档/恢复成功后同时清掉两种列表
+  快照，看板立即换边而不是最多等 10s。server 不支持归档过滤（2.0–2.3 或严格代理）时，list 的
+  归档状态显示 `unknown`（绝不写 active）并说明原因。资格只看持久化委派
   账本（经宿主 `storageDomain` 落盘，最小字段 server/session/时间/原因，不存 prompt 与凭据；
   假设一个 domain 只有一个写者＝一个 profile 一个 dsh 进程）；**不是委派创建的会话会明确拒绝
   且不发任何请求**；不提供删除。确认语义与自动 sweep 一致：PATCH 后 `session.get` 404 只写

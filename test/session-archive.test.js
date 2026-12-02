@@ -15,7 +15,7 @@ import http from 'node:http'
 import { normalizeServers } from '../lib/config.js'
 import { resetOcClients } from '../lib/oc-client.js'
 import { createDelegationRegistry } from '../lib/delegation-registry.js'
-import { collectSessionArchiveStates, LIST_MAX_PAGES } from '../lib/session-archive.js'
+import { collectArchivedSessionIds, collectSessionArchiveStates, LIST_MAX_PAGES } from '../lib/session-archive.js'
 import { makeToolHarness } from './helpers/tool-harness.js'
 
 function startServer(handler) {
@@ -518,6 +518,197 @@ test('a capped partition reports truncation instead of silently mislabelling old
     assert.equal(result.notes.filter(function (note) { return /session list truncated after 1500 rows/.test(note) }).length, 2,
       'both partitions report the truncation: ' + JSON.stringify(result.notes))
     assert.equal(result.states.get('ses_unlisted').found, false, 'an id the lists did not return still falls back to session.get (404 here)')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('on a strict proxy the archive list marks state unknown and explains it, instead of calling sessions active', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [
+    { serverId: 'v2', sessionId: 'ses_strict_active', createdAt: 1000, stopReason: 'completed' },
+    { serverId: 'v2', sessionId: 'ses_strict_archived', createdAt: 1001, stopReason: 'error' },
+  ] })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') !== null) {
+        return reply(response, 400, { error: 'unknown query parameter: archived' })
+      }
+      // A strict proxy: the stripped retry returns the unfiltered 2.2.1 shape.
+      return reply(response, 200, {
+        data: [
+          sessionBody('ses_strict_active', 'active delegation'),
+          sessionBody('ses_strict_archived', 'archived delegation'),
+        ],
+        cursor: {},
+      })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const text = await archiveTool([makeServer(fake.url)], registry).execute({ server: 'v2', action: 'list' })
+    assert.match(text, /- ses_strict_active · "active delegation" · .* · completed · archived=unknown/)
+    assert.match(text, /- ses_strict_archived · "archived delegation" · .* · error · archived=unknown/)
+    assert.doesNotMatch(text, /· active$/, 'an unfilterable listing must never label a row active')
+    assert.match(text, /note: archived filter unsupported by this server .*unknown, not active/)
+    const listRequests = fake.requests.filter(function (request) { return request.url.startsWith('/api/session?') })
+    assert.equal(listRequests.length, 2, 'the active walk probes once (400 + stripped retry); the archived partition is skipped')
+    assert.match(listRequests[0].url, /archived=false/)
+    assert.equal(listRequests[1].url.indexOf('archived=') < 0, true, listRequests[1].url)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a settled delegation whose remote is still running is refused by default and allowed with force=true', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_continued', createdAt: 1000, stopReason: 'completed' }] })
+  let archived = false
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH' && request.url === '/api/session/ses_continued') {
+      archived = JSON.parse(request.body).archived === true
+      return reply(response, 204)
+    }
+    if (request.method === 'GET' && request.url === '/api/session/ses_continued') {
+      // time.busy > time.idle: a turn was started after the last settle.
+      return reply(response, 200, {
+        data: { id: 'ses_continued', title: 'continued delegation', time: { created: 1000, busy: 2000, idle: 1500, archived: archived ? 4242 : undefined } },
+      })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const tool = archiveTool([makeServer(fake.url)], registry)
+    const refused = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_continued' })
+    assert.match(refused, /is still running on the remote \(the delegation settled, but session\.get \(time\.busy > time\.idle\) reports it busy\)/)
+    assert.match(refused, /refusing \(pass force=true to archive anyway\)/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 0,
+      'a live remote must not be patched without force')
+    assert.equal(registry.get('v2', 'ses_continued').archivedAt, null)
+
+    const forced = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_continued', force: true })
+    assert.match(forced, /^archived ses_continued on v2 \(PATCH accepted; session\.get confirms time\.archived\)/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1)
+    assert.equal(registry.get('v2', 'ses_continued').archivedAt, 4242)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a fresh board observation row marks a settled delegation running without any remote request', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_obs', createdAt: 1000, stopReason: 'completed' }] })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    return reply(response, 404, {})
+  })
+  try {
+    const observation = {
+      rows: function () { return [{ sessionId: 'ses_obs', status: 'running', stale: false }] },
+    }
+    const tool = makeToolHarness([makeServer(fake.url)], { delegationRegistry: registry, board: { observation: observation } }).tool('opencode_session_archive')
+    const refused = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_obs' })
+    assert.match(refused, /is still running on the remote .*the board observation reports it busy/)
+    assert.equal(fake.requests.length, 0, 'a fresh observation row answers the liveness question for free')
+    assert.equal(registry.get('v2', 'ses_obs').archivedAt, null)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('when the live state cannot be read, archive keeps the documented ledger-only behaviour', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_nolive', createdAt: 1000, stopReason: 'completed' }] })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH') return reply(response, 204)
+    if (request.method === 'GET') return reply(response, 500, { error: 'live state unavailable' })
+    return reply(response, 404, {})
+  })
+  try {
+    const text = await archiveTool([makeServer(fake.url)], registry).execute({ server: 'v2', action: 'archive', session: 'ses_nolive' })
+    assert.match(text, /PATCH accepted; state not verified: .*retry bookkeeping recorded/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1,
+      'an unreadable live state must not turn into a refusal (ledger-only fallback is documented)')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a confirmed archive/unarchive invalidates both cached listings so the default view refreshes immediately', async function () {
+  resetOcClients()
+  const registry = makeRegistry({ rows: [{ serverId: 'v2', sessionId: 'ses_refresh', createdAt: 1000, stopReason: 'completed' }] })
+  let archived = false
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH' && request.url === '/api/session/ses_refresh') {
+      archived = JSON.parse(request.body).archived === true
+      return reply(response, 204)
+    }
+    if (request.method === 'GET' && request.url === '/api/session/ses_refresh') {
+      return reply(response, 200, { data: sessionBody('ses_refresh', 'refresh me', { archived: archived ? 4242 : undefined }) })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const server = makeServer(fake.url)
+    const tool = archiveTool([server], registry)
+    const before = typeof server.snapshotEpoch === 'number' ? server.snapshotEpoch : 0
+    await tool.execute({ server: 'v2', action: 'archive', session: 'ses_refresh' })
+    assert.equal(server.snapshotEpoch, before + 1, 'archive must bump the snapshot epoch')
+    assert.equal(server.snapshot, undefined, 'the include-archived slot is dropped')
+    assert.equal(server.visibleSnapshot, undefined, 'the visible slot is dropped too (shared helper semantics)')
+
+    server.snapshot = { at: Date.now(), value: {} }
+    server.visibleSnapshot = { at: Date.now(), value: {} }
+    await tool.execute({ server: 'v2', action: 'unarchive', session: 'ses_refresh' })
+    assert.equal(server.snapshotEpoch, before + 2, 'unarchive bumps the epoch as well')
+    assert.equal(server.snapshot, undefined)
+    assert.equal(server.visibleSnapshot, undefined)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('the truncated-listing archived scan stops paging when the caller aborts', async function () {
+  resetOcClients()
+  const controller = new AbortController()
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.url.startsWith('/api/session?')) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') === 'true') {
+        // Abort as soon as the first page arrives: the walk must not ask for a
+        // second page (two pages would be the un-aborted default).
+        controller.abort()
+        const page = []
+        for (let index = 0; index < 500; index += 1) page.push(sessionBody('ses_arch_' + index, 'archived'))
+        return reply(response, 200, { data: page, cursor: { next: 'page-2' } })
+      }
+      return reply(response, 200, { data: [], cursor: {} })
+    }
+    return reply(response, 404, {})
+  })
+  try {
+    const server = makeServer(fake.url)
+    await assert.rejects(collectArchivedSessionIds(server, { signal: controller.signal }), function (error) {
+      assert.equal(error.code, 'opencode.aborted')
+      return true
+    })
+    const archivedRequests = fake.requests.filter(function (request) {
+      return request.url.startsWith('/api/session?') && request.url.indexOf('archived=true') >= 0
+    })
+    assert.equal(archivedRequests.length, 1, 'the abort stopped the two-page walk after the first page')
+
+    // An already-aborted signal must not buy a single request.
+    const before = fake.requests.length
+    const pre = new AbortController()
+    pre.abort()
+    await assert.rejects(collectArchivedSessionIds(server, { signal: pre.signal }))
+    assert.equal(fake.requests.length, before, 'no request after the caller already went away')
   } finally {
     await fake.close()
   }

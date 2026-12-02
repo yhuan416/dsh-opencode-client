@@ -19,7 +19,13 @@ import assert from 'node:assert/strict'
 import http from 'node:http'
 
 import { normalizeServers } from '../lib/config.js'
-import { collectServer, collectSessionRows, resetArchivedFilterCapability } from '../lib/sessions.js'
+import {
+  collectArchivedCount,
+  collectServer,
+  collectSessionRows,
+  resetArchivedFilterCapability,
+} from '../lib/sessions.js'
+import { collectSessionArchiveStates, listSessionPartition } from '../lib/session-archive.js'
 
 const NOW = 1_760_000_000_000
 
@@ -53,6 +59,14 @@ function startServer(options) {
           statuses.push(400)
           response.writeHead(400, { 'content-type': 'application/json' })
           response.end(JSON.stringify({ error: 'unknown query parameter: archived' }))
+          return
+        }
+        // The stripped retry can fail too (a real outage behind the 400):
+        // option for the cause-preservation test.
+        if (typeof opts.withoutArchivedStatus === 'number' && archived === null) {
+          statuses.push(opts.withoutArchivedStatus)
+          response.writeHead(opts.withoutArchivedStatus, { 'content-type': 'application/json' })
+          response.end(JSON.stringify({ error: 'downstream boom' }))
           return
         }
         const rows = archived === 'false' ? [ACTIVE] : (archived === 'true' ? [ARCHIVED] : [ACTIVE, ARCHIVED])
@@ -190,5 +204,127 @@ test('opencode_sessions default view uses the visible listing and reports the fa
     assert.equal(result.count, 1, 'a normal server returns only the default-visible session')
   } finally {
     await plain.close()
+  }
+})
+test('archived=true shares the negative capability bit: a strict proxy degrades the count once, then fails fast', async function () {
+  resetArchivedFilterCapability()
+  const fake = await startServer({ strict: true })
+  try {
+    const server = serverFor(fake.url)
+    const count = await collectArchivedCount(server)
+    assert.equal(count.supported, false, 'the archived partition is unreadable, so the count degrades instead of throwing')
+    assert.match(count.error, /does not support the `archived` session-list filter/)
+    let urls = fake.sessionUrls()
+    assert.equal(urls.length, 2, 'archived=true was probed once: the rejected request plus the stripped retry')
+    assert.match(urls[0], /archived=true/)
+    assert.equal(urls[1].indexOf('archived=') < 0, true, 'the retry omits the unknown parameter: ' + urls[1])
+    assert.equal(fake.rejects(), 1)
+
+    // The capability is now cached: the archived partition rejects without a
+    // request instead of paying the 400 (and the retry) again.
+    const before = fake.sessionUrls().length
+    await assert.rejects(listSessionPartition(server, true), function (error) {
+      assert.equal(error.code, 'opencode.archived-filter-unsupported')
+      return true
+    })
+    assert.equal(fake.sessionUrls().length, before, 'no request once the capability is known unsupported')
+    assert.equal(fake.rejects(), 1)
+
+    // TTL reset probes again (the server may have been upgraded).
+    resetArchivedFilterCapability()
+    server.archivedCache = undefined
+    const retried = await collectArchivedCount(server)
+    assert.equal(retried.supported, false)
+    assert.equal(fake.rejects(), 2, 'after the capability expires the archived request is probed again')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('on a strict proxy the archive-state list marks sessions unknown, never active', async function () {
+  resetArchivedFilterCapability()
+  const fake = await startServer({ strict: true })
+  try {
+    const result = await collectSessionArchiveStates(serverFor(fake.url), ['ses_active', 'ses_archived'])
+    assert.equal(result.states.get('ses_active').archived, undefined, 'the unfiltered fallback cannot prove a session is active')
+    // An explicit `time.archived` still wins when the response body carries it:
+    // the proxy may validate the query parameter while a 2.4 server answers.
+    assert.equal(result.states.get('ses_archived').archived, true, 'an explicit archived marker survives the fallback')
+    assert.equal(result.notes.some(function (note) { return /archive state of these sessions is unknown, not active/.test(note) }), true,
+      'the output explains why the state is unknown: ' + JSON.stringify(result.notes))
+    const urls = fake.sessionUrls()
+    assert.equal(urls.length, 2, 'only the active walk probes (400 + stripped retry); the archived partition is skipped')
+    assert.match(urls[0], /archived=false/)
+    assert.equal(urls[1].indexOf('archived=') < 0, true, 'the retry is the stripped active listing: ' + urls[1])
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a normal 2.4 server still reports real active/archived states (no unknown fallback)', async function () {
+  resetArchivedFilterCapability()
+  const fake = await startServer()
+  try {
+    const result = await collectSessionArchiveStates(serverFor(fake.url), ['ses_active', 'ses_archived'])
+    assert.equal(result.states.get('ses_active').archived, false)
+    assert.equal(result.states.get('ses_archived').archived, true)
+    assert.equal(result.notes.some(function (note) { return /unknown/.test(note) }), false)
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a failed stripped retry keeps the original unknown-parameter 400 in its cause without changing classification', async function () {
+  resetArchivedFilterCapability()
+  const fake = await startServer({ strict: true, withoutArchivedStatus: 503 })
+  try {
+    const server = serverFor(fake.url)
+    await assert.rejects(collectServer(server, { archived: false }), function (error) {
+      assert.equal(error.code, 'opencode.client', 'the classification is the retry failure\'s, not the original 400\'s')
+      assert.equal(error.status, 503)
+      assert.match(error.message, /unknown query parameter: archived/, 'the original 400 reason stays visible in the merged message')
+      assert.ok(error.cause, 'the original 400 is attached as cause')
+      assert.match(String(error.cause.message), /unknown query parameter: archived/)
+      return true
+    })
+    // The stripped retry failed, so the capability must NOT be cached: the next
+    // visible listing pays the probe again instead of silently skipping it.
+    const before = fake.sessionUrls().length
+    await assert.rejects(collectServer(server, { archived: false }))
+    const urls = fake.sessionUrls().slice(before)
+    assert.equal(urls.length, 2, 'the probe + retry are attempted again')
+    assert.match(urls[0], /archived=false/, 'the failed probe was not remembered as unsupported')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('removing a server clears its cached negative capability (id+url), so a re-add probes again', async function () {
+  resetArchivedFilterCapability()
+  const fake = await startServer({ strict: true })
+  try {
+    const server = serverFor(fake.url)
+    await collectServer(server, { archived: false })
+    assert.equal(fake.rejects(), 1, 'the first visible listing learns the capability')
+    const { createRoutes } = await import('../lib/routes.js')
+    const { createObservation } = await import('../lib/observation.js')
+    const routes = createRoutes({
+      servers: [server],
+      delegate: {},
+      observation: createObservation(),
+      board: { observedById: function () { return new Map() }, refreshAll: function () { return Promise.resolve() }, snapshot: function () { return { needsMe: [], running: [], idle: [], idleCount: 0, unknown: [] } }, serverInfo: function () { return undefined } },
+      config: { remove: function () { return Promise.resolve({ ok: true }) } },
+      normalizeServers: normalizeServers,
+    })
+    const remove = routes.find(function (route) { return route.path === '/api/opencode-client/servers/remove' })
+    assert.ok(remove, 'servers/remove route is registered')
+    const response = await remove.fetch({ url: '/api/opencode-client/servers/remove', json: function () { return Promise.resolve({ id: 'server-a' }) } })
+    assert.equal((await response.json()).ok, true)
+    // Capability forgotten: the next visible listing probes archived=false again.
+    server.visibleSnapshot = undefined
+    await collectServer(server, { archived: false })
+    assert.equal(fake.rejects(), 2, 'the removed server no longer has a cached capability')
+  } finally {
+    await fake.close()
   }
 })

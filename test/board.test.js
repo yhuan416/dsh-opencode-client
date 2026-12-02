@@ -1024,3 +1024,56 @@ test('a truncated listing corrects archived rows that the page floor would other
     await fake.close()
   }
 })
+
+test('a failed truncated-listing archived scan is retried on the next cycle (the 60 s throttle rolls back)', async function () {
+  const { createBoard } = await import('../lib/board.js')
+  const { invalidateSnapshot } = await import('../lib/snapshot.js')
+  const pages = sessionPages(4, 'ses_vis_')
+  const ARCHIVED_OLD = { id: 'ses_archived_old', title: 'archived long ago', directory: '/tmp', time: { updated: NOW - 5000 * 1000 } }
+  let archivedRequests = 0
+  const fake = await startRawServer({
+    '/api/info': { body: { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': { body: { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': function (request) {
+      const url = new URL(request.url, 'http://localhost')
+      if (url.searchParams.get('archived') === 'true') {
+        archivedRequests += 1
+        // First scan fails transiently: the board must not keep the 60 s
+        // throttle armed, or the phantom row would survive a whole minute.
+        if (archivedRequests === 1) return { status: 500, body: { error: 'boom' } }
+        return { body: { data: [ARCHIVED_OLD], cursor: { next: null } } }
+      }
+      const cursor = url.searchParams.get('cursor')
+      const index = cursor === null ? 0 : Number(cursor.slice('cursor-'.length))
+      const page = pages[index]
+      if (page === undefined) return { body: { data: [], cursor: { next: null } } }
+      return { body: { data: page, cursor: { next: index + 1 < pages.length ? 'cursor-' + (index + 1) : null } } }
+    },
+    '/api/session/active': { body: { data: {} } },
+    '/api/form': { body: { data: [] } },
+    '/api/permission/request': { body: { data: [] } },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const server = servers[0]
+    const observation = createObservation()
+    observation.observeIdentity('server-a', { id: ARCHIVED_OLD.id, title: ARCHIVED_OLD.title, updatedAt: NOW - 5000 * 1000 })
+    const board = createBoard({ servers: servers, observation: observation })
+    await board.refreshServer(server)
+    assert.equal(archivedRequests, 1, 'the first truncated cycle scanned once and failed')
+    assert.equal(server.archivedScanAt, undefined, 'a failed scan must not burn the 60 s throttle window')
+    assert.equal(observation.rows('server-a').some(function (row) { return row.sessionId === ARCHIVED_OLD.id }), true,
+      'the failed scan could not correct the row yet')
+
+    // Next cycle: the throttle is rolled back, so the scan runs again and drops
+    // the archived ghost from the visible listing correction.
+    invalidateSnapshot(server)
+    await board.refreshServer(server)
+    assert.equal(archivedRequests, 2, 'the next truncated cycle retries immediately instead of waiting 60 s')
+    assert.equal(observation.rows('server-a').some(function (row) { return row.sessionId === ARCHIVED_OLD.id }), false,
+      'the retried scan corrects the archived row')
+    assert.equal(typeof server.archivedScanAt, 'number', 'a successful scan arms the throttle again')
+  } finally {
+    await fake.close()
+  }
+})
