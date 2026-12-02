@@ -36,7 +36,9 @@ dsh 原生 subagent provider（`opencode-<serverId>`）。
 
 **兼容性**：**仅支持 OpenCode 2.x**（`/api/*` + HTTP Basic 认证）。v1（1.18.x）在 0.7.2 冻结、
 **1.0.0 移除**；探测到 v1 会直接报「requires OpenCode 2.x」。`apiVersion: auto|2` 仍可用，
-`auto` 通过 `@opencode/client`（`client.server.info()`）探测 `/api/info` 并记录失败原因。详见 [兼容性与版本](#兼容性与版本)。
+`auto` 通过 `@opencode/client`（`client.server.info()`）探测 `/api/info` 并记录失败原因。上游基座
+写在 `package.json` 的 `opencode.client` / `opencode.server` 里（不占插件版本号），`client` 与锁定的
+`@opencode/client` 由发布门禁保证一致。详见 [兼容性与版本](#兼容性与版本)。
 
 > **定位**：核心能力是把每台 OpenCode server 注册为 dsh 的**原生 subagent provider**
 > （`opencode-<serverId>`，`lib/provider.js`），并把远端会话/工作区暴露为工具（

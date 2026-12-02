@@ -42,7 +42,9 @@ dsh subagent provider (`opencode-<serverId>`).
 1.18.x) was frozen in 0.7.2 and removed in **1.0.0** — a v1 server now fails with a clear
 "requires OpenCode 2.x" error. `apiVersion: auto|2` is accepted;
 `auto` probes `/api/info` through `@opencode/client` (`client.server.info()`) and records why a probe failed.
-See [Compatibility & versioning](#compatibility--versioning).
+The upstream base a release targets is declared in `package.json` (`opencode.client` / `opencode.server`)
+rather than in the version number; the release gate keeps `opencode.client` equal to the pinned
+`@opencode/client`. See [Compatibility & versioning](#compatibility--versioning).
 
 > **Primary role**: register each OpenCode server as a native dsh subagent **provider**
 > (`opencode-<serverId>`, `lib/provider.js`) and expose remote sessions/workspaces as tools
