@@ -36,7 +36,9 @@ dsh 原生 subagent provider（`opencode-<serverId>`）。
 
 **兼容性**：**仅支持 OpenCode 2.x**（`/api/*` + HTTP Basic 认证）。v1（1.18.x）在 0.7.2 冻结、
 **1.0.0 移除**；探测到 v1 会直接报「requires OpenCode 2.x」。`apiVersion: auto|2` 仍可用，
-`auto` 通过 `@opencode/client`（`client.server.info()`）探测 `/api/info` 并记录失败原因。详见 [兼容性与版本](#兼容性与版本)。
+`auto` 通过 `@opencode/client`（`client.server.info()`）探测 `/api/info` 并记录失败原因。上游基座
+写在 `package.json` 的 `opencode.client` / `opencode.server` 里（不占插件版本号），`client` 与锁定的
+`@opencode/client` 由发布门禁保证一致。详见 [兼容性与版本](#兼容性与版本)。
 
 > **定位**：核心能力是把每台 OpenCode server 注册为 dsh 的**原生 subagent provider**
 > （`opencode-<serverId>`，`lib/provider.js`），并把远端会话/工作区暴露为工具（
@@ -442,6 +444,7 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
       failover: true             # start 发布前失败时换下一台
     delegate:                    # 委派生命周期（整机生效）
       autoArchiveAfterHours: 0   # 0 = 关闭（默认）；72 = completed 的委派会话完成 3 天后自动归档
+      waitMs: 900000             # 一轮 turn 的等待上限（毫秒，默认 15 分钟）；0 = 不设上限
 ```
 
 `delegate.autoArchiveAfterHours`（默认 `0` = 关闭）开启自动 sweep：每小时最多一次，把「运行
@@ -459,6 +462,17 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 （内存账本）时 sweep 暂停——内存账本无法跨重启识别委派来源。最近一次 sweep 可在
 `GET /api/opencode-client/board` 的 `autoArchive`（默认关闭时也在，`enabled:false`；
 `lastSweepAt`、`lastArchived`、`lastError` …）与 host 日志里查看。
+
+`delegate.waitMs`（默认 `900000` = 15 分钟；必须是 YAML **数字**，写成字符串 `"0"` 会回落默认、
+不是无上限）是一轮 turn 的等待上限，作用于
+`opencode_delegate`、`opencode_prompt(wait=true)`、`opencode_command` 与 `opencode_init`；`0` 表示
+不设上限（等 CI / pipeline 这类长任务）。到点只是**停止等待**并返回 `opencode: timeout`：插件不再
+中止远端会话（dsh 在 activation 结算后会 dispose；dispose 现在只在「尚未结算」即真正取消时
+`POST /interrupt`），该轮继续在远端跑，可用 `opencode_progress`、`opencode_prompt(session=)` 或
+看板接着看。要主动停掉远端运行请用 `opencode_abort`：超时结算时交互桥、账本行与已读标记都已释放，
+那个 turn 会在**无人值守**下继续跑（权限/提问不再路由），请尽快续看或中止。续看时用
+`opencode_prompt(session=...)` 的默认 `wait=false` + `opencode_progress` 轮询；远端还在跑时不要再用
+`wait=true` 追这一轮——它追踪的是该 session 的**下一次完成**，可能就是那个还在跑的 turn。
 
 `autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
 替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填

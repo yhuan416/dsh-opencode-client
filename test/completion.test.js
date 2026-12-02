@@ -544,6 +544,30 @@ test('the assistant read is bounded to the frozen turn watermark', async functio
   }
 })
 
+
+test('a budget above the setTimeout ceiling is not clamped into an immediate timeout', async function () {
+  // Node clamps a setTimeout delay above 2^31-1 ms (~24.8 days) to 1 ms. The
+  // frozen-turn deadline timer re-arms in chunks instead, so a long `waitMs`
+  // must still wait for the assistant read.
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })
+    if (request.url.indexOf('type=idle') !== -1) return replyJson(response, 200, { data: IDLE_MESSAGE, cursor: { next: null } })
+    // Delay the assistant read so the deadline timer is the only thing that can
+    // settle the wait before it returns.
+    setTimeout(function () {
+      replyJson(response, 200, { data: ASSISTANT_MESSAGE, cursor: { next: null } })
+    }, 150)
+  })
+  try {
+    const server = makeServer({ id: 'big-budget', url: fake.url, password: 'secret', apiVersion: '2' })
+    // 2^31 + 60s: finite, but far beyond what one setTimeout can express.
+    const outcome = await waitAssistant(server, 'ses_big_budget', undefined, undefined, 2 ** 31 + 60000, undefined, { id: '', createdAt: undefined })
+    assert.equal(outcome.text, 'DONE')
+  } finally {
+    await fake.close()
+  }
+})
+
 test('the wait lock is released after a timeout, so the same session can be awaited again', async function () {
   const fake = await startServer(function (request, response) {
     if (request.url === '/api/info') return replyJson(response, 200, { version: '2.4.2' })

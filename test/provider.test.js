@@ -6,8 +6,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { stopReasonFor, sessionOutputBlocks, applyOutputSchema, turnDiagnostic, createProvider, createRoutedProvider } from '../lib/provider.js'
-import { runKey } from '../lib/session-run.js'
-import { extractAssistant, asyncPrompt } from '../lib/delegate.js'
+import { runKey, sendSessionMessage } from '../lib/session-run.js'
+import { extractAssistant, asyncPrompt, waitAssistant } from '../lib/delegate.js'
 import { createLedger } from '../lib/ledger.js'
 import { normalizeServers } from '../lib/config.js'
 import http from 'node:http'
@@ -864,5 +864,106 @@ test('the synchronous finish hook does not await the marker write', async functi
     assert.equal(await waitFor(function () { return viewsOf(base).length > 0 }, 5000), true)
   } finally {
     await base.close()
+  }
+})
+
+function neverIdleServer(options) {
+  const state = { interrupts: 0, sessionId: options.sessionId }
+  const interruptSeen = Promise.withResolvers()
+  return startFakeServer(function (request, response) {
+    if (request.path === '/api/info') return jsonReply(response, { version: '2.4.2', pid: 1, urls: [] })
+    if (request.path === '/api/agent') return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+    if (request.method === 'POST' && request.path === '/api/session') {
+      return jsonReply(response, { data: { id: state.sessionId, title: 'x', location: { directory: '/tmp' } } })
+    }
+    // The never-idle turn: an empty message list means "still running", so only
+    // the wait budget or an interrupt can settle it.
+    if (request.path === '/api/session/' + state.sessionId + '/message') return jsonReply(response, { data: [] })
+    if (request.method === 'POST' && request.path === '/api/session/' + state.sessionId + '/prompt') return jsonReply(response, { data: {} })
+    if (request.method === 'POST' && request.path === '/api/session/' + state.sessionId + '/interrupt') {
+      state.interrupts += 1
+      interruptSeen.resolve()
+      return jsonReply(response, { data: { interrupted: true } })
+    }
+    return jsonReply(response, { _tag: 'NotFoundError' }, 404)
+  }).then(function (fake) {
+    fake.state = state
+    fake.interruptSeen = interruptSeen
+    return fake
+  })
+}
+
+test('a settled timeout does not interrupt the still-running remote turn', async function () {
+  // The 15-minute (here: 120ms) wait budget expiring means "stop waiting", not
+  // "kill the run": dsh disposes every settled activation, so dispose() must not
+  // turn the timeout into POST /interrupt. The remote turn keeps working.
+  const fake = await neverIdleServer({ sessionId: 'ses_wait_timeout' })
+  const servers = normalizeServers([{ id: 'waittimeout', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const provider = createProvider(servers[0], { pathMap: [], ledger: createLedger(), activeRuns: new Map(), waitMs: 120 })
+  try {
+    const run = await provider.start({ prompt: [{ type: 'text', text: 'a long job' }], label: 'long' })
+    const result = await run.result
+    assert.equal(result.stopReason, 'error')
+    assert.match(String(result.diagnostic), /timeout/)
+    await run.dispose()
+    assert.equal(fake.state.interrupts, 0, 'a timed-out but still running remote turn must not be interrupted')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('cancelling an unsettled delegation still interrupts the remote turn', async function () {
+  // The opt-out is only for settled runs: an explicit cancel/dispose while the
+  // turn is still being awaited is exactly when the remote must stop.
+  const fake = await neverIdleServer({ sessionId: 'ses_wait_cancel' })
+  const servers = normalizeServers([{ id: 'waitcancel', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const provider = createProvider(servers[0], { pathMap: [], ledger: createLedger(), activeRuns: new Map(), waitMs: 5000 })
+  try {
+    const run = await provider.start({ prompt: [{ type: 'text', text: 'cancel me' }], label: 'cancel' })
+    const disposal = run.dispose()
+    await fake.interruptSeen.promise
+    const result = await run.result
+    await disposal
+    assert.equal(result.stopReason, 'aborted')
+    assert.ok(fake.state.interrupts >= 1, 'cancelling an unsettled run must interrupt it')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('waitMs 0 disables the deadline (an abort still settles the wait)', async function () {
+  // A zero budget used to mean `Date.now() + 0`, i.e. an immediate timeout. It is
+  // now the explicit "wait as long as the remote turn takes" opt-in.
+  const fake = await neverIdleServer({ sessionId: 'ses_no_deadline' })
+  const servers = normalizeServers([{ id: 'nodeadline', url: fake.url, password: 'secret', apiVersion: '2' }])
+  const server = servers[0]
+  const controller = new AbortController()
+  const started = Date.now()
+  try {
+    const pending = waitAssistant(server, 'ses_no_deadline', undefined, controller.signal, 0, undefined, { id: '', createdAt: undefined }, { lock: false })
+    // Well past the 300ms first poll: a zero-deadline implementation would have
+    // rejected with "opencode: timeout" before this abort.
+    setTimeout(function () { controller.abort() }, 700)
+    await assert.rejects(pending, /aborted/)
+    assert.ok(Date.now() - started < 3000, 'the abort settled the wait instead of a deadline')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('a timed-out opencode_prompt wait leaves the remote turn running too', async function () {
+  // `opencode_prompt(wait=true)` shares `delegate.waitMs`. Its timeout path has
+  // no dispose at all (the tool is not an activation), so the only risk was the
+  // wait itself interrupting: it must simply stop waiting.
+  const fake = await neverIdleServer({ sessionId: 'ses_prompt_timeout' })
+  const servers = normalizeServers([{ id: 'promptwait', url: fake.url, password: 'secret', apiVersion: '2' }])
+  try {
+    await assert.rejects(
+      sendSessionMessage(servers[0], 'ses_prompt_timeout', { text: 'long prompt' }, { wait: true, waitMs: 120 }),
+      /timeout/,
+    )
+    assert.equal(fake.state.interrupts, 0, 'timing out an awaited prompt must not interrupt the remote turn')
+  } finally {
+    await fake.close()
   }
 })

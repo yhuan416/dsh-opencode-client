@@ -5,7 +5,9 @@ more remote `opencode serve` instances as its backend. It does not reimplement O
 it is another OpenCode client, hosted in dsh. It requires **OpenCode 2.x** (`/api/*` + HTTP
 Basic); the version is probed per server, v1 is rejected, and tools/routes consume one
 normalized surface. HTTP calls go through the official `@opencode/client` package, pinned to an
-exact version (`2.4.2`).
+exact version (`2.4.2`); the base a release targets is declared in `package.json`
+(`opencode.client` / `opencode.server`) rather than in the plugin version, and the release gate
+keeps the declaration equal to the pin.
 
 ## Process / component map
 

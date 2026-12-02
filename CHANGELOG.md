@@ -1,3 +1,18 @@
+## 2.3.1 (2026-12-02) — [delegate] 可配置的一轮等待上限 + 超时不再中止远端
+
+- 新增 `delegate.waitMs`（默认 `900000` = 15 分钟；必须是 YAML 数字；`0` = 不设上限），作用于
+  `opencode_delegate`、`opencode_prompt(wait=true)`、`opencode_command` 与 `opencode_init`。
+- 等待到点只返回 `opencode: timeout`，**不再中断远端 turn**：dsh 在 activation 结算后也会
+  dispose，原来的 dispose 无条件 `POST /session/{id}/interrupt`，于是「不再等待」变成了「杀掉
+  仍在跑的任务」（idle 消息 `outcome=interrupted`）。现在只在**尚未结算**（真正的取消 / 父 agent
+  取消）时中断；超时的运行继续在远端跑（交互桥/账本/已读标记在结算时已释放，属无人值守），
+  用 `opencode_progress` / `opencode_prompt(session=, wait=false)` 续看，要主动停止请用
+  `opencode_abort`。
+
+- `package.json` 新增 `opencode.client` / `opencode.server`：声明本次发布针对的精确
+  `@opencode/client` 构建（`2.4.2`）与支持的 OpenCode server 区间（`>=2.0.0 <3.0.0`）；发布门禁
+  要求 `client` 与精确锁定的依赖一致、`server` 为带上下界的精确 semver 边界。
+
 ## 2.3.0 (2026-12-02) — [observe] 看板分页 + [delegate] 委派会话可逆归档
 
 `collectServer` 过去只抓一页 500 条 `session.list`；n100 在 2026-12-02 已 474 条，再涨就会静默

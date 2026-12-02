@@ -67,6 +67,32 @@ assert.equal(
   'package-lock.json must resolve ' + OPENCODE_CLIENT + ' to the pinned version',
 )
 
+// The plugin version stays the plugin's own; which upstream build a release is
+// written against is declared here instead, so no reader has to infer it from a
+// version number. Keep the declaration equal to the dependency it describes and
+// keep the server range bounded: 2.x only (v1 is rejected at the transport).
+const upstream = manifest.opencode
+assert.equal(
+  upstream !== null && typeof upstream === 'object' && !Array.isArray(upstream),
+  true,
+  'opencode must declare { client, server } for the upstream build this release targets',
+)
+assert.equal(
+  upstream.client,
+  pinnedClient,
+  'opencode.client must equal the pinned ' + OPENCODE_CLIENT + ' version (' + pinnedClient + ')',
+)
+assert.equal(typeof upstream.server, 'string', 'opencode.server must declare the supported OpenCode server range')
+const serverBounds = upstream.server.trim().split(/\s+/)
+assert.ok(
+  serverBounds.length > 0 && serverBounds.every((bound) => /^(?:>=|<=|>|<|=)?\d+\.\d+\.\d+$/.test(bound)),
+  'opencode.server must use exact semver bounds, got ' + JSON.stringify(upstream.server),
+)
+assert.ok(
+  serverBounds.some((bound) => bound.startsWith('<')),
+  'opencode.server must cap the supported major line (for example <3.0.0)',
+)
+
 // ------------------------------------------------------- bundle declarations
 assert.equal(manifest.dsh?.manifestVersion, 1, 'dsh.manifestVersion must be the declared format 1')
 assert.equal(manifest.dsh?.bundle?.patch, './cordis.patch.yml', 'dsh.bundle.patch must point at the patch file')

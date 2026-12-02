@@ -42,7 +42,9 @@ dsh subagent provider (`opencode-<serverId>`).
 1.18.x) was frozen in 0.7.2 and removed in **1.0.0** — a v1 server now fails with a clear
 "requires OpenCode 2.x" error. `apiVersion: auto|2` is accepted;
 `auto` probes `/api/info` through `@opencode/client` (`client.server.info()`) and records why a probe failed.
-See [Compatibility & versioning](#compatibility--versioning).
+The upstream base a release targets is declared in `package.json` (`opencode.client` / `opencode.server`)
+rather than in the version number; the release gate keeps `opencode.client` equal to the pinned
+`@opencode/client`. See [Compatibility & versioning](#compatibility--versioning).
 
 > **Primary role**: register each OpenCode server as a native dsh subagent **provider**
 > (`opencode-<serverId>`, `lib/provider.js`) and expose remote sessions/workspaces as tools
@@ -492,7 +494,22 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
       failover: true             # try the next candidate when a start fails before publication
     delegate:                    # delegation lifecycle, fleet-wide
       autoArchiveAfterHours: 0   # 0 = off (default); 72 = archive completed delegated sessions 3 days after they finished
+      waitMs: 900000             # how long one awaited turn may take (ms, default 15 min); 0 = no deadline
 ```
+
+`delegate.waitMs` (default `900000`, i.e. 15 minutes; a YAML **number** — the quoted string `"0"` falls
+back to the default instead of meaning "no deadline") is the budget for one awaited
+turn: `opencode_delegate`, `opencode_prompt(wait=true)`, `opencode_command` and `opencode_init`. `0`
+means no deadline, for runs that legitimately outlive it (CI, pipelines). Expiry only **stops
+waiting** and returns `opencode: timeout`: the plugin no longer interrupts the remote turn (dsh
+disposes every settled activation; `dispose()` now calls `POST /interrupt` only while the run is
+still unsettled, i.e. on a real cancel). The turn keeps running remotely — read it with
+`opencode_progress`, continue with `opencode_prompt(session=)`, or use `opencode_abort` to stop it.
+A timed-out settlement also releases the interaction bridge, the ledger row and the read marker, so
+the remote turn keeps running **unattended** (permissions/questions are no longer routed); read or
+stop it promptly. Read it with the default `opencode_prompt(session=...)` (`wait=false`) plus
+`opencode_progress`; while the turn is still running, do not use `wait=true` to track it — that
+tracks the session's next completion, which may be the still-running turn.
 
 `delegate.autoArchiveAfterHours` (default `0` = off) enables the automatic sweep: at most once an
 hour the plugin **reversibly archives** delegated sessions whose run *completed* more than N hours

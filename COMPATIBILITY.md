@@ -3,7 +3,13 @@
 This plugin follows **independent semantic versioning** (it does not mirror the dsh release train)
 and **is published to npm**; `dsh plugin --profile web add dsh-opencode-client` is the primary
 channel, while a local checkout or an explicit git spec stays supported as the development channel.
-**2.3.0 (unreleased)**: **scope A board paging + scope B/C reversible archiving + scope D opt-in
+The upstream base a release is written against is declared in `package.json`
+(`opencode.client` / `opencode.server`) instead of the version number, and the release gate keeps
+`opencode.client` equal to the pinned `@opencode/client` dependency.
+**2.3.1 (2026-12-02)**: configurable awaited-turn budget (`delegate.waitMs`; `0` = no deadline) and
+a timed-out wait no longer interrupts the remote turn; `package.json` declares `opencode.client` /
+`opencode.server` for the upstream build each release targets.
+**2.3.0**: **scope A board paging + scope B/C reversible archiving + scope D opt-in
 auto-archive + scope E settings-page upgrade-check removal.**
 New tool `opencode_session_archive` (tool count 29 → 30): `action=list` shows at most 50 sessions
 this plugin created by delegation (server/session/title/createdAt/stopReason/archive state, never
@@ -431,6 +437,15 @@ hand-written probe request (diagnosis only, v1 is unsupported).
 
 This trades new upstream capabilities for stability: the observation console
 prefers a known-good client over chasing weekly releases.
+
+The same fact is machine-readable in `package.json`:
+`"opencode": { "client": "2.4.2", "server": ">=2.0.0 <3.0.0" }`. `client` is the exact
+`@opencode/client` build this release is written against and must equal the dependency
+(`scripts/check-manifest.mjs` enforces that, plus a bounded `server` range); `server` is the
+OpenCode server range the plugin targets, with the verified builds listed above. The plugin
+version stays its own on purpose: encoding the base as a suffix (`2.4.2-1`) would make every
+plugin fix a semver prerelease, which npm publishes off the `latest` tag and which DSH's plugin
+manager excludes from update candidates — so a fix release must not need one.
 
 - All `opencode_*` tools keep their names; no profile can mix v1 and v2 because v1 servers are
   rejected at the transport.

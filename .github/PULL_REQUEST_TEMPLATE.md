@@ -11,7 +11,7 @@
 
 ## Verification
 
-- [ ] `npm run check` passes (131 tests)
+- [ ] `npm run check` passes (report the actual test count from its output)
 - [ ] Live e2e run when a runtime path changed — result:
 - [ ] `npm run manifest` passes for version/changelog changes
 - [ ] UI change attached as a screenshot (redacted if needed)

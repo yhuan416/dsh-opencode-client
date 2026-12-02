@@ -8,7 +8,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { AUTO_ARCHIVE_DEFAULT_HOURS, AUTO_ARCHIVE_MAX_HOURS, AUTO_ARCHIVE_MIN_HOURS, normalizeAutoArchiveHours, normalizeDelegateOptions } from '../lib/config.js'
+import { AUTO_ARCHIVE_DEFAULT_HOURS, AUTO_ARCHIVE_MAX_HOURS, AUTO_ARCHIVE_MIN_HOURS, normalizeAutoArchiveHours, normalizeDelegateOptions, normalizeWaitMs, WAIT_MS_DEFAULT } from '../lib/config.js'
 
 test('autoArchiveAfterHours defaults to 0 (off) for missing / invalid values', function () {
   assert.equal(AUTO_ARCHIVE_DEFAULT_HOURS, 0)
@@ -27,9 +27,21 @@ test('autoArchiveAfterHours keeps a positive number of hours (fractional allowed
 })
 
 test('delegate options normalize to an explicit default block', function () {
-  assert.deepEqual(normalizeDelegateOptions(undefined), { autoArchiveAfterHours: 0 })
-  assert.deepEqual(normalizeDelegateOptions(null), { autoArchiveAfterHours: 0 })
-  assert.deepEqual(normalizeDelegateOptions('nope'), { autoArchiveAfterHours: 0 })
-  assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: 72 }), { autoArchiveAfterHours: 72 })
-  assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: '72' }), { autoArchiveAfterHours: 0 }, 'YAML strings are not numbers here')
+  assert.deepEqual(normalizeDelegateOptions(undefined), { autoArchiveAfterHours: 0, waitMs: WAIT_MS_DEFAULT })
+  assert.deepEqual(normalizeDelegateOptions(null), { autoArchiveAfterHours: 0, waitMs: WAIT_MS_DEFAULT })
+  assert.deepEqual(normalizeDelegateOptions('nope'), { autoArchiveAfterHours: 0, waitMs: WAIT_MS_DEFAULT })
+  assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: 72 }), { autoArchiveAfterHours: 72, waitMs: WAIT_MS_DEFAULT })
+  assert.deepEqual(normalizeDelegateOptions({ autoArchiveAfterHours: '72' }), { autoArchiveAfterHours: 0, waitMs: WAIT_MS_DEFAULT }, 'YAML strings are not numbers here')
+})
+
+test('waitMs defaults to 15 minutes, accepts a positive number, and 0 means no deadline', function () {
+  assert.equal(WAIT_MS_DEFAULT, 900000)
+  // A typo must keep the known default, never "wait forever" and never "time out now".
+  for (const raw of [undefined, null, -1, 0.5 * -1, '900000', 'abc', true, {}, [], NaN, Infinity, -Infinity]) {
+    assert.equal(normalizeWaitMs(raw), WAIT_MS_DEFAULT, 'invalid value ' + String(raw) + ' must keep the default')
+  }
+  assert.equal(normalizeWaitMs(0), 0, '0 is the explicit no-deadline opt-in')
+  assert.equal(normalizeWaitMs('0'), WAIT_MS_DEFAULT, 'a quoted "0" is a string, not the no-deadline opt-in')
+  assert.equal(normalizeWaitMs(1500), 1500)
+  assert.equal(normalizeWaitMs(3600000), 3600000)
 })

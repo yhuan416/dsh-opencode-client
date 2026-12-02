@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §6 不做。
 >
-> **当前版本 `2.3.0`**（2026-12-02，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02。
+> **当前版本 `2.3.1`**（2026-12-02，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 
 > **维护约定**（每版执行，不单独排期）：
@@ -48,7 +48,7 @@
 - OpenCode 版本升级导致异常（→ 版本矩阵 + nightly 契约测试）；
 - 明确需要某能力，且答得出属于哪一轨。
 
-## 1. 2.3.1（patch，条件性：仅在要开启 `delegate.autoArchiveAfterHours` 前）
+## 1. 2.3.2（patch，条件性：仅在要开启 `delegate.autoArchiveAfterHours` 前）
 
 `autoArchiveAfterHours` 默认 `0` 关闭，关闭时下列问题不触发；但**修复前不要把自动归档用于生产**
 （2.3.0 的自动归档仍是实验性，且只覆盖本版之后、本插件创建的 completed 委派）。
@@ -70,6 +70,10 @@
       `maxTokens` 继续明确拒绝。验收：真机确认远端会话实际用上指定模型，台账能记录模型名。
 - [ ] 看板 >1500 会话策略：自然 cursor「加载更早」/ 窗口化 / `query=` 收窄（n100 预计约 11 天触顶）
 - [ ] 版本矩阵 + nightly 契约测试（OpenCode 2.3 / 2.4；`session.list` 的 limit/cursor/`archived` 语义）
+- [ ] `@opencode/client` 2.4.3 升级（纯增量：188→195 端点、新增 space/flag/browser tunnel、
+      `Machine.Info` 改 `status` 联合、`Model.Type` 增 realtime/embedding/transcription，0 删除；
+      2.4.3 客户端对 2.4.2 服务端实测可用）。前置：一台 server 升 2.4.3 跑 `npm run e2e`；升级时
+      `dependencies` 与 `opencode.client` 必须同一次改，门禁会拦不一致。
 - [ ] insights 每 server 归档计数扫描的开销优化（或改由 stats 派生）
 - [ ] 客户端 idle 列表虚拟化（1500 行展开态）
 - [ ] `/list` 的 `?archived=` 入口（若外部需要）
@@ -228,9 +232,19 @@
   只覆盖本版之后、本插件创建的 completed 委派（≤2.2.1 没有账本）；修复前的构建不建议生产启用。
 - **`/about`、`/upgrade` deprecated（2.3.0）**：设置页移除自带升级检查后已无插件 UI 调用方；
   响应形状在 2.x 内不变（2.1.0 的 HTTP 相容承诺），计划 3.0.0 移除。
+- **委托等待上限可配、超时不再杀远端（2.3.1，2026-12-02）**：`delegate.waitMs`（默认 `900000` 毫秒，
+  `0` = 无上限）覆盖 delegate / `opencode_prompt(wait=true)` / command / init。dsh 对**已结算**的
+  activation 也会 dispose（`accept()` → `result.then(finish)` → `finishDisposal` → `run.dispose()`），
+  原 dispose 无条件 `POST /interrupt`，所以「15 分钟不再等待」会变成「杀掉仍在跑的 turn」（idle
+  `outcome=interrupted`）；现在 dispose 只在尚未结算时中断。要主动停远端用 `opencode_abort`。
 - **分页语义分家（2.3.0）**：看板/`opencode_board`/`/list` 走 cursor 聚合到 1500 行并显式暴露
   `truncated`；`opencode_sessions` 默认视图走自然分页（每台一页 + 服务端自己的 `nextCursor`，
   固定 `order=desc`）。两者不混用（误用看板聚合 cursor 会跳过第 51–1499 行）。
+- **版本口径：上游基座进 `package.json`，不进版本号（2026-12-02）**：`opencode.client` = 精确
+  `@opencode/client` 版本、`opencode.server` = 支持的 server 区间（`>=2.0.0 <3.0.0`）；门禁要求
+  `client` 与依赖相等、`server` 有上界。评估过 `2.4.3-1` 这类后缀：npm 里是 prerelease
+  （`2.4.3-1 < 2.4.3`）、发布需显式 `--tag`、DSH `newerVersions` 用 `semver.gt` 过滤、插件页
+  `updateCandidate` 排除 prerelease，修复版会从更新链路里消失，故不采用。
 
 ## 9. 归档（已完成，一行一条；细节见 CHANGELOG）
 
