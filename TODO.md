@@ -63,6 +63,11 @@
 
 ## 2. 2.4.0（观测规模与兼容性，观察期后按证据排期）
 
+- [ ] **`agentOptions` 模型映射（2.4.0 第一项，低风险，不等扇出）**：provider 广告
+      `agentOptions: true`，把 dsh 传来的模型映射到远端 `providerID/modelID#variant`；单次委派也生效
+      （按任务选便宜/强模型），不增加并发。待定设计：映射键（别名 vs 直接 `provider/model`）、
+      `#variant` 支持、未知模型拒绝或回落、与 `opencode_session_activate` 会话级切换的区分；
+      `maxTokens` 继续明确拒绝。验收：真机确认远端会话实际用上指定模型，台账能记录模型名。
 - [ ] 看板 >1500 会话策略：自然 cursor「加载更早」/ 窗口化 / `query=` 收窄（n100 预计约 11 天触顶）
 - [ ] 版本矩阵 + nightly 契约测试（OpenCode 2.3 / 2.4；`session.list` 的 limit/cursor/`archived` 语义）
 - [ ] insights 每 server 归档计数扫描的开销优化（或改由 stats 派生）
@@ -84,21 +89,12 @@
 - **版本矩阵**：要不要做 OpenCode 2.3 / 2.4 双向 e2e + 按 `/api/info` 版本跑的 nightly 契约测试？
   （发到 npm 后用户版本会更分散；上面对应条目是候选方案，待裁的是范围与是否值得。）
 - **routing 的 per-server `directory`**：是否进 subagent 模板默认值。
-- **workflow backend 是否默认开**：会显著放大远端调用与成本（与 §3「workflow 扇出切远端」一起决定）。
+- **workflow backend 是否默认开**：与 §5.2 的扇出一起裁；默认保持 `spawn`（本地），不放大远端成本。
 
-## 3. 编排能力（`[delegate]`，等真实需求/量化）
+## 3. 编排（暂缓，等真实需求与量化）
 
-目标（原 §1.1）：远端 agent 作为 dsh 子代理**可编排、可归因**；台账、失败原因、tokens/成本与
-父子关系已落地（见 §9），剩下三项等真实需求或量化数据。
-
-- [ ] `agentOptions` 能力：`subagentModelMap` → workflow 的 `agent(...,{provider,model})` 远端
-      provider/model；`maxTokens` 明确拒绝（需先确认模型映射与远端 provider/model 的对应关系）
-- [ ] workflow 扇出切远端（配置级，无代码）：`workflow-ptc.provider` 从 `spawn` 改为
-      `opencode-<id>` / `opencode-auto`；先量化远端并发、延迟与成本，再决定是否默认开
-- [ ] `opencode_children` 跨层委派树聚合（单层 children 已有；完整扇出树的聚合未做）
-
-验收（原 §1.1）：workflow 扇出跑在远端 OpenCode 且结构化出参可靠；台账能回答「这次花了多少、为什么失败」。
-**待裁**：workflow backend 是否默认开——会显著放大远端调用与成本（与「workflow 扇出切远端」一起决定）。
+> `agentOptions` 已提升到 §2（2.4.0 第一项，低风险、不依赖并行）。本节的 workflow 扇出 /
+> children 树会成倍放大远端并发与成本，没有真实需求前不做，见 §5.2。
 
 ## 4. 3.0.0（契约清理）
 
@@ -133,6 +129,16 @@
   推进到新轮时，旧水位标记仍可能清掉新轮的本地未读（远端 marker 单调、安全，下一次 listing 会恢复；
   session 级 registry 的固有边界）。彻底修复需要把本地 finish 也绑定远端 idle 水位（事件不带
   turn/id 时做不到）。
+
+### 5.2 编排延后（等真实需求与量化证据）
+
+触发条件（任一）：一次确实需要 ≥3 个并行子任务；手动多次 `opencode_delegate` 明显不够；
+台账显示远端并发/延迟/成本可接受。
+
+- workflow 扇出切远端（配置级）：`workflow-ptc.provider` 从 `spawn` 改为 `opencode-<id>` /
+  `opencode-auto`；先量化并发、延迟、成本，再决定是否默认开（默认保持 spawn）。
+- `opencode_children` 跨层委派树聚合：单层 children 已有；等扇出/嵌套真的出现再做。
+- 验收（原 §1.1）：workflow 扇出跑在远端 OpenCode 且结构化出参可靠；台账能回答「这次花了多少、为什么失败」。
 
 ## 6. 明确不做（边界，要做先改定位）
 
