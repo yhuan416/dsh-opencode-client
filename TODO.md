@@ -70,6 +70,10 @@
       `maxTokens` 继续明确拒绝。验收：真机确认远端会话实际用上指定模型，台账能记录模型名。
 - [ ] 看板 >1500 会话策略：自然 cursor「加载更早」/ 窗口化 / `query=` 收窄（n100 预计约 11 天触顶）
 - [ ] 版本矩阵 + nightly 契约测试（OpenCode 2.3 / 2.4；`session.list` 的 limit/cursor/`archived` 语义）
+- [ ] `@opencode/client` 2.4.3 升级（纯增量：188→195 端点、新增 space/flag/browser tunnel、
+      `Machine.Info` 改 `status` 联合、`Model.Type` 增 realtime/embedding/transcription，0 删除；
+      2.4.3 客户端对 2.4.2 服务端实测可用）。前置：一台 server 升 2.4.3 跑 `npm run e2e`；升级时
+      `dependencies` 与 `opencode.client` 必须同一次改，门禁会拦不一致。
 - [ ] insights 每 server 归档计数扫描的开销优化（或改由 stats 派生）
 - [ ] 客户端 idle 列表虚拟化（1500 行展开态）
 - [ ] `/list` 的 `?archived=` 入口（若外部需要）
@@ -231,6 +235,11 @@
 - **分页语义分家（2.3.0）**：看板/`opencode_board`/`/list` 走 cursor 聚合到 1500 行并显式暴露
   `truncated`；`opencode_sessions` 默认视图走自然分页（每台一页 + 服务端自己的 `nextCursor`，
   固定 `order=desc`）。两者不混用（误用看板聚合 cursor 会跳过第 51–1499 行）。
+- **版本口径：上游基座进 `package.json`，不进版本号（2026-12-02）**：`opencode.client` = 精确
+  `@opencode/client` 版本、`opencode.server` = 支持的 server 区间（`>=2.0.0 <3.0.0`）；门禁要求
+  `client` 与依赖相等、`server` 有上界。评估过 `2.4.3-1` 这类后缀：npm 里是 prerelease
+  （`2.4.3-1 < 2.4.3`）、发布需显式 `--tag`、DSH `newerVersions` 用 `semver.gt` 过滤、插件页
+  `updateCandidate` 排除 prerelease，修复版会从更新链路里消失，故不采用。
 
 ## 9. 归档（已完成，一行一条；细节见 CHANGELOG）
 
