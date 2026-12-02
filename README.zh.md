@@ -497,9 +497,8 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 规范写法：`provider/model#default` 策略上被接受但不会出现在 `enum` 里；被 schema 拒掉的值到不了工具层，所以
 `did you mean` 是工具正文的提示，不是宿主 schema 的报错。`opencode_models` 会标注限制（模型仍全部列出）。
 
-无法解析的条目会被丢弃并在启动时告警（笔误只会收窄名单，不会放宽）；声明的列表若没有任何有效条目，整机列表
-仍然生效，若最终什么都不剩则委派不受限——两种情况都在激活时打印日志，`servers[].model` 在名单外或写成 `#*`
-同样告警。YAML 里请给条目加引号：`#` 前有空格会被当成注释，`- token-plan/flash #high` 实际是裸 ref `flash`。
+无法解析的条目会被丢弃并在启动时告警；某个 server 声明的列表若没有任何有效条目，整机列表仍然生效，
+若最终什么都不剩则委派不受限——两种情况都在激活时打印日志，`servers[].model` 在名单外或写成 `#*` 同样告警。YAML 里请给条目加引号：`#` 前有空格会被当成注释，`- token-plan/flash #high` 实际是裸 ref `flash`。
 
 边界：这是对**插件自己写入**的准入控制，不是 ACL——人在 OpenCode UI 里改模型、OpenCode agent 自带 model 配置、
 `opencode_summarize` / `opencode_command` / `opencode_init` 用会话当前模型跑（OpenCode 2 下那里的 `model=` 被
