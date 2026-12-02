@@ -18,7 +18,9 @@ oldest-first only beyond it; fail-open on storage errors). A row stored with `st
 `createdAt` is older than 24 h was written by a process that died before settling: it is loaded as
 `aborted (stale)` (settled at its creation time, flagged `stale`), so it converges instead of
 reading `running` forever — the sweep only touches completed rows, and a manual archive no longer
-needs `force=true` for it. A session the user created by hand is
+needs `force=true` for it when the live state is readable and idle. Because a stale row is exactly
+where the ledger cannot vouch for "not running", a failed liveness read refuses the archive and
+requires the explicit `force=true` (a possibly-active session is never hidden silently). A session the user created by hand is
 refused with the reason and **no request is sent**. A profile that does not mount `storage-domain`
 keeps the registry in memory and the list states that mode (sessions delegated before a restart are
 unknown rather than assumed delegated); `ctx.storageDomain` is assumed to have a **single writer per
@@ -75,9 +77,10 @@ written after a `session.get` confirms `time.archived`. It is **reversible** (sa
 `PATCH /session/{id} {archived:true}` as the tool; nothing is deleted and no message/history is
 modified), capped at 50 attempts per pass, pauses a whole server for a 1h cooldown on server-wide
 failures (missing archive endpoint 401/403/405/501, PATCH 404 while the session exists, PATCH accepted
-but not confirmed) instead of poisoning rows; a **401/403 on the startup version probe** (wrong
-password) arrives as status-less `opencode.v1_unsupported` and pauses the server the same way instead
-of charging every row, retries row-level 5xx/network failures with exponential
+but not confirmed) instead of poisoning rows; **every definitive probe answer** (401/403 wrong
+password, a real v1 build, an HTML/SPA page, a non-JSON body, a missing password) arrives as
+status-less `opencode.v1_unsupported` and pauses the server the same way instead of charging every
+row, retries row-level 5xx/network failures with exponential
 backoff (1h→24h), and is paused when the profile has no durable registry (`storage-domain`
 missing/opened in memory) because pre-restart delegations cannot be identified. Last-pass status is
 exposed on `/board` (`autoArchive`, always present with `enabled:false` when off) and logged; no new
@@ -94,8 +97,10 @@ audit-fix additions `stale`) are *additive and optional*, so a
 domain written by this build stays readable by the scope-B/C build (zod strips unknown fields) and the
 domain version stays `1` — bumping it would make a rollback fall back to a memory registry. The
 per-record write model is "newest writer wins": if a rolled-back build rewrites a row it drops the
-newer fields it does not know (retry bookkeeping / `stale`), so the affected delegation reverts to
-the old build's semantics (a stale orphan can read `running` again) until this build rewrites it. One
+newer fields it does not know (retry bookkeeping / the `stale` flag), but the orphan correction is
+already durable in `stopReason: 'aborted'` + `settledAt`, so the old build reads that row as
+`aborted` (just without the `(stale)` suffix) — never as `running` again. Only a rollback that
+overwrites the row while it is still `stopReason:null` would lose the classification. One
 one-time migration limit: a session the user manually unarchived *before* upgrading has
 `archivedAt: null` and no `archiveHandledAt`, so the sweep cannot tell it apart from a never-archived
 session and may auto-archive it once after the upgrade; the user can unarchive it again, after which
@@ -409,11 +414,15 @@ prefers a known-good client over chasing weekly releases.
   `cursor.next` pages per server (~1500 sessions, `SESSION_MAX_SESSIONS`); a server above the cap is
   reported as `truncated` on `/board`, on its board card and in the `opencode_board` sessions line
   instead of silently losing sessions, and a below-full-page server still costs one listing request.
-  `opencode_sessions` (and the archive tool's state joins) page per call with `cursor`/`nextCursor`;
-  its default view now surfaces the aggregation cap as `truncated` together with the continuation
-  cursor (2000 sessions: rows 0–1499 aggregated, `nextCursor` continues at 1500+; with several
-  servers a `server=` must be passed because a cursor addresses one server), and the archive state
-  join walks up to three pages per partition and says `truncated` when the cap is hit. `/list` keeps
+  `opencode_sessions` is **natural paging**, not the board aggregation: each call serves one server
+  page of `limit` rows (default 50, cap 200) and hands back that server's own `cursor.next`, so
+  `cursor`/`nextCursor` continues right after the last printed row (row 51 of a `limit=50` call, not
+  row 1500) with no gap or duplicate. `truncated` means "a next page exists"; a cursor addresses one
+  server, so with several configured a `server=` must be passed (a single-server profile needs none);
+  the text says so instead of inventing a cursor. The board keeps its separate bounded aggregation
+  (~1500 sessions per server, `SESSION_MAX_SESSIONS`) with its own truncation notice, and the
+  archive tool's state join walks up to three pages per partition and says `truncated` when that cap
+  is hit. `/list` keeps
   its 1.x response shape (`servers[].projects[]`) but its default view is now the `archived:false`
   one (plus an additive `servers[].archivedFilter`); older sessions stay reachable
   through `opencode_search`/`sessionChildren`, which still return archived sessions (see the archive

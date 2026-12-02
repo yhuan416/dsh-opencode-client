@@ -1077,3 +1077,56 @@ test('a failed truncated-listing archived scan is retried on the next cycle (the
     await fake.close()
   }
 })
+
+test('archiving a session flips the board on the next refresh, not just the cache fields (P2-7)', async function () {
+  // The cache-clearing assertion alone does not prove the user-visible effect:
+  // the next board read must actually drop the row (and get it back on unarchive).
+  let archived = false
+  const session = function (id, title, updated) {
+    return { id: id, title: title, directory: '/tmp', time: { created: NOW - 200000, updated: updated } }
+  }
+  const fake = await startRawServer({
+    '/api/info': { body: { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/project': { body: { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
+    '/api/session': function () {
+      const visible = [session('ses_keep', 'keep', NOW - 1000)]
+      if (archived !== true) visible.push(session('ses_flip', 'flip', NOW - 2000))
+      return { body: { data: visible, cursor: { next: null } } }
+    },
+    '/api/session/active': { body: { data: {} } },
+    '/api/permission/request': { body: { data: [] } },
+    '/api/form': { body: { data: [] } },
+    '/api/session/ses_flip': function (request) {
+      if (request.method === 'PATCH') {
+        archived = !archived
+        return { status: 204, body: '' }
+      }
+      return { body: { data: session('ses_flip', 'flip', NOW - 2000) } }
+    },
+  })
+  try {
+    const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
+    const server = servers[0]
+    const observation = createObservation()
+    const { createBoard } = await import('../lib/board.js')
+    const { setSessionArchived } = await import('../lib/session-archive.js')
+    const board = createBoard({ servers: servers, observation: observation })
+
+    await board.refreshAll()
+    const before = board.snapshot({ idleLimit: 10 }).idle.map(function (row) { return row.sessionId }).sort()
+    assert.deepEqual(before, ['ses_flip', 'ses_keep'], 'both sessions are on the board before archiving')
+
+    await setSessionArchived(server, 'ses_flip', true)
+    assert.equal(server.visibleSnapshot, undefined, 'the archive dropped the cached visible listing')
+    await board.refreshAll()
+    const afterArchive = board.snapshot({ idleLimit: 10 }).idle.map(function (row) { return row.sessionId }).sort()
+    assert.deepEqual(afterArchive, ['ses_keep'], 'the next board read no longer shows the archived session')
+
+    await setSessionArchived(server, 'ses_flip', false)
+    await board.refreshAll()
+    const afterRestore = board.snapshot({ idleLimit: 10 }).idle.map(function (row) { return row.sessionId }).sort()
+    assert.deepEqual(afterRestore, ['ses_flip', 'ses_keep'], 'unarchive flips the row back on the following refresh')
+  } finally {
+    await fake.close()
+  }
+})

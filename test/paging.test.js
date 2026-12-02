@@ -283,55 +283,102 @@ test('a failed follow-up page rejects the snapshot instead of caching a partial 
     await fake.close()
   }
 })
-test('the default opencode_sessions view surfaces truncation and a continuation cursor (2000 sessions)', async function () {
-  // P2-2: the default (aggregated) listing used to drop `truncated`/`pages` and
-  // always returned `nextCursor: undefined`, so a >1500-session fleet looked
-  // complete although README/COMPATIBILITY promised cursor paging.
+/**
+ * A fake `/api/session` page that **honours `limit`** (unlike `pagedSessions`,
+ * which serves fixed 500-row board pages) and pages by numeric offset, returning
+ * `cursor.next` = the offset of the first row not served. This is what natural
+ * model-facing paging must follow: cursor N+1 starts exactly after the rows the
+ * caller just printed.
+ */
+function offsetSessions(total, idPrefix) {
+  const prefix = idPrefix === undefined ? 'ses_' : idPrefix
+  return function (request) {
+    const url = new URL(request.url, 'http://localhost')
+    const limit = Number(url.searchParams.get('limit') || 50)
+    const cursor = url.searchParams.get('cursor')
+    const start = cursor === null ? 0 : Number(cursor.slice('offset-'.length))
+    const data = []
+    for (let index = start; index < Math.min(total, start + limit); index += 1) {
+      data.push({ id: prefix + index, title: 'session ' + index, directory: '/tmp', time: { updated: NOW - index * 1000 } })
+    }
+    const end = start + data.length
+    return { data: data, cursor: { next: end < total ? 'offset-' + end : null } }
+  }
+}
+
+/** Session ids printed in one `collectSessionRows` text block, in order. */
+function printedIds(result) {
+  return result.text.split('\n').filter(function (line) { return line.indexOf('- [') === 0 })
+    .map(function (line) { return line.split(' | ')[3] })
+}
+
+test('the default view pages a single server naturally: limit=50 → cursor continues at row 51', async function () {
+  // The blocker this pins: the default listing used to hand out the *board
+  // aggregation* cursor (row ~1500), so a model told to "page on" skipped rows
+  // 51–1499. Natural paging must continue right after the printed rows.
   const fake = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
-    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
-    '/api/session': pagedSessions([
-      rows(0, PAGE_LIMIT),
-      rows(PAGE_LIMIT, PAGE_LIMIT),
-      rows(PAGE_LIMIT * 2, PAGE_LIMIT),
-      rows(PAGE_LIMIT * 3, PAGE_LIMIT),
-    ]),
+    '/api/session': offsetSessions(2000),
   })
   try {
     const servers = normalizeServers([{ id: 'server-a', url: fake.url, password: 'secret' }])
-    const result = await collectSessionRows(servers, 'server-a', undefined, undefined, 50)
-    assert.equal(result.count, SESSION_MAX_SESSIONS, 'the aggregated walk stops at the cap')
-    assert.equal(result.shown, 50)
-    assert.equal(result.truncated, true, 'the tool must be able to say the listing was cut')
-    assert.deepEqual(result.truncatedServers, ['server-a'])
-    assert.equal(result.nextCursor, 'cursor-3', 'the continuation cursor of the truncated walk is handed out')
-    // Every page of the default view pins archived=false (archived rows must not
-    // leak into the default listing).
-    const sessionUrls = fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 })
-    assert.equal(sessionUrls.length, 3)
-    for (const url of sessionUrls) assert.match(url, /archived=false/)
+    const first = await collectSessionRows(servers, 'server-a', undefined, undefined, 50)
+    assert.equal(first.count, 50, 'one server page of the requested size')
+    assert.equal(first.shown, 50)
+    assert.equal(printedIds(first).length, 50)
+    assert.equal(printedIds(first)[0], 'ses_0')
+    assert.equal(printedIds(first)[49], 'ses_49')
+    assert.equal(first.nextCursor, 'offset-50', 'the cursor points at row 50 (0-based), not at the 1500 aggregation cap')
+    assert.equal(first.truncated, true, 'a next cursor means more pages exist')
+    assert.deepEqual(first.truncatedServers, ['server-a'])
+    assert.equal(fake.urls.filter(function (url) { return url.indexOf('/api/session') === 0 }).length, 1)
+    const firstRequest = fake.urls.find(function (url) { return url.indexOf('/api/session') === 0 })
+    assert.match(firstRequest, /limit=50/, 'the page size comes from the caller limit')
+    assert.match(firstRequest, /archived=false/, 'the default view still excludes archived sessions')
 
-    // The continuation cursor really continues the walk: the next call serves
-    // rows 1500+, i.e. the sessions the aggregated snapshot could not include.
-    const next = await collectSessionRows(servers, 'server-a', undefined, undefined, 50, { cursor: result.nextCursor })
-    assert.equal(next.count, 500, 'one 500-row page from the continuation cursor')
-    assert.equal(next.text.split('\n')[0].indexOf('ses_1500'), next.text.split('\n')[0].length - 8, 'the continuation page starts at row 1500')
-    assert.equal(next.truncated, undefined, 'the cursor path reports its own page, not the aggregation cap')
+    // Page on: row 51 (ses_50) first, no gap, no duplicate.
+    const second = await collectSessionRows(servers, 'server-a', undefined, undefined, 50, { cursor: first.nextCursor })
+    assert.equal(second.nextCursor, 'offset-100')
+    assert.deepEqual(printedIds(second), Array.from({ length: 50 }, function (_value, offset) { return 'ses_' + (offset + 50) }))
+    const third = await collectSessionRows(servers, 'server-a', undefined, undefined, 50, { cursor: second.nextCursor })
+    assert.deepEqual(printedIds(third), Array.from({ length: 50 }, function (_value, offset) { return 'ses_' + (offset + 100) }))
+    const all = printedIds(first).concat(printedIds(second), printedIds(third))
+    assert.equal(new Set(all).size, all.length, 'consecutive pages never repeat a row')
+    assert.equal(all.length, 150, 'three pages show the first 150 rows')
   } finally {
     await fake.close()
   }
 })
 
-test('a multi-server truncated listing has no cursor (the tool points at server= instead)', async function () {
+test('a single configured server hands out the cursor without an explicit server=', async function () {
+  // A one-server profile has nothing ambiguous: `server=` must not be required to
+  // page the list (the old guard only served a cursor when `server=` was passed).
+  const fake = await startServer({
+    '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
+    '/api/session': offsetSessions(120),
+  })
+  try {
+    const servers = normalizeServers([{ id: 'only', url: fake.url, password: 'secret' }])
+    const first = await collectSessionRows(servers, undefined, undefined, undefined, 50)
+    assert.equal(first.nextCursor, 'offset-50')
+    assert.equal(first.truncated, true)
+    assert.deepEqual(first.truncatedServers, ['only'])
+    const second = await collectSessionRows(servers, undefined, undefined, undefined, 50, { cursor: first.nextCursor })
+    assert.equal(printedIds(second)[0], 'ses_50')
+    assert.equal(second.nextCursor, 'offset-100')
+  } finally {
+    await fake.close()
+  }
+})
+
+test('several servers without server= cannot page a cursor; the tool says to pass server=', async function () {
   const fakeA = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
-    '/api/project': function () { return { data: [{ id: 'proj_1', canonical: '/tmp' }] } },
-    '/api/session': pagedSessions([rows(0, PAGE_LIMIT), rows(PAGE_LIMIT, PAGE_LIMIT), rows(PAGE_LIMIT * 2, PAGE_LIMIT), rows(PAGE_LIMIT * 3, PAGE_LIMIT)]),
+    '/api/session': offsetSessions(2000, 'ses_a_'),
   })
   const fakeB = await startServer({
     '/api/info': function () { return { version: '2.4.2', pid: 1, urls: [] } },
-    '/api/project': function () { return { data: [{ id: 'proj_2', canonical: '/tmp' }] } },
-    '/api/session': pagedSessions([rows(10000, PAGE_LIMIT), rows(10500, PAGE_LIMIT), rows(11000, PAGE_LIMIT), rows(11500, PAGE_LIMIT)]),
+    '/api/session': offsetSessions(2000, 'ses_b_'),
   })
   try {
     const servers = normalizeServers([
@@ -339,9 +386,13 @@ test('a multi-server truncated listing has no cursor (the tool points at server=
       { id: 'server-b', url: fakeB.url, password: 'secret' },
     ])
     const result = await collectSessionRows(servers, undefined, undefined, undefined, 50)
-    assert.equal(result.truncated, true)
-    assert.deepEqual(result.truncatedServers, ['server-a', 'server-b'])
+    // One page per server: 50 + 50 fetched, the newest 50 printed.
+    assert.equal(result.count, 100)
+    assert.equal(result.shown, 50)
     assert.equal(result.nextCursor, undefined, 'a cursor only addresses one server')
+    assert.equal(result.truncated, true, 'the listing is still incomplete')
+    assert.deepEqual(result.truncatedServers.sort(), ['server-a', 'server-b'])
+    assert.equal(printedIds(result).length, 50)
   } finally {
     await fakeA.close()
     await fakeB.close()

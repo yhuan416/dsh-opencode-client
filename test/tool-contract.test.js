@@ -395,32 +395,33 @@ test('opencode_board flags a server whose archived filter fell back to the 2.2.1
   assert.match(text, /^sessions: n100 12 \(archived filter unsupported, archived sessions included\)$/m)
 })
 
-test('opencode_sessions reports a truncated default listing with its continuation cursor', async function () {
-  // P2-2: the aggregated default view used to drop `truncated`/`nextCursor`, so
-  // a >1500-session fleet looked complete in the tool text.
+test('opencode_sessions hands out a natural-paging cursor that continues after the printed rows', async function () {
+  // P2-2 blocker: the tool used to print the board aggregation cursor (row
+  // ~1500) while showing `limit` rows, so "page on" skipped rows. Now the cursor
+  // is the server's own next-page cursor and the note says where it continues.
   const harness = makeHarness({
     collectSessionRows: function () {
       return Promise.resolve({
-        count: 1500,
+        count: 50,
         shown: 1,
         text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
         truncated: true,
         truncatedServers: ['n100'],
-        nextCursor: 'cursor-3',
+        nextCursor: 'offset-50',
       })
     },
   })
   const text = await definitionOf(harness, 'opencode_sessions').execute({ server: 'n100' })
-  assert.match(text, /note: listing truncated at 1500 sessions \(server n100\)/, 'the cap and the affected server are named')
-  assert.match(text, /more sessions exist — page on with the next cursor/)
-  assert.match(text, /\(next cursor: cursor-3\)/, 'the continuation cursor is printed')
+  assert.match(text, /note: more sessions exist on n100; the next cursor continues after the last row shown/)
+  assert.match(text, /\(next cursor: offset-50\)/, 'the cursor is printed for the next call')
+  assert.doesNotMatch(text, /truncated at 1500/, 'the model-facing list is not the board aggregation cap')
 })
 
-test('opencode_sessions without a cursor tells the model how to narrow a truncated listing', async function () {
+test('opencode_sessions with several servers says to pass server= instead of inventing a cursor', async function () {
   const harness = makeHarness({
     collectSessionRows: function () {
       return Promise.resolve({
-        count: 1500,
+        count: 100,
         shown: 1,
         text: '- [n100] /tmp | session x | 2026-12-02 10:00 | ses_x',
         truncated: true,
@@ -429,7 +430,6 @@ test('opencode_sessions without a cursor tells the model how to narrow a truncat
     },
   })
   const text = await definitionOf(harness, 'opencode_sessions').execute({})
-  assert.match(text, /note: listing truncated at 1500 sessions \(server n100, e5\)/)
-  assert.match(text, /narrow with query=\/directory=, or pass server= and use cursor\/archived=true/)
+  assert.match(text, /note: more sessions exist on n100, e5; a cursor addresses one server — pass server=<id> to page it, or narrow with query=\/directory=/)
   assert.doesNotMatch(text, /next cursor:/)
 })

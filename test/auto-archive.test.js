@@ -88,6 +88,20 @@ async function archiveServer(options) {
       // a definitive "v1" answer, so every later call fails as
       // `opencode.v1_unsupported` (no HTTP status) before it is even sent.
       if (opts.probeStatus !== undefined) return reply(response, opts.probeStatus, { _tag: opts.probeStatus === 401 ? 'UnauthorizedError' : 'PermissionDeniedError', message: 'probe rejected' })
+      // Definitive non-2.x probe answers: an HTML SPA, a non-JSON body, or a real
+      // v1 build. `lib/http.js` records all of them as a v1 decision, so every
+      // later call fails as status-less `opencode.v1_unsupported`.
+      if (opts.probeVariant === 'html-response') {
+        response.writeHead(200, { 'content-type': 'text/html' })
+        response.end('<html><body>OpenCode web SPA</body></html>')
+        return
+      }
+      if (opts.probeVariant === 'non-json') {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end('not json at all')
+        return
+      }
+      if (opts.probeVariant === 'version-1') return reply(response, 200, { version: '1.18.3' })
       return reply(response, 200, { version: '2.4.2' })
     }
     const match = /^\/api\/session\/([^/?]+)$/.exec(request.url)
@@ -503,6 +517,36 @@ test('a server whose startup probe is rejected with 401 pauses the whole server 
   } finally {
     await badFake.close()
     await goodFake.close()
+  }
+})
+
+test('every definitive non-2.x probe answer (HTML / non-JSON / v1) pauses the whole server', async function () {
+  // P2-1: the auth branch was only the 401/403 shape of the problem. Any probe
+  // that definitively decides "not a usable OpenCode 2 server" reaches the sweep
+  // as status-less `opencode.v1_unsupported`; charging that to rows would let a
+  // bad remote eat the per-pass quota.
+  for (const variant of ['html-response', 'non-json', 'version-1']) {
+    resetOcClients()
+    const fake = await archiveServer({ probeVariant: variant })
+    try {
+      const registry = makeRegistry([
+        { sessionId: 'ses_a', stopReason: 'completed', settledAt: NOW - 100 * HOUR },
+        { sessionId: 'ses_b', stopReason: 'completed', settledAt: NOW - 99 * HOUR },
+      ])
+      const { archiver } = makeArchiver({ hours: 72, registry: registry, servers: [makeServer(fake.url)] })
+      const snapshot = await archiver.sweepNow()
+      assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 0, variant + ': a definitively-unusable server is never PATCHed')
+      assert.equal(snapshot.pausedServers.length, 1, variant + ': the server is paused')
+      assert.equal(snapshot.pausedServers[0].id, 'v2')
+      assert.equal(snapshot.lastSelected, 1, variant + ': only the first row pays a pre-check attempt')
+      assert.match(String(snapshot.lastSkipped), /server-paused:1/, variant + ': the remaining row is skipped without quota')
+      for (const id of ['ses_a', 'ses_b']) {
+        assert.equal(registry.get('v2', id).archiveFailures, 0, variant + ': the failure is server-wide, not per-row')
+        assert.equal(registry.get('v2', id).archivedAt, null)
+      }
+    } finally {
+      await fake.close()
+    }
   }
 })
 

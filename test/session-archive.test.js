@@ -793,16 +793,49 @@ test('an orphan row (process died before settling) is listed as aborted (stale) 
   }
 })
 
+test('a stale orphan whose live state cannot be read needs force=true (never hides a possibly-active session)', async function () {
+  // A stale row's ledger says "aborted", but that is history: the remote session
+  // could have been continued since. If the liveness read fails we cannot prove it
+  // is idle, so the archive is refused unless the caller explicitly forces it.
+  resetOcClients()
+  const now = Date.now()
+  const registry = await loadedRegistry([
+    ['k1', { serverId: 'v2', sessionId: 'ses_orphan_live', createdAt: now - 25 * ORPHAN_HOUR, stopReason: null, settledAt: null, archivedAt: null }],
+  ], { now: function () { return now } })
+  const fake = await startServer(function (request, response) {
+    if (request.url === '/api/info') return info(response)
+    if (request.method === 'PATCH') return reply(response, 204)
+    return reply(response, 500, { error: 'liveness read failed' })
+  })
+  try {
+    const tool = archiveTool([makeServer(fake.url)], registry)
+    const refused = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_orphan_live' })
+    assert.match(refused, /is a stale orphan \(its owning process died before settling\) and its live state could not be read/)
+    assert.match(refused, /pass force=true to archive anyway/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 0, 'no PATCH before the live state is known')
+    const forced = await tool.execute({ server: 'v2', action: 'archive', session: 'ses_orphan_live', force: true })
+    assert.match(forced, /PATCH accepted; state not verified/)
+    assert.equal(fake.requests.filter(function (request) { return request.method === 'PATCH' }).length, 1, 'force=true is the explicit override')
+  } finally {
+    await fake.close()
+  }
+})
+
 test('a malformed failure with no status/_tag recovers its HTTP class from the message (P2-8)', function () {
   // A bare 404 / non-JSON 401 can reach the archive tool without `status` or a
   // declared `_tag`: e.g. an error rebuilt by a wrapper, or an SDK bare-status
   // message. The message is the only remaining evidence.
-  assert.equal(archiveFailureInfo(new Error('opencode: v2 request failed: UnexpectedStatus · status 404')).kind, 'not-found')
+  assert.equal(archiveFailureInfo(new Error('opencode: v2 request failed: UnexpectedStatus: 404')).kind, 'not-found')
   assert.equal(archiveFailureInfo(new Error('opencode: live request failed: UnexpectedStatus: 404')).status, 404)
   assert.equal(archiveFailureInfo(new Error('opencode: v2 request failed: HTTP 401 Unauthorized')).kind, 'auth')
   assert.equal(archiveFailureInfo(new Error('HTTP 403 from the proxy in front of v2')).kind, 'auth')
   assert.equal(archiveFailureInfo(new Error('UnexpectedStatus: 501')).kind, 'unsupported')
   assert.equal(archiveFailureInfo(new Error('boom')).kind, 'unknown', 'an unrelated message is still unknown')
+  // The fallback is deliberately narrow: prose/wrapper text that merely mentions
+  // a status number must NOT pause a whole server in the sweep.
+  assert.equal(archiveFailureInfo(new Error('wrapper: batch finished; the report lists status 500 for 3 rows')).kind, 'unknown')
+  assert.equal(archiveFailureInfo(new Error('status 401 rows were skipped by the caller')).kind, 'unknown')
+  assert.equal(archiveFailureInfo(new Error('UnexpectedStatus detail: 404 without colon form')).kind, 'unknown')
   // The normal declared-error path is unchanged and always wins.
   assert.equal(archiveFailureInfo({ _tag: 'SessionNotFoundError', message: 'HTTP 500 in prose' }).kind, 'not-found')
   assert.equal(archiveFailureInfo({ _tag: 'UnauthorizedError' }).kind, 'auth')
@@ -811,6 +844,12 @@ test('a malformed failure with no status/_tag recovers its HTTP class from the m
   assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported', reason: 'unauthorized' }).kind, 'auth')
   assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported', reason: 'forbidden' }).status, 403)
   assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }, { versionProbe: { reason: 'unauthorized' } }).kind, 'auth')
+  // `error.reason` missing → fall back to the server's cached probe reason.
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }, { versionProbe: { reason: 'forbidden' } }).kind, 'auth')
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }, { versionProbe: { reason: 'forbidden' } }).status, 403)
+  // Neither reason nor probe cache: still a server-wide "unsupported", never a
+  // per-row unknown (the server is definitively not a usable v2 target).
+  assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported' }).kind, 'unsupported')
   assert.equal(archiveFailureInfo({ code: 'opencode.v1_unsupported', reason: 'version-1' }).kind, 'unsupported')
 })
 

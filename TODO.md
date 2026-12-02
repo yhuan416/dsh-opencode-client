@@ -286,24 +286,29 @@ COMPATIBILITY「Covered by the 1.x compatibility promise」内**保留，随 3.0
       ① 自动归档的 server 冷却不认「启动探测就 401/403」——`http.js` 把它短路成 v1 定论，
       `requireV2` 抛无 status 的 `opencode.v1_unsupported`，原实现归 `unknown` 走 per-row 退避，
       坏 server 可吃满整轮 50 条配额（现按 `error.reason`/`server.versionProbe.reason` 归
-      `auth`/`unsupported` 并暂停 server，行级失败计数保持 0）；② `opencode_sessions` 默认视图
-      丢弃 `truncated/pages`、`nextCursor` 恒 undefined（现透出截断 + continuation cursor，
-      工具输出 `note: listing truncated at 1500 sessions`，多 server 提示先 `server=`）；
+      `auth`/`unsupported` 并暂停 server——真实 v1/HTML/non-JSON/缺密码等所有探测定论同处理，
+      行级失败计数保持 0）；② `opencode_sessions` 默认视图丢弃 `truncated/pages`、`nextCursor`
+      恒 undefined（现回归**自然分页**：每台 server 一页 `limit` 条 + 服务端自己的 `nextCursor`
+      从最后一行之后续翻，单机免 `server=`、多 server 明确提示；看板保留独立 1500 聚合与提示，
+      两者不混用——审查轮次 1 误用看板聚合 cursor 会跳过第 51–1499 行，已按方案 A 修正）；
       ③ 进程在 settle 前被杀留下的 `stopReason:null` 孤儿行永不收敛（现载入时按 24h 阈值标
-      `stale` + `aborted`、`settledAt=createdAt` 并回写，列表 `aborted (stale)`，手工归档免
-      force、sweep 跳过）；④ 账本容量淘汰会删掉 `archivedAt`/`archiveHandledAt` 行（现在 live
+      `stale` + `aborted`、`settledAt=createdAt` 并回写，列表 `aborted (stale)`，实时状态可读且
+      空闲时手工归档免 force；实时判活读失败时仍要求 `force=true`，不静默隐藏可能仍活跃的会话，
+      sweep 跳过）；④ 账本容量淘汰会删掉 `archivedAt`/`archiveHandledAt` 行（现在 live
       上限 2000 + tombstone 单独上限 5000，live 淘汰不碰归档行）；⑤ Web 看板不渲染路由已输出的
       `archivedFilter:'unsupported'`（现与截断提示同位置告警）；⑥ `delegation-registry.close()`
       二次调用不等在途 close、且用 `phase='domain'` 标记关闭导致 `describeStorage()` 瞬时误报
       `storage-domain`（现共享 `closePromise` + 独立 `draining`）；⑦ 归档成功后未清
       `archivedCache`(300s)/`archivedScanAt/Ids`(60s)，SSE 也不识别 2.4.2 的
       `session.archived/unarchived`（现 `invalidateArchiveCaches` 在 `setSessionArchived` 与
-      SSE 处理处清理）；⑧ 裸 404 / 非 JSON 401 分类退化（`statusOf` 现从 message 的
+      SSE 处理处清理；测试除了断言缓存字段，还断言归档后**下一次 board 刷新真的换边**、unarchive
+      后换回）；⑧ 裸 404 / 非 JSON 401 分类退化（`statusOf` 现从 message 的
       `UnexpectedStatus: <4xx|5xx>` / `HTTP|status <4xx|5xx>` 兜底，正常 `_tag` 路径不变）；
-      ⑨ 文档/测试漂移（paging 项数 2→9、README 500→1500、COMPATIBILITY 回滚丢新字段说明、
-      `scripts/e2e-live.mjs` 新增可重复归档回归步骤）。逐条改法与用例见 CHANGELOG `## 2.3.0`
-      「P2 审计修复」；`npm run check` 598 项全绿；真机 e5/n100（2.4.2）归档/恢复 + 缓存立即
-      刷新 + e2e 归档步骤已验。无 defer 项。
+      ⑨ 文档/测试漂移（paging 项数修正为 12、README 500→自然分页、COMPATIBILITY 回滚丢新字段
+      说明、`scripts/e2e-live.mjs` 新增可重复归档回归步骤）。逐条改法与用例见 CHANGELOG
+      `## 2.3.0`「P2 审计修复」；`npm run check` 实际汇总 **602 项全绿**（`test()` 601 个 +
+      `test/helpers/tool-harness.js` 文件级 1；基线 583 = 582 + 1）；真机 e5/n100（2.4.2）
+      归档/恢复 + 缓存立即刷新 + e2e 归档步骤已验。无 defer 项。
 - [x] **（2.3.0 终审 non-blocking，2.3.0 已修复）归档能力位/一致性收尾**：① `archived=true` 没有能力位，老服务端每轮仍 400；严格校验代理挡在 2.4 前时，去参回退可能把已归档会话当成 active（应将归档状态标 `unknown`）；
       ② 手工 archive 只看账本 `stopReason`，不判远端实时 busy（已 settle 但被续聊的会话仍可被手工藏掉）；
       ③ 看板截断时的归档校正扫描忽略传入 `signal`；
