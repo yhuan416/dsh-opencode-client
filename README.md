@@ -495,13 +495,19 @@ Restart `dsh web` afterwards: the bundle selection is composed at startup.
       waitMs: 900000             # how long one awaited turn may take (ms, default 15 min); 0 = no deadline
 ```
 
-`delegate.waitMs` (default `900000`, i.e. 15 minutes; a YAML **number**) is the budget for one awaited
+`delegate.waitMs` (default `900000`, i.e. 15 minutes; a YAML **number** — the quoted string `"0"` falls
+back to the default instead of meaning "no deadline") is the budget for one awaited
 turn: `opencode_delegate`, `opencode_prompt(wait=true)`, `opencode_command` and `opencode_init`. `0`
 means no deadline, for runs that legitimately outlive it (CI, pipelines). Expiry only **stops
 waiting** and returns `opencode: timeout`: the plugin no longer interrupts the remote turn (dsh
 disposes every settled activation; `dispose()` now calls `POST /interrupt` only while the run is
 still unsettled, i.e. on a real cancel). The turn keeps running remotely — read it with
 `opencode_progress`, continue with `opencode_prompt(session=)`, or use `opencode_abort` to stop it.
+A timed-out settlement also releases the interaction bridge, the ledger row and the read marker, so
+the remote turn keeps running **unattended** (permissions/questions are no longer routed); read or
+stop it promptly. Read it with the default `opencode_prompt(session=...)` (`wait=false`) plus
+`opencode_progress`; while the turn is still running, do not use `wait=true` to track it — that
+tracks the session's next completion, which may be the still-running turn.
 
 `delegate.autoArchiveAfterHours` (default `0` = off) enables the automatic sweep: at most once an
 hour the plugin **reversibly archives** delegated sessions whose run *completed* more than N hours

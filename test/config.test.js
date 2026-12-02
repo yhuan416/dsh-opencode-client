@@ -41,6 +41,7 @@ test('waitMs defaults to 15 minutes, accepts a positive number, and 0 means no d
     assert.equal(normalizeWaitMs(raw), WAIT_MS_DEFAULT, 'invalid value ' + String(raw) + ' must keep the default')
   }
   assert.equal(normalizeWaitMs(0), 0, '0 is the explicit no-deadline opt-in')
+  assert.equal(normalizeWaitMs('0'), WAIT_MS_DEFAULT, 'a quoted "0" is a string, not the no-deadline opt-in')
   assert.equal(normalizeWaitMs(1500), 1500)
   assert.equal(normalizeWaitMs(3600000), 3600000)
 })

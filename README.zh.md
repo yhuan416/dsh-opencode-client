@@ -461,12 +461,16 @@ bash scripts/install-into-profile.sh http://server-a:4096 server-a
 `GET /api/opencode-client/board` 的 `autoArchive`（默认关闭时也在，`enabled:false`；
 `lastSweepAt`、`lastArchived`、`lastError` …）与 host 日志里查看。
 
-`delegate.waitMs`（默认 `900000` = 15 分钟；必须是 YAML **数字**）是一轮 turn 的等待上限，作用于
+`delegate.waitMs`（默认 `900000` = 15 分钟；必须是 YAML **数字**，写成字符串 `"0"` 会回落默认、
+不是无上限）是一轮 turn 的等待上限，作用于
 `opencode_delegate`、`opencode_prompt(wait=true)`、`opencode_command` 与 `opencode_init`；`0` 表示
 不设上限（等 CI / pipeline 这类长任务）。到点只是**停止等待**并返回 `opencode: timeout`：插件不再
 中止远端会话（dsh 在 activation 结算后会 dispose；dispose 现在只在「尚未结算」即真正取消时
 `POST /interrupt`），该轮继续在远端跑，可用 `opencode_progress`、`opencode_prompt(session=)` 或
-看板接着看。要主动停掉远端运行请用 `opencode_abort`（或取消父 agent）。
+看板接着看。要主动停掉远端运行请用 `opencode_abort`：超时结算时交互桥、账本行与已读标记都已释放，
+那个 turn 会在**无人值守**下继续跑（权限/提问不再路由），请尽快续看或中止。续看时用
+`opencode_prompt(session=...)` 的默认 `wait=false` + `opencode_progress` 轮询；远端还在跑时不要再用
+`wait=true` 追这一轮——它追踪的是该 session 的**下一次完成**，可能就是那个还在跑的 turn。
 
 `autoSeenDelegations` 是 server 级字段：通过 `servers/update` 编辑会保留它，但 `POST /servers` 是整条
 替换，**重新添加同 id 的 server 会把它重置回默认 `true`**——需要 opt-out 时请重新填
