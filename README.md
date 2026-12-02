@@ -562,10 +562,9 @@ is not advertised, and a value the schema rejects never reaches the tool, so the
 the tool-body message, not the host schema error. `opencode_models` annotates the restriction (models
 stay listed, never hidden).
 
-An unparseable entry is dropped and reported on startup (a typo narrows the list, it never widens it);
-if a declared list has no valid entry, the fleet list still applies, and if nothing valid remains
-delegation is unrestricted — both are logged at activation, including `servers[].model` outside the
-list or written as `#*`. Quote entries in YAML: a space before `#` starts a comment, so
+An unparseable entry is dropped and reported on startup; if a declared per-server list has no valid
+entry the fleet list still applies, and if nothing valid remains delegation is unrestricted — both are
+logged at activation, along with `servers[].model` outside the list or written as `#*`. Quote entries in YAML: a space before `#` starts a comment, so
 `- token-plan/flash #high` means the bare ref `flash`.
 
 Scope: this is admission control over the plugin's own writes, not an ACL — a human can still switch

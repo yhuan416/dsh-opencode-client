@@ -125,7 +125,9 @@ test('a servers[].model default outside the allowlist is refused at creation', a
   const fake = await startFake()
   try {
     const server = policyServer(fake, ['token-plan/flash#high'], { model: { providerID: 'openai', modelID: 'gpt-5' } })
-    await assert.rejects(ensureSession(server, { title: 'x' }), /openai\/gpt-5 is not allowed on server n100/)
+    await assert.rejects(ensureSession(server, { title: 'x' }), function (error) {
+      return /^the server default is not allowed: openai\/gpt-5 is not allowed on server n100/.test(error.message)
+    })
     assert.equal(fake.requests.length, 0, 'the configured default is checked, not trusted')
   } finally {
     await fake.close()

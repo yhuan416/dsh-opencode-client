@@ -307,3 +307,17 @@ test('a wildcard written as a value is refused instead of being sent as a varian
   assert.match(text, /^opencode_delegate: #\* is an allowlist wildcard, not a model variant/)
   assert.equal(subagents.started.length, 0)
 })
+
+test('an omitted model refused because of the server default names that source', async function () {
+  const servers = [{
+    id: 'n100',
+    model: { providerID: 'openai', modelID: 'gpt-5' },
+    allowedModels: [{ providerID: 'token-plan', modelID: 'flash', variant: 'high' }],
+    allowedModelsSource: 'servers[].allowedModels',
+  }]
+  const subagents = makeSubagents()
+  const text = await makeStart(servers, subagents)({ task: 'do it', server: 'n100' }, makeExec())
+
+  assert.match(text, /^opencode_delegate: the server default is not allowed: openai\/gpt-5 is not allowed on server n100/)
+  assert.equal(subagents.started.length, 0)
+})
