@@ -48,6 +48,10 @@
 - OpenCode 版本升级导致异常（→ 版本矩阵 + nightly 契约测试）；
 - 明确需要某能力，且答得出属于哪一轨。
 
+> **2026-12-02 更新**：第四条触发条件已满足——收到真实需求「委派模型白名单」
+> （[#153](https://github.com/yhuan416/dsh-opencode-client/issues/153)，`[delegate]` 轨），
+> 该项进入 §2 排期；观察期其余部分（看板规模、版本分布）不变。
+
 ## 1. 2.3.3（patch，条件性：仅在要开启 `delegate.autoArchiveAfterHours` 前）
 
 `autoArchiveAfterHours` 默认 `0` 关闭，关闭时下列问题不触发；但**修复前不要把自动归档用于生产**
@@ -66,8 +70,16 @@
 - [ ] **`agentOptions` 模型映射（2.4.0 第一项，低风险，不等扇出）**：provider 广告
       `agentOptions: true`，把 dsh 传来的模型映射到远端 `providerID/modelID#variant`；单次委派也生效
       （按任务选便宜/强模型），不增加并发。待定设计：映射键（别名 vs 直接 `provider/model`）、
-      `#variant` 支持、未知模型拒绝或回落、与 `opencode_session_activate` 会话级切换的区分；
+      `#variant` 支持、未知模型拒绝或回落、与 `opencode_prompt(model=)` 会话级切换的区分；
       `maxTokens` 继续明确拒绝。验收：真机确认远端会话实际用上指定模型，台账能记录模型名。
+- [ ] **委派模型白名单（#153，delegate 轨；与上一项同属模型选型，不依赖扇出）**：
+      `delegate.allowedModels` + `servers[].allowedModels`（per-server 覆盖全局，都省略 = 不限制），
+      归一化后精确匹配 `provider/model[#variant]`（`#default` ≡ 无 variant；裸 ref 只放行默认档，
+      `#*` 才放开档位）；有白名单时必须显式 `model=`，`servers[].model` 不在名单内 → 配置报错。
+      落点只有两个写入口：`ensureSession`（建会话）与 `prepareTurn` 顶部——**必须早于 switchAgent**，
+      否则拒绝会留下半应用的 agent/model。工具层 `model` 参数加 `enum`，`opencode_models` 标注不允许项；
+      可选（默认开）在不传 `model` 的续聊前读一次会话当前模型校验。验收：违规时零远端请求
+      （fake server 计数 0）+ 真机确认 `provider/model#high` 实际生效。
 - [ ] 看板 >1500 会话策略：自然 cursor「加载更早」/ 窗口化 / `query=` 收窄（n100 预计约 11 天触顶）
 - [ ] 版本矩阵 + nightly 契约测试（OpenCode 2.3 / 2.4；`session.list` 的 limit/cursor/`archived` 语义）
 - [ ] `@opencode/client` 2.4.3 升级（纯增量：188→195 端点、新增 space/flag/browser tunnel、
