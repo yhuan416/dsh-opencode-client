@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §6 不做。
 >
-> **当前版本 `2.3.2`**（2026-12-02，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-02。
+> **当前版本 `2.3.2`**（2026-12-02，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-03。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 
 > **维护约定**（每版执行，不单独排期）：
@@ -49,8 +49,9 @@
 - 明确需要某能力，且答得出属于哪一轨。
 
 > **2026-12-02 更新**：第四条触发条件已满足——收到真实需求「委派模型白名单」
-> （[#153](https://github.com/yhuan416/dsh-opencode-client/issues/153)，`[delegate]` 轨），
-> 该项进入 §2 排期；观察期其余部分（看板规模、版本分布）不变。
+> （[#153](https://github.com/yhuan416/dsh-opencode-client/issues/153)，`[delegate]` 轨）。
+> **2026-12-03**：该需求已落地 master（PR #155 + 配置路径 #156），但**暂不发布**——继续攒 §2 条目，
+> 发版时连同 §9 归档一起处理。
 
 ## 1. 2.3.3（patch，条件性：仅在要开启 `delegate.autoArchiveAfterHours` 前）
 
@@ -67,19 +68,19 @@
 
 ## 2. 2.4.0（观测规模与兼容性，观察期后按证据排期）
 
-- [ ] **`agentOptions` 模型映射（2.4.0 第一项，低风险，不等扇出）**：provider 广告
-      `agentOptions: true`，把 dsh 传来的模型映射到远端 `providerID/modelID#variant`；单次委派也生效
-      （按任务选便宜/强模型），不增加并发。待定设计：映射键（别名 vs 直接 `provider/model`）、
-      `#variant` 支持、未知模型拒绝或回落、与 `opencode_prompt(model=)` 会话级切换的区分；
-      `maxTokens` 继续明确拒绝。验收：真机确认远端会话实际用上指定模型，台账能记录模型名。
-- [ ] **委派模型白名单（#153，delegate 轨；与上一项同属模型选型，不依赖扇出）**：
-      `delegate.allowedModels` + `servers[].allowedModels`（per-server 覆盖全局，都省略 = 不限制），
-      归一化后精确匹配 `provider/model[#variant]`（`#default` ≡ 无 variant；裸 ref 只放行默认档，
-      `#*` 才放开档位）；有白名单时必须显式 `model=`，`servers[].model` 不在名单内 → 配置报错。
-      落点只有两个写入口：`ensureSession`（建会话）与 `prepareTurn` 顶部——**必须早于 switchAgent**，
-      否则拒绝会留下半应用的 agent/model。工具层 `model` 参数加 `enum`，`opencode_models` 标注不允许项；
-      可选（默认开）在不传 `model` 的续聊前读一次会话当前模型校验。验收：违规时零远端请求
-      （fake server 计数 0）+ 真机确认 `provider/model#high` 实际生效。
+> **已合入 master、待 2.4.0 发版**（本版暂不发布，攒够多项再发）：
+> **委派模型白名单 + 配置路径**（#153 / PR #155、#156：`delegate.allowedModels` + `servers[].allowedModels`、
+> `/policy` 路由、设置页编辑器、`opencode_models` 标注、参数 `enum`）；
+> **`opencode_children` 行展示 `agent` / `model` / `outcome` / `cost`**（v2 会话没有 `mode` 字段——那是 v1，
+> 随 1.0.0 移除；`agent` 是其等价物）；
+> **e2e 暖缓存断言**（`scripts/e2e-live.mjs` 冷/命中/失效三段）与**启动预热快照单测**（`test/warm-cache.test.js`）。
+> 发版时这些一并移入 §9。
+
+- [ ] **`agentOptions` 模型映射（2026-12-03 评估后暂缓）**：宿主 `AgentOptions` 的 `provider`/`model`
+      是**宿主 LLM 路由**（`subagent` 工具在 `llm.resolveCallConfig` 校验），不是远端 ref；要做需加
+      宿主路由 → 远端 ref 的映射表（`delegate.modelMap`），并且宿主得把 `subagent` 实例绑到
+      `opencode-<server>` 才用得上。当前 `opencode_delegate(model=)` + 参数 `enum` 已覆盖「按任务选模型」，
+      暂缓；要做时按「未知 key 拒绝、variant 冲突拒绝、`maxTokens` 继续拒绝」实现。
 - [ ] 看板 >1500 会话策略：自然 cursor「加载更早」/ 窗口化 / `query=` 收窄（n100 预计约 11 天触顶）
 - [ ] 版本矩阵 + nightly 契约测试（OpenCode 2.3 / 2.4；`session.list` 的 limit/cursor/`archived` 语义）
 - [ ] `@opencode/client` 2.4.3 升级（纯增量：188→195 端点、新增 space/flag/browser tunnel、
@@ -90,10 +91,7 @@
 - [ ] 客户端 idle 列表虚拟化（1500 行展开态）
 - [ ] `/list` 的 `?archived=` 入口（若外部需要）
 - **§1.3 原观测收尾项**（按仍需做排序）：
-  - [ ] `npm run check` 补 `lib/swr.js` / 客户端 scheduler / board store 的单测
-  - [ ] `scripts/e2e-live.mjs` 补「预热后冷加载命中缓存（stale / miss 分层）」断言
   - [ ] 设置页复用客户端 board store（去掉自己的 15s 轮询）——先量收益再决定
-  - [ ] `opencode_children` 补 `mode`（`outcome` / `model` 已随 `summarizeSession` 带出）
   - [ ] 可选 `?timing=1` 调试字段（SWR 响应已带 `at` / `stale`，可能永远不需要）
   - [ ] 把 1.1.x 批次的真机数值写进
         [design doc](docs/plans/2026-11-28-opencode-observe-performance-design.md) §6

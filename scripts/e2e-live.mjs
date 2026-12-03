@@ -42,7 +42,8 @@ import { createInteractions } from '../lib/interactions.js'
 import { buildPrompt } from '../lib/delegate.js'
 import { ensureSession, sendSessionMessage, trackRun } from '../lib/session-run.js'
 import { archiveFailureInfo, readSessionState, setSessionArchived } from '../lib/session-archive.js'
-import { invalidateArchiveCaches } from '../lib/snapshot.js'
+import { invalidateArchiveCaches, invalidateSnapshot } from '../lib/snapshot.js'
+import { warm } from '../lib/warm.js'
 
 const url = process.env.OPC_LIVE_URL || process.env.OCV2_URL
 if (url === undefined || url === '') {
@@ -138,6 +139,35 @@ await step('probe API version', async function () {
   version = info.version
   if (version !== '1' && version !== '2') throw new Error('unexpected probe: ' + describeApiVersion(info))
   return describeApiVersion(info)
+})
+
+await maybeStep('warm cache: primed listing answers the next board read', async function () {
+  // The real thing: preheat once, then a page load must be answered from the
+  // per-server snapshot (same object, no listing walk), and an invalidated
+  // snapshot must still refetch. The deterministic warm->hit assertion lives in
+  // test/warm-cache.test.js; this one measures the live layering.
+  invalidateSnapshot(server)
+  const warmStarted = Date.now()
+  await warm([server])
+  const warmMs = Date.now() - warmStarted
+  if (server.visibleSnapshot === undefined) throw new Error('warm() did not prime the archived:false listing')
+
+  invalidateSnapshot(server)
+  const coldStarted = Date.now()
+  const cold = await collectServer(server, { archived: false })
+  const coldMs = Date.now() - coldStarted
+  if (cold.state !== 'online') throw new Error('cold board read is not online')
+
+  const hitStarted = Date.now()
+  const hit = await collectServer(server, { archived: false })
+  const hitMs = Date.now() - hitStarted
+  if (hit !== cold) throw new Error('a warm board read was not served from the snapshot cache')
+
+  invalidateSnapshot(server)
+  const miss = await collectServer(server, { archived: false })
+  if (miss === cold) throw new Error('an invalidated snapshot must be refetched')
+
+  return 'warm ' + warmMs + 'ms, cold ' + coldMs + 'ms, cached ' + hitMs + 'ms'
 })
 
 await maybeStep('read surface', async function () {

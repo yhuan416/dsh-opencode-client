@@ -16,6 +16,11 @@
 - 配置诊断：无法解析的允许条目、声明但无有效条目的列表、`servers[].model` 在名单外或写成 `#*`、以及
   「有白名单但没配 `servers[].model`」（dsh 里绑定 provider 的子代理行无法传 model）都在启动日志里
   告警；全无效的 per-server 列表不会被当成退出策略，仍继承整机列表。
+- `opencode_children` 的子会话行补上 `agent=` / `model` / `outcome` / `$cost`（都来自 `summarizeSession`）：
+  OpenCode 2 的会话**没有 `mode` 字段**（v1 遗留，随 1.0.0 移除），`agent` 是它的等价物。
+- 测试/门禁：`test/children.test.js`（行渲染）、`test/warm-cache.test.js`（预热后 board 读取零 listing 请求 +
+  快照过期失效）、`scripts/e2e-live.mjs` 增「预热 → 冷读 → 命中 → 失效」三步（n100 实测 warm 5.6s /
+  cold 51ms / cached 0ms）。
 - 配置路径：新增 `GET|POST /api/opencode-client/policy`（`GET` 返回每台的实际模式与来源；`POST`
   `{ fleet?, servers? }` 经宿主 config-editor 写入，非法 ref 直接 400），插件设置页新增「委派模型
   白名单」文本框（一行一个 ref，留空 = 不限制）并显示每台的生效模式；per-server 覆盖仍走配置/API。
