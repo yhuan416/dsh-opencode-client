@@ -61,7 +61,10 @@ test('session rows render a sub-cent cost as "<$0.01" and omit a zero cost', asy
     const half = lines.find(function (line) { return line.indexOf('ses_half') !== -1 })
     assert.match(sub, /<\$0\.01$/)
     assert.doesNotMatch(sub, /\$0\.00/)
-    assert.match(half, /\$0\.01$/, '0.007 rounds to one cent, not "<$0.01"')
+    // `$0.01$` would also match a line ending in `<$0.01`; pin the separator so
+    // the assertion really proves the threshold side.
+    assert.match(half, /\| \$0\.01$/, '0.007 rounds to one cent')
+    assert.doesNotMatch(half, /<\$0\.01/, '0.007 is not "<$0.01"')
     assert.doesNotMatch(zero, /\$/, 'a zero cost prints no money at all')
   } finally {
     await fake.close()
