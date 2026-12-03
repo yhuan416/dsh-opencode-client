@@ -25,7 +25,7 @@
 import { normalizeServers } from '../lib/config.js'
 import { ensureApiVersion, describeApiVersion, opencodeValue } from '../lib/http.js'
 import {
-  collectServer, collectSessionRows, readMessages, collectAgents, collectSessionInfo,
+  collectServer, collectSessionRows, readMessages, collectAgents, collectSessionInfo, SNAPSHOT_TTL_MS,
   collectStatus, abortSession, shareSession,
 } from '../lib/sessions.js'
 import {
@@ -42,7 +42,8 @@ import { createInteractions } from '../lib/interactions.js'
 import { buildPrompt } from '../lib/delegate.js'
 import { ensureSession, sendSessionMessage, trackRun } from '../lib/session-run.js'
 import { archiveFailureInfo, readSessionState, setSessionArchived } from '../lib/session-archive.js'
-import { invalidateArchiveCaches } from '../lib/snapshot.js'
+import { invalidateArchiveCaches, invalidateSnapshot } from '../lib/snapshot.js'
+import { warm } from '../lib/warm.js'
 
 const url = process.env.OPC_LIVE_URL || process.env.OCV2_URL
 if (url === undefined || url === '') {
@@ -138,6 +139,45 @@ await step('probe API version', async function () {
   version = info.version
   if (version !== '1' && version !== '2') throw new Error('unexpected probe: ' + describeApiVersion(info))
   return describeApiVersion(info)
+})
+
+await maybeStep('warm cache: primed listing answers the first board read', async function () {
+  // The claim: after preheating, the *first* board read is answered by the primed
+  // object (no listing walk), and the cache still expires afterwards. The
+  // deterministic warm->hit assertion is also covered by test/warm-cache.test.js;
+  // this one measures the live layering.
+  invalidateSnapshot(server)
+  const warmStarted = Date.now()
+  await warm([server])
+  const warmMs = Date.now() - warmStarted
+  const primed = server.visibleSnapshot
+  if (primed === undefined) throw new Error('warm() did not prime the archived:false listing')
+  const primedAge = Date.now() - primed.at
+  // `warm()` also scans insights; on a slow server that can eat most of the
+  // snapshot TTL, in which case the read below may legitimately refetch. Keep a
+  // one-second margin and say so instead of reporting a misleading cache miss.
+  if (primedAge >= SNAPSHOT_TTL_MS - 1000) {
+    throw new Error('warm() left the listing too close to the TTL (' + primedAge + 'ms of ' + SNAPSHOT_TTL_MS + 'ms); cannot observe the warm hit reliably')
+  }
+
+  const primedStarted = Date.now()
+  const warmed = await collectServer(server, { archived: false })
+  const primedMs = Date.now() - primedStarted
+  if (warmed !== primed.value) throw new Error('the first board read after warm() was not served from the primed snapshot')
+
+  invalidateSnapshot(server)
+  const coldStarted = Date.now()
+  const cold = await collectServer(server, { archived: false })
+  const coldMs = Date.now() - coldStarted
+  if (cold.state !== 'online') throw new Error('cold board read is not online')
+  const cached = await collectServer(server, { archived: false })
+  if (cached !== cold) throw new Error('a second board read is not served from the snapshot cache')
+
+  invalidateSnapshot(server)
+  const miss = await collectServer(server, { archived: false })
+  if (miss === cold) throw new Error('an invalidated snapshot must be refetched')
+
+  return 'warm ' + warmMs + 'ms, primed read ' + primedMs + 'ms, cold ' + coldMs + 'ms'
 })
 
 await maybeStep('read surface', async function () {
