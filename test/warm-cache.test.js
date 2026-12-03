@@ -77,8 +77,11 @@ test('the warm-up fills the board snapshot, so a later board load costs no listi
     // otherwise keep this test green while the cache stopped helping), and only
     // past it does the read become a real miss — "warm once" must not mean
     // "never refresh".
+    // Anchor the fake clock to the snapshot's own timestamp: a real-time offset
+    // would flake whenever more than a second elapses between warm() and here.
+    const snapshotAt = server.visibleSnapshot.at
     const realNow = Date.now
-    Date.now = function () { return realNow() + 9000 }
+    Date.now = function () { return snapshotAt + 9000 }
     try {
       const stillWarm = await collectServer(server, { archived: false })
       assert.equal(stillWarm, first, 'a snapshot younger than the TTL is still served')
@@ -86,7 +89,7 @@ test('the warm-up fills the board snapshot, so a later board load costs no listi
     } finally {
       Date.now = realNow
     }
-    Date.now = function () { return realNow() + 11000 }
+    Date.now = function () { return snapshotAt + 11000 }
     try {
       await collectServer(server, { archived: false })
     } finally {

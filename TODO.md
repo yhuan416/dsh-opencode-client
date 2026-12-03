@@ -109,8 +109,9 @@
 
 ## 3. 编排（暂缓，等真实需求与量化）
 
-> `agentOptions` 仍**暂缓**（宿主路由需映射表 + 宿主侧 `subagent` 绑定，见 §2）。本节的 workflow 扇出 /
-> children 树在它落地前只能跑 `spawn` 本地后端，没有真实需求前不做，见 §5.2。
+> `agentOptions` 仍**暂缓**（宿主路由需映射表 + 宿主侧 `subagent` 绑定，见 §2）。workflow 后端
+> **已经可以**改指 `opencode-<id>`（`docs/subagent-seam.md` §1.1 插座②），只是 `agent(prompt, {provider, model})`
+> 的模型覆盖要等 `agentOptions`；children 树的聚合属于 §5.2，等真实需求再论证。本节的扇出默认仍跑 `spawn`。
 
 ## 4. 3.0.0（契约清理）
 

@@ -25,7 +25,7 @@
 import { normalizeServers } from '../lib/config.js'
 import { ensureApiVersion, describeApiVersion, opencodeValue } from '../lib/http.js'
 import {
-  collectServer, collectSessionRows, readMessages, collectAgents, collectSessionInfo,
+  collectServer, collectSessionRows, readMessages, collectAgents, collectSessionInfo, SNAPSHOT_TTL_MS,
   collectStatus, abortSession, shareSession,
 } from '../lib/sessions.js'
 import {
@@ -153,10 +153,12 @@ await maybeStep('warm cache: primed listing answers the first board read', async
   const primed = server.visibleSnapshot
   if (primed === undefined) throw new Error('warm() did not prime the archived:false listing')
   const primedAge = Date.now() - primed.at
-  // `warm()` also scans insights; on a very slow server that can outlive the 10 s
-  // snapshot TTL, in which case the warm hit is genuinely gone. Say so instead of
-  // passing a cold fetch off as a hit.
-  if (primedAge >= 10000) throw new Error('warm() left the listing aged out (' + primedAge + 'ms >= 10 s TTL); cannot observe the warm hit')
+  // `warm()` also scans insights; on a slow server that can eat most of the
+  // snapshot TTL, in which case the read below may legitimately refetch. Keep a
+  // one-second margin and say so instead of reporting a misleading cache miss.
+  if (primedAge >= SNAPSHOT_TTL_MS - 1000) {
+    throw new Error('warm() left the listing too close to the TTL (' + primedAge + 'ms of ' + SNAPSHOT_TTL_MS + 'ms); cannot observe the warm hit reliably')
+  }
 
   const primedStarted = Date.now()
   const warmed = await collectServer(server, { archived: false })
