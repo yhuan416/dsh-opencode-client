@@ -1,4 +1,4 @@
-## 2.4.0 (unreleased) — [delegate] 委派模型白名单
+## 2.4.0 (2026-12-03) — [delegate] 委派模型白名单与配置路径
 
 - 新增 `delegate.allowedModels`（整机默认）与 `servers[].allowedModels`（per-server 覆盖，**替换**整机
   列表；显式 `allowedModels: []` 是文档化的「该机退出整机策略」写法）：精确匹配
