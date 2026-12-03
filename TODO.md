@@ -6,7 +6,7 @@
 > **轨道 A `[observe]`**（给人看：看板、注意力、成本）｜**轨道 B `[delegate]`**（给 agent 用：工具面 + provider）。
 > 新条目必须答得出「属于 core / observe / delegate 哪一轨，服务哪个目标」，答不出 → §6 不做。
 >
-> **当前版本 `2.3.2`**（2026-12-02，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-03。
+> **当前版本 `2.4.0`**（2026-12-03，npm 主通道，`v*` tag 触发 OIDC 发布）· 本文档更新于 2026-12-03。
 > 本文只放**还没做**的；已完成能力见 README / CHANGELOG，架构见 ARCHITECTURE.md。
 
 > **维护约定**（每版执行，不单独排期）：
@@ -66,15 +66,7 @@
 - [ ] `confirmArchive()` 抽取（手工 `opencode_session_archive` / sweep / `scripts/e2e-live.mjs` 三份实现）
 - [ ] 文档：NTP / 时钟假设；回滚到 2.2.1 后无 unarchive 入口（归档会话只能靠 OpenCode 自身或其他版本恢复）
 
-## 2. 2.4.0（观测规模与兼容性，观察期后按证据排期）
-
-> **已合入 master、待 2.4.0 发版**（本版暂不发布，攒够多项再发）：
-> **委派模型白名单 + 配置路径**（#153；PR #155 / #156 已合入）：`delegate.allowedModels` +
-> `servers[].allowedModels`、`/policy` 路由、设置页编辑器、`opencode_models` 标注、参数 `enum`。
-> **本 PR（#157）待合入**：`opencode_children` 行展示 model / `agent=` / outcome / 成本（缺失省略，
-> 成本 >0 才显示）；e2e 暖缓存断言（预热后**首个** board 读取命中快照 → 失效后重取）与预热快照单测
-> `test/warm-cache.test.js`。OpenCode 2 的会话对象只有 `agent`，没有 `mode`（`mode` 是 agent 定义上的
-> primary/subagent 分类，不是会话字段）。发版时这些一并移入 §9。
+## 2. 2.5.0（观测规模、兼容性与委派选型后续，观察期后按证据排期）
 
 - [ ] **`agentOptions` 模型映射（2026-12-03 评估后暂缓）**：宿主 `AgentOptions` 的 `provider`/`model`
       是**宿主 LLM 路由**（`subagent` 工具在 `llm.resolveCallConfig` 校验），不是远端 ref；要做需加
@@ -261,6 +253,9 @@
 
 ## 9. 归档（已完成，一行一条；细节见 CHANGELOG）
 
+- **2.4.0**：委派模型白名单 + `/policy` 配置路径与设置页编辑器（#153；PR #155 / #156）；`opencode_children`
+  行补 model / `agent=` / outcome / 成本（v2 会话无 `mode`）；e2e 暖缓存断言（预热后首个读取命中 →
+  失效重取）+ 预热快照单测（PR #157；五轮委托评审，699 tests）。
 - **版本线**：`0.2.0` v2 端到端 → `0.6.0` 观测台 v0 → `0.7.x` 用量/未读/清单门禁 → `0.8.0` 观测可信度
   → `0.9.0` 洞察与活跃度 → `1.0.0` 删除 v1、传输迁移 → `1.1.0` 版本/更新检查 → `1.1.1` 观测台性能
   （统一调度 / SWR + 预热 / board store）→ `1.1.2` 卡片系统 / 远端可编辑 / 权限诊断 →
@@ -271,7 +266,8 @@
 - **历史残项已清**：v1 删除、client 迁移、`opencode_children` 的 `outcome`/`model`、
   `opencode_messages` 的 `include`（由 `type=` 覆盖）、`read_file` 截断提示。
 - **文档重整**：2026-11-28 把原 §0.1–§8、§11 的完成清单从本文件移出（内容已在 CHANGELOG 与 git 历史里）；
-  2026-12-02 重构为「观察期 → 2.3.1 / 2.4.0 / 3.0.0 路线图 + 暂缓/边界 + 归档」结构。
+  2026-12-02 重构为「观察期 → 2.3.1 / 2.4.0 / 3.0.0 路线图 + 暂缓/边界 + 归档」结构；
+  2026-12-03 发布 2.4.0，剩余项转入 2.5.0。
 - 1.5.0：删除 `opencode_share` / `opencode_tools`（OpenCode 2 无端点），工具数 31→29；client bundle 的
   scheduler timer / visibilitychange / `<style>` 由 `apply()` 返回的 fiber disposer 清理；删除重复的
   `insightBarsSkeleton` / `insightActivitySkeleton` 声明；skills 扫描被新筛选取代后不再把 loading 置
