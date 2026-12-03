@@ -141,33 +141,41 @@ await step('probe API version', async function () {
   return describeApiVersion(info)
 })
 
-await maybeStep('warm cache: primed listing answers the next board read', async function () {
-  // The real thing: preheat once, then a page load must be answered from the
-  // per-server snapshot (same object, no listing walk), and an invalidated
-  // snapshot must still refetch. The deterministic warm->hit assertion lives in
-  // test/warm-cache.test.js; this one measures the live layering.
+await maybeStep('warm cache: primed listing answers the first board read', async function () {
+  // The claim: after preheating, the *first* board read is answered by the primed
+  // object (no listing walk), and the cache still expires afterwards. The
+  // deterministic warm->hit assertion is also covered by test/warm-cache.test.js;
+  // this one measures the live layering.
   invalidateSnapshot(server)
   const warmStarted = Date.now()
   await warm([server])
   const warmMs = Date.now() - warmStarted
-  if (server.visibleSnapshot === undefined) throw new Error('warm() did not prime the archived:false listing')
+  const primed = server.visibleSnapshot
+  if (primed === undefined) throw new Error('warm() did not prime the archived:false listing')
+  const primedAge = Date.now() - primed.at
+  // `warm()` also scans insights; on a very slow server that can outlive the 10 s
+  // snapshot TTL, in which case the warm hit is genuinely gone. Say so instead of
+  // passing a cold fetch off as a hit.
+  if (primedAge >= 10000) throw new Error('warm() left the listing aged out (' + primedAge + 'ms >= 10 s TTL); cannot observe the warm hit')
+
+  const primedStarted = Date.now()
+  const warmed = await collectServer(server, { archived: false })
+  const primedMs = Date.now() - primedStarted
+  if (warmed !== primed.value) throw new Error('the first board read after warm() was not served from the primed snapshot')
 
   invalidateSnapshot(server)
   const coldStarted = Date.now()
   const cold = await collectServer(server, { archived: false })
   const coldMs = Date.now() - coldStarted
   if (cold.state !== 'online') throw new Error('cold board read is not online')
-
-  const hitStarted = Date.now()
-  const hit = await collectServer(server, { archived: false })
-  const hitMs = Date.now() - hitStarted
-  if (hit !== cold) throw new Error('a warm board read was not served from the snapshot cache')
+  const cached = await collectServer(server, { archived: false })
+  if (cached !== cold) throw new Error('a second board read is not served from the snapshot cache')
 
   invalidateSnapshot(server)
   const miss = await collectServer(server, { archived: false })
   if (miss === cold) throw new Error('an invalidated snapshot must be refetched')
 
-  return 'warm ' + warmMs + 'ms, cold ' + coldMs + 'ms, cached ' + hitMs + 'ms'
+  return 'warm ' + warmMs + 'ms, primed read ' + primedMs + 'ms, cold ' + coldMs + 'ms'
 })
 
 await maybeStep('read surface', async function () {

@@ -73,9 +73,19 @@ test('the warm-up fills the board snapshot, so a later board load costs no listi
     const second = await collectServer(server, { archived: false })
     assert.equal(second, first, 'the same cached snapshot object is served again')
 
-    // Past the 10 s snapshot TTL the read is a real miss again: the cache must
-    // not turn "warm once" into "never refresh".
+    // Just inside the 10 s TTL the snapshot is still served (a 1 s TTL would
+    // otherwise keep this test green while the cache stopped helping), and only
+    // past it does the read become a real miss — "warm once" must not mean
+    // "never refresh".
     const realNow = Date.now
+    Date.now = function () { return realNow() + 9000 }
+    try {
+      const stillWarm = await collectServer(server, { archived: false })
+      assert.equal(stillWarm, first, 'a snapshot younger than the TTL is still served')
+      assert.equal(fake.listingRequests(), afterWarm, 'no listing request inside the TTL')
+    } finally {
+      Date.now = realNow
+    }
     Date.now = function () { return realNow() + 11000 }
     try {
       await collectServer(server, { archived: false })

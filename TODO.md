@@ -69,18 +69,20 @@
 ## 2. 2.4.0（观测规模与兼容性，观察期后按证据排期）
 
 > **已合入 master、待 2.4.0 发版**（本版暂不发布，攒够多项再发）：
-> **委派模型白名单 + 配置路径**（#153 / PR #155、#156：`delegate.allowedModels` + `servers[].allowedModels`、
-> `/policy` 路由、设置页编辑器、`opencode_models` 标注、参数 `enum`）；
-> **`opencode_children` 行展示 `agent` / `model` / `outcome` / `cost`**（v2 会话没有 `mode` 字段——那是 v1，
-> 随 1.0.0 移除；`agent` 是其等价物）；
-> **e2e 暖缓存断言**（`scripts/e2e-live.mjs` 冷/命中/失效三段）与**启动预热快照单测**（`test/warm-cache.test.js`）。
-> 发版时这些一并移入 §9。
+> **委派模型白名单 + 配置路径**（#153；PR #155 / #156 已合入）：`delegate.allowedModels` +
+> `servers[].allowedModels`、`/policy` 路由、设置页编辑器、`opencode_models` 标注、参数 `enum`。
+> **本 PR（#157）待合入**：`opencode_children` 行展示 model / `agent=` / outcome / 成本（缺失省略，
+> 成本 >0 才显示）；e2e 暖缓存断言（预热后**首个** board 读取命中快照 → 失效后重取）与预热快照单测
+> `test/warm-cache.test.js`。OpenCode 2 的会话对象只有 `agent`，没有 `mode`（`mode` 是 agent 定义上的
+> primary/subagent 分类，不是会话字段）。发版时这些一并移入 §9。
 
 - [ ] **`agentOptions` 模型映射（2026-12-03 评估后暂缓）**：宿主 `AgentOptions` 的 `provider`/`model`
       是**宿主 LLM 路由**（`subagent` 工具在 `llm.resolveCallConfig` 校验），不是远端 ref；要做需加
       宿主路由 → 远端 ref 的映射表（`delegate.modelMap`），并且宿主得把 `subagent` 实例绑到
-      `opencode-<server>` 才用得上。当前 `opencode_delegate(model=)` + 参数 `enum` 已覆盖「按任务选模型」，
-      暂缓；要做时按「未知 key 拒绝、variant 冲突拒绝、`maxTokens` 继续拒绝」实现。
+      `opencode-<server>` 才用得上。插件自有的 `opencode_delegate(model=)` + 参数 `enum` 已覆盖自己的委派工具；
+      **未覆盖**的是宿主 `subagent` 工具与 workflow 的 `agent(prompt, {provider, model})` 两个插座
+      （`docs/subagent-seam.md` §1.1，均受 `agentOptions` 门控）。暂缓；要做时按「未知 key 拒绝、
+      variant 冲突拒绝、`maxTokens` 继续拒绝」实现。
 - [ ] 看板 >1500 会话策略：自然 cursor「加载更早」/ 窗口化 / `query=` 收窄（n100 预计约 11 天触顶）
 - [ ] 版本矩阵 + nightly 契约测试（OpenCode 2.3 / 2.4；`session.list` 的 limit/cursor/`archived` 语义）
 - [ ] `@opencode/client` 2.4.3 升级（纯增量：188→195 端点、新增 space/flag/browser tunnel、
@@ -107,8 +109,8 @@
 
 ## 3. 编排（暂缓，等真实需求与量化）
 
-> `agentOptions` 已提升到 §2（2.4.0 第一项，低风险、不依赖并行）。本节的 workflow 扇出 /
-> children 树会成倍放大远端并发与成本，没有真实需求前不做，见 §5.2。
+> `agentOptions` 仍**暂缓**（宿主路由需映射表 + 宿主侧 `subagent` 绑定，见 §2）。本节的 workflow 扇出 /
+> children 树在它落地前只能跑 `spawn` 本地后端，没有真实需求前不做，见 §5.2。
 
 ## 4. 3.0.0（契约清理）
 
