@@ -417,8 +417,12 @@ hand-written probe request (diagnosis only, v1 is unsupported).
 | Session todos | no endpoint; derived from the last `todowrite` tool call (`state.input.todos`) |
 | Model variants | `/api/model` `variants[]` (reasoning-effort ids) surfaced by `opencode_models`; selectable as `provider/model#variant` |
 
-- **Verified against**: OpenCode `2.3.0` and `2.4.2` (Linux x64, live servers; v2 surface
-  completed 2026-11-20, 2.4.2 added 2026-11-27 — `npm run e2e` 10/10 on two 2.4.2 servers).
+- **Verified against**: OpenCode `2.3.0`, `2.4.2` and `2.4.4` (Linux x64, live servers; v2 surface
+  completed 2026-11-20, 2.4.2 added 2026-11-27 with `npm run e2e` 10/10 on two 2.4.2 servers, 2.4.4
+  added 2026-12-04 with `npm run e2e` 13/13). `2.4.2 → 2.4.4` is additive: 188 → 201 operations
+  (the only rename is `/api/experimental/blob/{id}` → `/{blobID}`, nothing this plugin calls), 556 →
+  590 schemas (none removed), `V2Event` gains 3 members and loses none, `Model.Type` gains
+  `realtime`/`embedding`/`transcription`.
 
 ### Upstream client pinning (2026-11-27)
 
