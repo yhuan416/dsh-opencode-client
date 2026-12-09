@@ -83,6 +83,11 @@ function loadClient(seed) {
     console,
     fetch: fetch,
     navigator: { userAgent: 'node' },
+    // Browser globals the bundle uses to build OpenCode deep links (`btoa` +
+    // `TextEncoder` base64url); without them `boardServerUrl` cannot be unit
+    // tested at all, and a missing `btoa` would only show up in the browser.
+    btoa: (text) => Buffer.from(String(text), 'binary').toString('base64'),
+    TextEncoder: TextEncoder,
     performance: window.performance,
     setTimeout: window.setTimeout,
     clearTimeout: window.clearTimeout,
@@ -456,6 +461,31 @@ test('a failed /usage refresh with data present uses the reserved 16px row inste
   assert.ok(retry !== null)
   retry.props.onClick({ stopPropagation() {} })
   assert.equal(retries, 1)
+})
+
+test('the server card opens that remote page instead of filtering the board', () => {
+  const { exports } = loadClient()
+  let opened = 0
+  const tree = exports.__test.serverOverview(
+    { id: 'n100', label: 'n100', url: 'http://127.0.0.1:4096', live: true, sessions: 1, running: 0, background: 0, pending: 0 },
+    null,
+    function () { opened += 1 },
+    null,
+    function () {},
+  )
+  assert.match(JSON.stringify(tree), /点击打开「n100」的 OpenCode 页面/)
+  tree.props.onClick()
+  assert.equal(opened, 1, 'the card hands the click to the open handler')
+})
+
+test('boardServerUrl targets the remote web UI root, not a per-server route', () => {
+  const { exports } = loadClient()
+  // v2's web router has no `/server/<key>/` route (it throws "Unrecognised
+  // route!"); the origin is what identifies the remote, so the root is the page.
+  assert.equal(exports.__test.boardServerUrl({ url: 'http://127.0.0.1:4096/' }), 'http://127.0.0.1:4096')
+  assert.equal(exports.__test.boardServerUrl({ url: 'http://127.0.0.1:4096' }), 'http://127.0.0.1:4096')
+  assert.equal(exports.__test.boardServerUrl({ url: '' }), null)
+  assert.equal(exports.__test.boardServerUrl(null), null)
 })
 
 test('failed /insights, /insights/skills and /insights/activity render failure states with retries', () => {

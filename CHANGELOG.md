@@ -1,3 +1,17 @@
+## 2.5.0 (unreleased) — [observe] server 卡改为打开该 server 的页面
+
+- **看板 server 概览卡的点击行为变了**：从「只看这台」筛选改成**打开该 server 的 OpenCode 页面**
+  （remote 的 web UI 根，`server.url`；与会话卡同一套内嵌 viewer：顶部「← 返回」「↗ 新标签」、Esc 返回）。
+  v2 的 router 没有 per-server 路由（`/server/<key>/` 会抛 `Unrecognised route!`），origin 本身即定位到该机器。
+  动机：卡片是看板上最显眼的入口，之前想进某台机器的页面只能去下面的会话列表里找它的某个会话；
+  而筛选本来就有顶部 chips（≥2 台时渲染）这一份入口，卡片这份是重复的。
+- 只配置一台 server 时 chips 不渲染，卡片点击=打开（此时筛选无意义）。卡片内的「重试」按钮仍
+  `stopPropagation`，不会误触打开；卡片 `title` 改为「点击打开「<label>」的 OpenCode 页面」。
+- 实现：新增 `boardServerUrl()`（与 `boardSessionUrl()` 共用 `boardServerKey()`），
+  `serverOverview()` 第三参数从筛选回调改为 `onOpen`，看板内用 `openServerPage()` 组装
+  `setOpened({ sessionId: null })`；`__test` 暴露 `boardServerUrl`，测试环境的 vm sandbox 补上
+  浏览器 `btoa`/`TextEncoder`。设计见 `docs/plans/2026-12-09-server-card-opens-page-design.md`。
+
 ## 2.4.0 (2026-12-03) — [delegate] 委派模型白名单与配置路径
 
 - 新增 `delegate.allowedModels`（整机默认）与 `servers[].allowedModels`（per-server 覆盖，**替换**整机
